@@ -47,6 +47,7 @@ public:
 
   // In buffered mode, extracts the complete recorded PCM buffer.
   std::vector<int16_t> TakeBufferedPcm();
+  [[nodiscard]] std::span<const int16_t> BufferedPcm() const noexcept { return buffered_pcm_; }
 
   // Total samples ingested since the last Reset()/Clear() across all phases.
   // Retains its value even after TakeBufferedPcm() or DrainStreamingTail()

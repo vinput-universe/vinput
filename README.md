@@ -230,6 +230,18 @@ fcitx -r
 
 Fcitx4 automatically loads the global `fcitx-vinput` module addon across all active Fcitx4 input methods (no input-method switching needed).
 
+### Live previews with offline models
+
+For a `sherpa-offline` model, add this field to the `recognizer` object in the installed model's `vinput-model.json` and restart `vinput-daemon`:
+
+```json
+"simulated_streaming": { "enabled": true, "interval_ms": 500, "window_secs": 10 }
+```
+
+The preview shows only the most recent audio. Earlier words can scroll out of view or change. When recording stops, Vinput still transcribes the full recording for the final result.
+
+Previews are off by default. The interval is measured in new audio (100–10000 ms, default 500). The window is limited to 1–30 seconds (default 10). Only one preview runs at a time. On slower machines, shorten the window or increase the interval to reduce CPU use. A preview already running when you stop can delay the final result.
+
 ## Key bindings
 
 | Key | Default | Function |

@@ -481,6 +481,8 @@ void SessionLane::HandleInboxEvent(InboxEvent& event) {
     HandleSourceEof(*eof);
   } else if (auto* ready = std::get_if<AsrSessionReadyEvent>(&event)) {
     HandleAsrSessionReady(*ready);
+  } else if (auto* preview = std::get_if<PreviewReadyEvent>(&event)) {
+    HandlePreviewReady(*preview);
   } else if (auto* text = std::get_if<RecognizedTextEvent>(&event)) {
     HandleRecognizedText(*text);
   } else if (auto* post = std::get_if<EnterPostprocessingEvent>(&event)) {
@@ -570,6 +572,17 @@ void SessionLane::HandleAsrSessionReady(AsrSessionReadyEvent& ev) {
   attempt_.asr_session = std::move(ev.session);
   attempt_.backend = ev.backend;
   MaybeCompleteReadiness();
+}
+
+void SessionLane::HandlePreviewReady(const PreviewReadyEvent& event) {
+  if (event.token != attempt_.token || phase_ != LanePhase::Recording) {
+    return;
+  }
+  attempt_.preview_pending = false;
+  if (!event.text.empty()) {
+    ApplySingleRecognitionEvent(
+        {vinput::daemon::asr::RecognitionEventKind::PartialText, event.text, {}});
+  }
 }
 
 void SessionLane::HandleRecognizedText(const RecognizedTextEvent& ev) {
@@ -758,8 +771,14 @@ void SessionLane::ApplyRecognitionEvents(
 }
 
 void SessionLane::PollActiveSessionEvents() {
-  if (phase_ != LanePhase::Recording || !attempt_.asr_session ||
-      UsesBufferedDelivery(attempt_.backend)) {
+  if (phase_ != LanePhase::Recording || !attempt_.asr_session || attempt_.preview_pending) {
+    return;
+  }
+  if (UsesBufferedDelivery(attempt_.backend)) {
+    if (auto job = attempt_.asr_session->MakePreview(audio_buffer_.BufferedPcm())) {
+      attempt_.preview_pending = true;
+      SubmitWorkerTask(PreviewTask{attempt_.token, std::move(job)});
+    }
     return;
   }
   const auto events = attempt_.asr_session->PollEvents();
@@ -1013,11 +1032,23 @@ void SessionLane::WorkerMain() {
     if (!task.has_value()) {
       continue;
     }
-    if (auto* create_task = std::get_if<CreateAsrSessionTask>(&*task)) {
-      ExecuteCreateAsrSession(*create_task);
-    } else if (auto* order_task = std::get_if<ProcessOrderTask>(&*task)) {
-      ExecuteProcessOrder(std::move(*order_task));
+    ExecuteWorkerTask(*task);
+  }
+}
+
+void SessionLane::ExecuteWorkerTask(WorkerTask& task) {
+  if (auto* create_task = std::get_if<CreateAsrSessionTask>(&task)) {
+    ExecuteCreateAsrSession(*create_task);
+  } else if (auto* preview = std::get_if<PreviewTask>(&task)) {
+    std::string text;
+    try {
+      text = preview->run();
+    } catch (const std::exception& error) {
+      VLOG_WARN("Skipping offline preview: {}", error.what());
     }
+    PostInboxEvent(PreviewReadyEvent{preview->token, std::move(text)});
+  } else {
+    ExecuteProcessOrder(std::move(std::get<ProcessOrderTask>(task)));
   }
 }
 

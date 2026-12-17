@@ -126,6 +126,7 @@ private:
     bool first_chunk_inspected = false;
     bool clipped_head_warned = false;
     bool first_partial_logged = false;
+    bool preview_pending = false;
     std::optional<PendingStop> pending_stop;
     std::shared_ptr<vinput::daemon::asr::RecognitionSession> asr_session;
     vinput::daemon::asr::BackendDescriptor backend;
@@ -159,6 +160,10 @@ private:
     vinput::daemon::asr::BackendDescriptor backend;
     std::string error;
   };
+  struct PreviewReadyEvent {
+    std::uint64_t token;
+    std::string text;
+  };
   struct RecognizedTextEvent {
     std::uint64_t token = 0;
     std::string text;
@@ -175,7 +180,7 @@ private:
   struct WakeOnlyEvent {};
 
   using InboxEvent = std::variant<FirstBufferEvent, AudioErrorEvent, SourceEofEvent,
-                                  AsrSessionReadyEvent, RecognizedTextEvent,
+                                  AsrSessionReadyEvent, PreviewReadyEvent, RecognizedTextEvent,
                                   EnterPostprocessingEvent, WorkerCompletedEvent, WakeOnlyEvent>;
 
   struct CreateAsrSessionTask {
@@ -196,7 +201,12 @@ private:
     std::shared_ptr<std::atomic<bool>> cancel_flag;
   };
 
-  using WorkerTask = std::variant<CreateAsrSessionTask, ProcessOrderTask>;
+  struct PreviewTask {
+    std::uint64_t token;
+    vinput::daemon::asr::RecognitionSession::PreviewJob run;
+  };
+
+  using WorkerTask = std::variant<CreateAsrSessionTask, PreviewTask, ProcessOrderTask>;
 
   void PostInboxEvent(InboxEvent event);
   void WakeMainThread() const noexcept;
@@ -207,6 +217,7 @@ private:
   void HandleAudioError(const AudioErrorEvent& ev);
   void HandleSourceEof(const SourceEofEvent& ev);
   void HandleAsrSessionReady(AsrSessionReadyEvent& ev);
+  void HandlePreviewReady(const PreviewReadyEvent& event);
   void HandleRecognizedText(const RecognizedTextEvent& ev);
   void HandleEnterPostprocessing(const EnterPostprocessingEvent& ev);
   void HandleWorkerCompleted(WorkerCompletedEvent& ev);
@@ -236,6 +247,7 @@ private:
   void EnsureWorkerStarted();
   void SubmitWorkerTask(WorkerTask task);
   void WorkerMain();
+  void ExecuteWorkerTask(WorkerTask& task);
   void ExecuteCreateAsrSession(const CreateAsrSessionTask& task);
   void ExecuteProcessOrder(ProcessOrderTask task);
   bool RunRecognitionOnWorker(ProcessOrderTask& task, std::string* error_out);

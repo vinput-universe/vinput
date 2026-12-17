@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -58,6 +59,11 @@ public:
 
   virtual bool PushAudio(std::span<const int16_t> pcm, std::string* error) = 0;
   virtual bool PushAudio(std::span<const float> samples, std::string* error);
+  // A buffered backend may snapshot a suffix for the lane worker. The job must
+  // own its inputs: cancellation can retire this session while it runs.
+  using PreviewJob = std::function<std::string()>;
+  virtual PreviewJob MakePreview(std::span<const int16_t>) { return {}; }
+
   virtual bool Finish(std::string* error) = 0;
   virtual void Cancel() = 0;
   virtual void Interrupt() noexcept {}

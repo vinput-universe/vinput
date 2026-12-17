@@ -1,5 +1,6 @@
 #include "daemon/asr/backends/sherpa_offline_backend.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <exception>
@@ -589,8 +590,29 @@ public:
     Cancelled,
   };
 
-  explicit SherpaOfflineSession(std::shared_ptr<SharedOfflineContext> context)
-      : context_(std::move(context)) {}
+  SherpaOfflineSession(std::shared_ptr<SharedOfflineContext> context, const glz::json_t& preview)
+      : context_(std::move(context)) {
+    if (JsonBool(preview, "enabled")) {
+      preview_interval_ = 16 * std::clamp(JsonInt(preview, "interval_ms", 500), 100, 10000);
+      preview_window_ = 16000 * std::clamp(JsonInt(preview, "window_secs", 10), 1, 30);
+    }
+  }
+
+  PreviewJob MakePreview(std::span<const int16_t> pcm) override {
+    if (preview_interval_ == 0 || pcm.size() < last_preview_ + preview_interval_) {
+      return {};
+    }
+    last_preview_ = pcm.size();
+    const auto tail = pcm.last(std::min(pcm.size(), preview_window_));
+    std::vector<float> samples(tail.size());
+    std::transform(tail.begin(), tail.end(), samples.begin(),
+                   [](int16_t sample) { return static_cast<float>(sample) / 32768.0F; });
+    // Do not touch the session's VAD or final audio. Preview and final inference
+    // run serially on the lane worker, using separate recognizer streams.
+    return [context = context_, samples = std::move(samples)] {
+      return InferOffline(&context->recognizer, samples);
+    };
+  }
 
   using RecognitionSession::PushAudio;
 
@@ -689,6 +711,9 @@ public:
 
 private:
   std::shared_ptr<SharedOfflineContext> context_;
+  std::size_t preview_interval_ = 0;
+  std::size_t preview_window_ = 0;
+  std::size_t last_preview_ = 0;
   Phase phase_ = Phase::Active;
   std::vector<float> samples_;
   std::vector<RecognitionEvent> events_;
@@ -717,6 +742,7 @@ public:
     descriptor.provider_type = vinput::asr::kLocalProviderType;
     descriptor.backend_id = "sherpa-offline";
     descriptor.capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+    descriptor.capabilities.supports_partial_results = JsonBool(PreviewConfig(), "enabled");
     descriptor.capabilities.supports_hotwords = model_info_.supports_hotwords;
     return descriptor;
   }
@@ -729,7 +755,7 @@ public:
     if (error != nullptr) {
       error->clear();
     }
-    return std::make_unique<SherpaOfflineSession>(context_);
+    return std::make_unique<SherpaOfflineSession>(context_, PreviewConfig());
   }
 
   bool Warmup(std::string* error) override {
@@ -744,6 +770,10 @@ public:
   }
 
 private:
+  const glz::json_t& PreviewConfig() const {
+    return vinput::json::Object(model_info_.recognizer_config, "simulated_streaming");
+  }
+
   bool InitializeLocked(std::string* error) {
     if (context_ != nullptr && context_->recognizer.Valid()) {
       if (error != nullptr) {

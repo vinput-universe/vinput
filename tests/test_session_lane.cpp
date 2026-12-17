@@ -94,6 +94,11 @@ public:
     return notifications_;
   }
 
+  [[nodiscard]] bool HasPreview() const {
+    const std::scoped_lock lock(mutex_);
+    return !partials_.empty() && partials_.front().first == "preview";
+  }
+
   [[nodiscard]] bool HasStatus(vinput::dbus::Status target) const {
     const std::scoped_lock lock(mutex_);
     return std::ranges::any_of(statuses_,
@@ -122,9 +127,17 @@ public:
     bool mid_session_final_emitted = false;
     std::string mid_session_final_text;
     std::string finish_text = "ok";
+    PreviewJob preview;
   };
 
   explicit ScriptedSession(std::shared_ptr<SharedState> state) : state_(std::move(state)) {}
+
+  PreviewJob MakePreview(std::span<const int16_t> pcm) override {
+    if (pcm.empty()) {
+      return {};
+    }
+    return std::move(state_->preview);
+  }
 
   bool PushAudio(std::span<const int16_t> pcm, std::string* error) override {
     const std::scoped_lock lock(state_->mutex);
@@ -636,6 +649,42 @@ void TestStreamErrorAndShutdownInterrupt() {
   TEST_ASSERT(lane.IsIdle());
 }
 
+void TestBufferedPreviewLeavesFullRecordingForFinish() {
+  MockAudioInputSource source(15, 16000);
+  RecordingSink sink;
+  auto session_state = std::make_shared<ScriptedSession::SharedState>();
+  session_state->preview = [] { return "preview"; };
+  SessionLaneDependencies deps{
+      .audio_source = &source,
+      .event_sink = &sink,
+      .load_config = [] { return MakeTestConfig(); },
+      .create_asr_session =
+          [&](const CoreConfig&, BackendDescriptor* descriptor, std::string*,
+              const std::function<void()>&) {
+            descriptor->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+            descriptor->capabilities.supports_partial_results = true;
+            return std::make_unique<ScriptedSession>(session_state);
+          },
+      .run_postprocess = nullptr,
+  };
+  SessionLane lane(std::move(deps));
+  TEST_ASSERT(lane.Start(true, false).ok);
+  const std::vector<int16_t> audio(8500, 200);
+  source.PushSamples(audio);
+  for (int attempt = 0; attempt < 100 && !sink.HasPreview(); ++attempt) {
+    lane.ProcessPendingEvents();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(sink.HasPreview());
+  TEST_ASSERT(sink.Results().empty());
+  TEST_ASSERT(lane.Stop(true, "").ok);
+  PumpUntilIdle(lane);
+  TEST_ASSERT(sink.Results().size() == 1);
+  TEST_ASSERT(sink.Results().front().first.commitText == "ok");
+  const std::scoped_lock lock(session_state->mutex);
+  TEST_ASSERT(session_state->received_pcm == audio);
+}
+
 void TestInjectTextDuringRecording() {
   MockAudioInputSource source(15, 16000);
   RecordingSink sink;
@@ -887,6 +936,7 @@ int main() {
   TestCancelImmediateStartAndDuckerIsolation();
   TestInjectTextConcurrencyAndPostprocessCancel();
   TestStreamErrorAndShutdownInterrupt();
+  TestBufferedPreviewLeavesFullRecordingForFinish();
   TestInjectTextDuringRecording();
   TestStreamingPushFailureDoesNotDeadlockConsumerLock();
   TestStreamingMidSessionFinalUpdatedByFinishTail();
