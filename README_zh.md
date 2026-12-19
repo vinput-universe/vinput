@@ -123,7 +123,7 @@ i18n.inputMethod = {
 nix profile install nixpkgs#fcitx5-vinput
 ```
 
-请确保 Fcitx5 能发现 `$HOME/.nix-profile/share`（例如将其加入 `XDG_DATA_DIRS`），然后重启 Fcitx5。目前 nixpkgs 包仅提供 Fcitx5 前端。
+若 Fcitx5 来自系统仓库而非 nixpkgs，请在重启 Fcitx5 前让它能看到 Nix profile：将 `$HOME/.nix-profile/share` 加入 `XDG_DATA_DIRS`，并将 `$HOME/.nix-profile/lib/fcitx5` 与系统原有的扩展目录一起加入 `FCITX_ADDON_DIRS`。目前 nixpkgs 包仅提供 Fcitx5 前端。
 
 该包自带 `vinput-daemon.service`，但 NixOS 与 Home Manager 都不会自动启用包内提供的用户单元。请在用户会话中启用它，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败：
 
