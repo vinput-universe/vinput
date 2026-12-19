@@ -130,12 +130,17 @@ nix --extra-experimental-features 'nix-command flakes' profile install nixpkgs#f
 
 该包自带 `vinput-daemon.service`，但 NixOS 与 Home Manager 都不会自动启用包内提供的用户单元。请在用户会话中启用它，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败。
 
-对于非 NixOS 的 profile 安装，请使用规范路径链接包内单元（`systemctl --user link` 不接受符号链接路径），然后启用：
+对于非 NixOS 的 profile 安装，请直接通过 profile 创建用户单元链接。这会替换旧版本指向旧 `/nix/store` 路径的链接，并让链接持续跟随 profile 升级，而不是固定在旧的 store 路径上：
 
 ```bash
-systemctl --user link "$(readlink -f "$HOME/.nix-profile/share/systemd/user/vinput-daemon.service")"
+mkdir -p "$HOME/.config/systemd/user"
+ln -sfn "$HOME/.nix-profile/share/systemd/user/vinput-daemon.service" \
+  "$HOME/.config/systemd/user/vinput-daemon.service"
+systemctl --user daemon-reload
 systemctl --user enable --now vinput-daemon.service
 ```
+
+升级软件包后，运行 `systemctl --user daemon-reload` 和 `systemctl --user restart vinput-daemon.service`，以加载新单元并使用新二进制文件重启守护进程。
 
 在 NixOS 上，请通过 `systemd.packages` 显式提供该包的用户单元，重建系统后再启用（若选择 Lite，请将 `fcitx5-vinput` 替换为 `fcitx5-vinput-lite`）：
 
