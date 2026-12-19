@@ -123,7 +123,7 @@ For Nix installations on other Linux distributions, install the package into you
 nix profile install nixpkgs#fcitx5-vinput
 ```
 
-Ensure Fcitx5 can discover `$HOME/.nix-profile/share` (for example by adding it to `XDG_DATA_DIRS`), then restart Fcitx5. The nixpkgs package currently provides the Fcitx5 frontend only.
+When Fcitx5 comes from your distribution rather than nixpkgs, make the profile visible to it before restarting Fcitx5: add `$HOME/.nix-profile/share` to `XDG_DATA_DIRS`, and add `$HOME/.nix-profile/lib/fcitx5` to `FCITX_ADDON_DIRS` together with your distribution's existing addon directory. The nixpkgs package currently provides the Fcitx5 frontend only.
 
 The package ships `vinput-daemon.service`, but NixOS and Home Manager do not enable package-provided user units automatically. Enable it in your user session so the first recording does not hit the 5-second D-Bus timeout while ASR cold-starts:
 
