@@ -232,6 +232,7 @@ void VinputEngine::onInputContextFocusIn(fcitx::InputContext* ic) {
 }
 
 void VinputEngine::onInputContextFocusOut(fcitx::InputContext* ic) {
+  yieldInlinePreview(ic);
   if (current_focused_ic_ == ic) {
     current_focused_ic_ = nullptr;
   }
@@ -257,6 +258,31 @@ void VinputEngine::onInputContextFocusOut(fcitx::InputContext* ic) {
 }
 
 void VinputEngine::registerEventHandlers() {
+  // Fcitx stops forwarding clear notifications once Preedit is revoked.
+  eventHandlers_.emplace_back(instance_->watchEvent(
+      fcitx::EventType::InputContextCapabilityAboutToChange,
+      fcitx::EventWatcherPhase::PreInputMethod, [this](fcitx::Event& event) {
+        auto& change = dynamic_cast<fcitx::CapabilityAboutToChangeEvent&>(event);
+        if (change.oldFlags().test(fcitx::CapabilityFlag::Preedit) &&
+            !change.newFlags().test(fcitx::CapabilityFlag::Preedit)) {
+          yieldInlinePreview(change.inputContext());
+        }
+      }));
+
+  for (auto type :
+       {fcitx::EventType::InputContextReset, fcitx::EventType::InputContextInputMethodDeactivated,
+        fcitx::EventType::InputContextSwitchInputMethod,
+        fcitx::EventType::InputContextCapabilityChanged}) {
+    eventHandlers_.emplace_back(instance_->watchEvent(
+        type, fcitx::EventWatcherPhase::PreInputMethod, [this, type](fcitx::Event& event) {
+          auto* context = dynamic_cast<fcitx::InputContextEvent&>(event).inputContext();
+          if (type != fcitx::EventType::InputContextCapabilityChanged ||
+              !canPreviewInline(context)) {
+            yieldInlinePreview(context);
+          }
+        }));
+  }
+
   eventHandlers_.emplace_back(instance_->watchEvent(
       fcitx::EventType::InputContextKeyEvent, fcitx::EventWatcherPhase::PreInputMethod,
       [this](fcitx::Event& event) { handleKeyEvent(event); }));

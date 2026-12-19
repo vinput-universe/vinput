@@ -238,6 +238,12 @@ Fcitx4 automatically loads the global `fcitx-vinput` module addon across all act
 | Command Key | `Control_R` | Hold after selecting text to rewrite with voice command |
 | Menu / Palette Key | `Shift_R` | Fcitx5: unified command palette (`/model`, `/asr`, `/scene`, `/proc`); Fcitx4 & IBus: scene selection menu |
 
+### Inline dictation previews (Fcitx5)
+
+To see provisional speech recognition results at the cursor, set `InlinePreview=True` at the top of `~/.config/fcitx5/conf/vinput.conf` and restart Fcitx5. This requires a provider that sends partial results. The preview changes as you speak. Only the final result is inserted.
+
+The default is `False`. Vinput keeps the preview in the input panel when the application does not support inline preedit or another composition is active. Status messages, voice commands and candidate menus stay in the panel.
+
 ## Documentation
 
 For ASR configuration, scenes & LLM setup, CLI reference, and registry contribution guide, see the [documentation site](https://vinput-universe.github.io/).

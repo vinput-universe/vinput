@@ -4,11 +4,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
+#include <fcitx-utils/capabilityflags.h>
 #include <fcitx-utils/dbus/matchrule.h>
 #include <fcitx-utils/dbus/message.h>
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/i18n.h>
 #include <fcitx-utils/key.h>
+#include <fcitx-utils/textformatflags.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/text.h>
@@ -164,6 +166,11 @@ void DeleteSelectedSurroundingText(fcitx::InputContext* ic) {
   const int from = std::min(cursor, anchor);
   const int len = std::abs(cursor - anchor);
   ic->deleteSurroundingText(from - cursor, len);
+}
+
+bool HasPreviewFormat(const fcitx::Text& text) {
+  return text.size() == 1 && text.formatAt(0).test(fcitx::TextFormatFlag::Underline) &&
+         text.formatAt(0).test(fcitx::TextFormatFlag::DontCommit);
 }
 
 } // namespace
@@ -351,6 +358,19 @@ void VinputEngine::stopStatusSyncIfIdle() {
   pending_status_call_slot_.reset();
 }
 
+void VinputEngine::ensureFrontendSession(fcitx::InputContext* context) {
+  if (session_) {
+    return;
+  }
+  session_.emplace(Session{});
+  session_->press_time = std::chrono::steady_clock::now();
+  // Check before our own starting or recording status replaces the panel preedit.
+  const auto& panel = context->inputPanel();
+  if (!panel.preedit().empty() || !panel.clientPreedit().empty()) {
+    session_->preview = InlinePreviewState::PanelOnly;
+  }
+}
+
 void VinputEngine::enterPendingStartState(fcitx::InputContext* ic, const fcitx::Key& trigger,
                                           bool command_mode) {
   if (ic == nullptr) {
@@ -362,10 +382,7 @@ void VinputEngine::enterPendingStartState(fcitx::InputContext* ic, const fcitx::
     clearVoicePresentation(status_ic_);
   }
   const bool raw_prev = vinput::scene::Resolve(scene_config_, active_scene_id_).raw_prev;
-  if (!session_.has_value()) {
-    session_.emplace(Session{});
-    session_->press_time = std::chrono::steady_clock::now();
-  }
+  ensureFrontendSession(ic);
   session_->phase = Session::Phase::PendingStart;
   session_->ic = ic;
   session_->trigger = trigger;
@@ -391,20 +408,14 @@ void VinputEngine::enterRecordingState(fcitx::InputContext* ic, const fcitx::Key
       session_->phase == Session::Phase::PendingStart && session_->trigger_released;
   const bool raw_prev = session_ ? session_->raw_prev
                                  : vinput::scene::Resolve(scene_config_, active_scene_id_).raw_prev;
-  if (!session_.has_value()) {
-    session_.emplace(Session{});
-    session_->press_time = std::chrono::steady_clock::now();
-  }
+  ensureFrontendSession(ic);
   session_->phase = Session::Phase::Recording;
   session_->ic = ic;
   session_->trigger = trigger;
   session_->command_mode = command_mode;
   session_->raw_prev = raw_prev;
   status_ic_ = ic;
-  updateVoicePresentation(
-      ic, ComposeLivePreedit(session_ ? session_->transcript_text : std::string{},
-                             command_mode ? CommandingPreeditText() : RecordingPreeditText(),
-                             max_streaming_display_width_));
+  restoreRecordingPreedit();
   ensureStatusSync();
   if (stop_after_start) {
     scheduleStopRecording();
@@ -425,9 +436,10 @@ void VinputEngine::enterBusyState(fcitx::InputContext* ic, bool command_mode,
       session_ ? session_->raw_prev
                : vinput::scene::Resolve(scene_config_, active_scene_id_).raw_prev);
   const auto phase = postprocessing ? Session::Phase::Postprocessing : Session::Phase::Inferring;
-  if (!session_.has_value()) {
-    session_.emplace(Session{});
-    session_->press_time = std::chrono::steady_clock::now();
+  ensureFrontendSession(ic);
+  yieldInlinePreview(session_->ic);
+  if (!session_) {
+    return;
   }
   session_->phase = phase;
   session_->ic = ic;
@@ -445,8 +457,7 @@ void VinputEngine::enterBusyState(fcitx::InputContext* ic, bool command_mode,
     updateVoicePresentation(ic, command_mode ? ApplyingCommandPreeditText() : preedit_text,
                             transcript);
   } else {
-    updateVoicePresentation(ic, ComposeLivePreedit(session_->transcript_text, preedit_text,
-                                                   max_streaming_display_width_));
+    updateLiveTranscript(ic, session_->transcript_text, preedit_text);
   }
   ensureStatusSync();
 }
@@ -459,6 +470,7 @@ void VinputEngine::finishFrontendSession(fcitx::InputContext* fallback_ic) {
   } else if (fallback_ic != nullptr) {
     ic = fallback_ic;
   }
+  yieldInlinePreview(ic);
   session_.reset();
   polled_idle_since_.reset();
   command_selected_text_.clear();
@@ -697,11 +709,13 @@ void VinputEngine::commitResultText(fcitx::InputContext* ic, const vinput::resul
 
 void VinputEngine::restoreRecordingPreedit() {
   if (session_.has_value()) {
-    updateVoicePresentation(session_->ic,
-                            ComposeLivePreedit(session_->transcript_text,
-                                               session_->command_mode ? CommandingPreeditText()
-                                                                      : RecordingPreeditText(),
-                                               max_streaming_display_width_));
+    // A status refresh can maintain an inline preview, but only a partial can start one.
+    const bool keep_inline = session_->preview == InlinePreviewState::Active &&
+                             session_->phase == Session::Phase::Recording &&
+                             !session_->command_mode && !session_->transcript_text.empty();
+    updateLiveTranscript(session_->ic, session_->transcript_text,
+                         session_->command_mode ? CommandingPreeditText() : RecordingPreeditText(),
+                         keep_inline ? PreeditTarget::InlineIfSupported : PreeditTarget::Panel);
   }
 }
 
@@ -782,8 +796,7 @@ void VinputEngine::handleInjectedRecognitionPartial(fcitx::InputContext* ic,
     clearVoicePresentation(status_ic_);
   }
   status_ic_ = ic;
-  updateVoicePresentation(ic,
-                          ComposeLivePreedit(transcript_text, "", max_streaming_display_width_));
+  updateLiveTranscript(ic, transcript_text, "");
 }
 
 void VinputEngine::handleRecognitionPartial(const std::string& transcript_text) {
@@ -811,10 +824,11 @@ void VinputEngine::handleRecognitionPartial(const std::string& transcript_text) 
     return;
   }
 
-  updateVoicePresentation(ic, ComposeLivePreedit(transcript_text,
-                                                 session.command_mode ? CommandingPreeditText()
-                                                                      : RecordingPreeditText(),
-                                                 max_streaming_display_width_));
+  const bool dictating = session.phase == Session::Phase::Recording && !session.command_mode &&
+                         !transcript_text.empty();
+  updateLiveTranscript(ic, transcript_text,
+                       session.command_mode ? CommandingPreeditText() : RecordingPreeditText(),
+                       dictating ? PreeditTarget::InlineIfSupported : PreeditTarget::Panel);
 }
 
 void VinputEngine::onStatusChanged(fcitx::dbus::Message& msg) {
@@ -861,14 +875,74 @@ void VinputEngine::dismissMenusForVoiceActivity() {
   hideResultMenu();
 }
 
+void VinputEngine::updateLiveTranscript(fcitx::InputContext* ic, const std::string& transcript,
+                                        const std::string& fallback, PreeditTarget target) {
+  updateVoicePresentation(
+      ic, ComposeLivePreedit(transcript, fallback, max_streaming_display_width_), {}, target);
+}
+
+bool VinputEngine::canPreviewInline(fcitx::InputContext* context) const {
+  const auto flags = context->capabilityFlags();
+  return config_.inlinePreview.value() && current_focused_ic_ == context &&
+         context->isPreeditEnabled() && flags.test(fcitx::CapabilityFlag::Preedit) &&
+         !flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
+         !flags.test(fcitx::CapabilityFlag::Disable);
+}
+
+void VinputEngine::yieldInlinePreview(fcitx::InputContext* context) {
+  if (!session_ || session_->ic != context) {
+    return;
+  }
+  auto* bound = session_->preview_context.get();
+  session_->preview = InlinePreviewState::PanelOnly;
+  session_->preview_context.unwatch();
+  // The input method may already have replaced our provisional text.
+  if (bound != nullptr && HasPreviewFormat(bound->inputPanel().clientPreedit())) {
+    bound->inputPanel().setClientPreedit({});
+    bound->updatePreedit();
+  }
+}
+
+bool VinputEngine::updateInlinePreview(fcitx::InputContext* ic, const std::string& text) {
+  if (!session_ || session_->preview == InlinePreviewState::PanelOnly) {
+    return false;
+  }
+  auto& panel = ic->inputPanel();
+  const bool ready = session_->preview == InlinePreviewState::Ready;
+  const bool available =
+      ready ? panel.clientPreedit().empty()
+            : session_->preview_context.get() == ic && HasPreviewFormat(panel.clientPreedit());
+  if (!available || !canPreviewInline(ic) || session_->ic != ic) {
+    yieldInlinePreview(session_->ic);
+    return false;
+  }
+  if (ready) {
+    session_->preview_context = ic->watch();
+    session_->preview = InlinePreviewState::Active;
+  }
+
+  // Losing focus must not commit a provisional hypothesis.
+  fcitx::Text preview;
+  preview.append(text, {fcitx::TextFormatFlag::Underline, fcitx::TextFormatFlag::DontCommit});
+  preview.setCursor(static_cast<int>(text.size()));
+  panel.setClientPreedit(preview);
+  return true;
+}
+
 void VinputEngine::updateVoicePresentation(fcitx::InputContext* ic, const std::string& preedit_text,
-                                           const std::string& aux_down_text) {
+                                           const std::string& aux_down_text, PreeditTarget target) {
   if (ic == nullptr) {
     return;
   }
   dismissMenusForVoiceActivity();
+  if (target == PreeditTarget::Panel && session_ &&
+      session_->preview == InlinePreviewState::Active) {
+    yieldInlinePreview(ic);
+  }
   fcitx::Text preedit;
-  preedit.append(preedit_text);
+  if (target == PreeditTarget::Panel || !updateInlinePreview(ic, preedit_text)) {
+    preedit.append(preedit_text);
+  }
   fcitx::Text aux_down;
   aux_down.append(aux_down_text);
   ic->inputPanel().setPreedit(preedit);

@@ -93,6 +93,9 @@ public:
                                   bool command_mode = false) {
     enterRecordingState(ic, trigger, command_mode);
   }
+  void enterInferenceWithRawPreviewForTest(fcitx::InputContext* context) {
+    enterBusyState(context, false, "Inferring", false, true);
+  }
   void finishFrontendSessionForTest(fcitx::InputContext* ic = nullptr) {
     finishFrontendSession(ic);
   }
@@ -162,6 +165,7 @@ private:
   bool shouldDelayPolledIdleStatus(const std::string& status);
   void handleDaemonStatusReply(fcitx::dbus::Message& reply);
   void ensureStatusSync();
+  void ensureFrontendSession(fcitx::InputContext* context);
   void stopStatusSyncIfIdle();
   void enterPendingStartState(fcitx::InputContext* ic, const fcitx::Key& trigger,
                               bool command_mode);
@@ -174,8 +178,17 @@ private:
   fcitx::InputContext*
   resolveFrontendInputContext(fcitx::InputContext* fallback_ic = nullptr) const;
   void dismissMenusForVoiceActivity();
+  enum class PreeditTarget : std::uint8_t { Panel, InlineIfSupported };
+
+  void updateLiveTranscript(fcitx::InputContext* ic, const std::string& transcript,
+                            const std::string& fallback,
+                            PreeditTarget target = PreeditTarget::Panel);
   void updateVoicePresentation(fcitx::InputContext* ic, const std::string& preedit_text,
-                               const std::string& aux_down_text = {});
+                               const std::string& aux_down_text = {},
+                               PreeditTarget target = PreeditTarget::Panel);
+  void yieldInlinePreview(fcitx::InputContext* context);
+  bool canPreviewInline(fcitx::InputContext* context) const;
+  bool updateInlinePreview(fcitx::InputContext* ic, const std::string& text);
   void clearVoicePresentation(fcitx::InputContext* ic);
   void appendContextEntry(const std::string& text, const char* source, fcitx::InputContext* ic);
   void flushContextBuffer();
@@ -198,6 +211,8 @@ private:
   std::unique_ptr<fcitx::dbus::Slot> pending_stop_call_slot_;
   std::unique_ptr<fcitx::dbus::Slot> pending_status_call_slot_;
   vinput::addon::StatusPollGate status_poll_gate_;
+  enum class InlinePreviewState : std::uint8_t { Ready, Active, PanelOnly };
+
   struct Session {
     Session() = default;
 
@@ -211,6 +226,8 @@ private:
     bool raw_prev = true;
     std::string transcript_text;
     bool stop_on_release = false;
+    InlinePreviewState preview = InlinePreviewState::Ready;
+    fcitx::TrackableObjectReference<fcitx::InputContext> preview_context;
   };
   std::optional<Session> session_;
   fcitx::InputContext* status_ic_ = nullptr;

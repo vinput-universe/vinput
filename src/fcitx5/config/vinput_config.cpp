@@ -118,4 +118,5 @@ VinputConfig::VinputConfig()
       maxStreamingDisplayWidth(this, "MaxStreamingDisplayWidth", MaxStreamingDisplayWidthLabel(),
                                60, fcitx::IntConstrain(0, 500), {},
                                fcitx::ToolTipAnnotation(MaxStreamingDisplayWidthTooltip())),
+      inlinePreview(this, "InlinePreview", _("Show live dictation in the text field"), false),
       modelManager(this, "ModelManager", _("Open Vinput Settings"), "vinput-gui") {}

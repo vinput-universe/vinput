@@ -1135,6 +1135,10 @@ msgstr ""
 msgid "Trigger Mode"
 msgstr "触发模式"
 
+#: src/fcitx5/config/vinput_config.cpp:121
+msgid "Show live dictation in the text field"
+msgstr "在输入框内实时预览听写内容"
+
 #: src/common/config/vinput_config.cpp:93
 msgid "Max Streaming Display Width"
 msgstr "流式识别最大显示列宽"
