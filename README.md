@@ -130,12 +130,17 @@ If Fcitx5 is not wrapped by NixOS/Home Manager or `fcitx5-with-addons` (for exam
 
 The package ships `vinput-daemon.service`, but NixOS and Home Manager do not enable package-provided user units automatically. Enable it in your user session so the first recording does not hit the 5-second D-Bus timeout while ASR cold-starts.
 
-For a non-NixOS profile install, link the packaged unit using its canonical path (`systemctl --user link` rejects symlink paths), then enable it:
+For a non-NixOS profile install, create the user unit link directly through the profile. This replaces any previous link to an old `/nix/store` path, and the link keeps following profile upgrades instead of staying pinned to the previous store path:
 
 ```bash
-systemctl --user link "$(readlink -f "$HOME/.nix-profile/share/systemd/user/vinput-daemon.service")"
+mkdir -p "$HOME/.config/systemd/user"
+ln -sfn "$HOME/.nix-profile/share/systemd/user/vinput-daemon.service" \
+  "$HOME/.config/systemd/user/vinput-daemon.service"
+systemctl --user daemon-reload
 systemctl --user enable --now vinput-daemon.service
 ```
+
+After upgrading the package, run `systemctl --user daemon-reload` and `systemctl --user restart vinput-daemon.service` to load the new unit and restart with the new binary.
 
 On NixOS, explicitly expose the package's user unit through `systemd.packages`, rebuild, and then enable it (replace `fcitx5-vinput` with `fcitx5-vinput-lite` if you chose Lite):
 
