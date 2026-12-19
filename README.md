@@ -105,7 +105,7 @@ For Fcitx4 on Arch Linux (requires `fcitx` from AUR), build `fcitx4-vinput` usin
 
 ### Nix (nixpkgs)
 
-The Fcitx5 addon is maintained in nixpkgs as `fcitx5-vinput` (local and cloud ASR) and `fcitx5-vinput-lite` (cloud-only ASR). Choose one. These instructions cover NixOS and Home Manager when it is part of a NixOS configuration; standalone Home Manager and `nix profile` installations are outside the scope of this guide. Enable Fcitx5 and add the package through `i18n.inputMethod.fcitx5.addons`:
+The Fcitx5 addon is maintained in nixpkgs as `fcitx5-vinput` (local and cloud ASR) and `fcitx5-vinput-lite` (cloud-only ASR). Choose one. These instructions cover NixOS and Home Manager when it is part of a NixOS configuration; standalone Home Manager and `nix profile` installations are outside the scope of this guide. The Home Manager definition below mirrors the unit shipped by the current Vinput release. If your nixpkgs package has not been updated to that release yet, wait for the package update or adapt the service definition to the unit shipped by the version you installed; compatibility with older package versions is intentionally out of scope. Enable Fcitx5 and add the package through `i18n.inputMethod.fcitx5.addons`:
 
 ```nix
 i18n.inputMethod = {
@@ -124,8 +124,6 @@ On NixOS without Home Manager, enable the package-provided unit in your user ses
 ```bash
 systemctl --user enable --now vinput-daemon.service
 ```
-
-The Home Manager definition below mirrors the unit shipped by the current Vinput release. If your nixpkgs package has not been updated to that release yet, wait for the package update or adapt the service definition to the unit shipped by the version you installed; compatibility with older package versions is intentionally out of scope.
 
 When using Home Manager as part of a NixOS configuration, define the unit in your Home Manager configuration instead so Home Manager owns and enables it (replace `fcitx5-vinput` with `fcitx5-vinput-lite` if you chose Lite):
 
