@@ -128,10 +128,22 @@ nix --extra-experimental-features 'nix-command flakes' profile install nixpkgs#f
 
 If Fcitx5 is not wrapped by NixOS/Home Manager or `fcitx5-with-addons` (for example, it comes from your distribution or is an unwrapped `pkgs.fcitx5`), make the profile visible to it before restarting Fcitx5: add `$HOME/.nix-profile/share` to `XDG_DATA_DIRS`, and add `$HOME/.nix-profile/lib/fcitx5` to `FCITX_ADDON_DIRS` together with your existing addon directory. Replace `$HOME/.nix-profile` with your configured profile path if needed. The nixpkgs packages currently provide the Fcitx5 frontend only.
 
-The package ships `vinput-daemon.service`, but NixOS and Home Manager do not enable package-provided user units automatically. Enable it in your user session so the first recording does not hit the 5-second D-Bus timeout while ASR cold-starts. For a non-NixOS profile install, first link the packaged unit into the user manager's unit search path; on NixOS, run only the second command when the packaged addon is already on that search path:
+The package ships `vinput-daemon.service`, but NixOS and Home Manager do not enable package-provided user units automatically. Enable it in your user session so the first recording does not hit the 5-second D-Bus timeout while ASR cold-starts.
+
+For a non-NixOS profile install, link the packaged unit using its canonical path (`systemctl --user link` rejects symlink paths), then enable it:
 
 ```bash
-systemctl --user link "$HOME/.nix-profile/share/systemd/user/vinput-daemon.service"
+systemctl --user link "$(readlink -f "$HOME/.nix-profile/share/systemd/user/vinput-daemon.service")"
+systemctl --user enable --now vinput-daemon.service
+```
+
+On NixOS, explicitly expose the package's user unit through `systemd.packages`, rebuild, and then enable it (replace `fcitx5-vinput` with `fcitx5-vinput-lite` if you chose Lite):
+
+```nix
+systemd.packages = [ pkgs.fcitx5-vinput ];
+```
+
+```bash
 systemctl --user enable --now vinput-daemon.service
 ```
 
