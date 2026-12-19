@@ -105,7 +105,7 @@ For Fcitx4 on Arch Linux (requires `fcitx` from AUR), build `fcitx4-vinput` usin
 
 ### Nix (nixpkgs)
 
-The Fcitx5 addon is maintained in nixpkgs as `fcitx5-vinput` (local and cloud ASR) and `fcitx5-vinput-lite` (cloud-only ASR). Choose one. On NixOS and Home Manager, enable Fcitx5 and add it through `i18n.inputMethod.fcitx5.addons`:
+The Fcitx5 addon is maintained in nixpkgs as `fcitx5-vinput` (local and cloud ASR) and `fcitx5-vinput-lite` (cloud-only ASR). Choose one. These instructions cover NixOS and Home Manager; other Nix installations are outside the scope of this guide. On NixOS and Home Manager, enable Fcitx5 and add it through `i18n.inputMethod.fcitx5.addons`:
 
 ```nix
 i18n.inputMethod = {
@@ -117,30 +117,7 @@ i18n.inputMethod = {
 };
 ```
 
-For Nix installations on other Linux distributions, install the package into your profile:
-
-```bash
-# Full version:
-nix --extra-experimental-features 'nix-command flakes' profile install nixpkgs#fcitx5-vinput
-# Lite version (cloud-only ASR):
-nix --extra-experimental-features 'nix-command flakes' profile install nixpkgs#fcitx5-vinput-lite
-```
-
-If Fcitx5 is not wrapped by NixOS/Home Manager or `fcitx5-with-addons` (for example, it comes from your distribution or is an unwrapped `pkgs.fcitx5`), make the profile visible to it before restarting Fcitx5: add `$HOME/.nix-profile/share` to `XDG_DATA_DIRS`, and add `$HOME/.nix-profile/lib/fcitx5` to `FCITX_ADDON_DIRS` together with your existing addon directory. Replace `$HOME/.nix-profile` with your configured profile path if needed. The nixpkgs packages currently provide the Fcitx5 frontend only.
-
 The package ships `vinput-daemon.service`, but NixOS and Home Manager do not enable package-provided user units automatically. Enable it in your user session so the first recording does not hit the 5-second D-Bus timeout while ASR cold-starts.
-
-For a non-NixOS profile install, create the user unit link directly through the profile. This replaces any previous link to an old `/nix/store` path, and the link keeps following profile upgrades instead of staying pinned to the previous store path:
-
-```bash
-mkdir -p "$HOME/.config/systemd/user"
-ln -sfn "$HOME/.nix-profile/share/systemd/user/vinput-daemon.service" \
-  "$HOME/.config/systemd/user/vinput-daemon.service"
-systemctl --user daemon-reload
-systemctl --user enable --now vinput-daemon.service
-```
-
-After upgrading the package, run `systemctl --user daemon-reload` and `systemctl --user restart vinput-daemon.service` to load the new unit and restart with the new binary.
 
 On NixOS, explicitly expose the package's user unit through `systemd.packages`, rebuild, and then enable it (replace `fcitx5-vinput` with `fcitx5-vinput-lite` if you chose Lite):
 
@@ -155,8 +132,6 @@ systemctl --user enable --now vinput-daemon.service
 Home Manager users can make the packaged unit available and enable it declaratively (replace `fcitx5-vinput` with `fcitx5-vinput-lite` in this snippet if you chose Lite):
 
 ```nix
-systemd.user.packages = [ pkgs.fcitx5-vinput ];
-
 xdg.configFile."systemd/user/default.target.wants/vinput-daemon.service".source =
   "${pkgs.fcitx5-vinput}/share/systemd/user/vinput-daemon.service";
 ```

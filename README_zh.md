@@ -105,7 +105,7 @@ sudo pacman -U fcitx5-vinput-lite-*.pkg.tar.zst
 
 ### Nix (nixpkgs)
 
-Fcitx5 扩展由 nixpkgs 维护，提供 `fcitx5-vinput`（本地与云端 ASR）和 `fcitx5-vinput-lite`（纯云端 ASR）。请二选一。在 NixOS 或 Home Manager 中启用 Fcitx5 并通过 `i18n.inputMethod.fcitx5.addons` 添加：
+Fcitx5 扩展由 nixpkgs 维护，提供 `fcitx5-vinput`（本地与云端 ASR）和 `fcitx5-vinput-lite`（纯云端 ASR）。请二选一。以下说明仅覆盖 NixOS 和 Home Manager，不涉及其他 Nix 安装方式。在 NixOS 或 Home Manager 中启用 Fcitx5 并通过 `i18n.inputMethod.fcitx5.addons` 添加：
 
 ```nix
 i18n.inputMethod = {
@@ -117,30 +117,7 @@ i18n.inputMethod = {
 };
 ```
 
-其他 Linux 发行版上的 Nix 用户可以通过 profile 安装：
-
-```bash
-# 完整版：
-nix --extra-experimental-features 'nix-command flakes' profile install nixpkgs#fcitx5-vinput
-# Lite 版（纯云端 ASR）：
-nix --extra-experimental-features 'nix-command flakes' profile install nixpkgs#fcitx5-vinput-lite
-```
-
-若 Fcitx5 未由 NixOS/Home Manager 或 `fcitx5-with-addons` 包装（例如来自系统仓库，或直接使用未包装的 `pkgs.fcitx5`），请在重启 Fcitx5 前让它能看到 Nix profile：将 `$HOME/.nix-profile/share` 加入 `XDG_DATA_DIRS`，并将 `$HOME/.nix-profile/lib/fcitx5` 与已有的扩展目录一起加入 `FCITX_ADDON_DIRS`。如有需要，请将 `$HOME/.nix-profile` 替换为实际的 profile 路径。目前 nixpkgs 中的包仅提供 Fcitx5 前端。
-
 该包自带 `vinput-daemon.service`，但 NixOS 与 Home Manager 都不会自动启用包内提供的用户单元。请在用户会话中启用它，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败。
-
-对于非 NixOS 的 profile 安装，请直接通过 profile 创建用户单元链接。这会替换旧版本指向旧 `/nix/store` 路径的链接，并让链接持续跟随 profile 升级，而不是固定在旧的 store 路径上：
-
-```bash
-mkdir -p "$HOME/.config/systemd/user"
-ln -sfn "$HOME/.nix-profile/share/systemd/user/vinput-daemon.service" \
-  "$HOME/.config/systemd/user/vinput-daemon.service"
-systemctl --user daemon-reload
-systemctl --user enable --now vinput-daemon.service
-```
-
-升级软件包后，运行 `systemctl --user daemon-reload` 和 `systemctl --user restart vinput-daemon.service`，以加载新单元并使用新二进制文件重启守护进程。
 
 在 NixOS 上，请通过 `systemd.packages` 显式提供该包的用户单元，重建系统后再启用（若选择 Lite，请将 `fcitx5-vinput` 替换为 `fcitx5-vinput-lite`）：
 
@@ -155,8 +132,6 @@ systemctl --user enable --now vinput-daemon.service
 Home Manager 用户也可以用声明式配置提供并启用包内单元（若选择 Lite，请将下面片段中的 `fcitx5-vinput` 替换为 `fcitx5-vinput-lite`）：
 
 ```nix
-systemd.user.packages = [ pkgs.fcitx5-vinput ];
-
 xdg.configFile."systemd/user/default.target.wants/vinput-daemon.service".source =
   "${pkgs.fcitx5-vinput}/share/systemd/user/vinput-daemon.service";
 ```
