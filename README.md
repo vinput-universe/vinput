@@ -105,7 +105,7 @@ For Fcitx4 on Arch Linux (requires `fcitx` from AUR), build `fcitx4-vinput` usin
 
 ### Nix (nixpkgs)
 
-The Fcitx5 addon is maintained in nixpkgs as `fcitx5-vinput` (local and cloud ASR) and `fcitx5-vinput-lite` (cloud-only ASR). Choose one. These instructions cover NixOS and Home Manager; other Nix installations are outside the scope of this guide. On NixOS and Home Manager, enable Fcitx5 and add it through `i18n.inputMethod.fcitx5.addons`:
+The Fcitx5 addon is maintained in nixpkgs as `fcitx5-vinput` (local and cloud ASR) and `fcitx5-vinput-lite` (cloud-only ASR). Choose one. These instructions cover NixOS and Home Manager when it is part of a NixOS configuration; standalone Home Manager and `nix profile` installations are outside the scope of this guide. Enable Fcitx5 and add the package through `i18n.inputMethod.fcitx5.addons`:
 
 ```nix
 i18n.inputMethod = {
@@ -117,23 +117,10 @@ i18n.inputMethod = {
 };
 ```
 
-The package ships `vinput-daemon.service`, but NixOS and Home Manager do not enable package-provided user units automatically. Enable it in your user session so the first recording does not hit the 5-second D-Bus timeout while ASR cold-starts.
-
-On NixOS, explicitly expose the package's user unit through `systemd.packages`, rebuild, and then enable it (replace `fcitx5-vinput` with `fcitx5-vinput-lite` if you chose Lite):
-
-```nix
-systemd.packages = [ pkgs.fcitx5-vinput ];
-```
+Adding the addon makes the package's `vinput-gui` and `vinput-daemon.service` available in the user environment. The service is not enabled automatically; enable it once in your user session so the first recording does not hit the 5-second D-Bus timeout while ASR cold-starts:
 
 ```bash
 systemctl --user enable --now vinput-daemon.service
-```
-
-Home Manager users can make the packaged unit available and enable it declaratively (replace `fcitx5-vinput` with `fcitx5-vinput-lite` in this snippet if you chose Lite):
-
-```nix
-xdg.configFile."systemd/user/default.target.wants/vinput-daemon.service".source =
-  "${pkgs.fcitx5-vinput}/share/systemd/user/vinput-daemon.service";
 ```
 
 ### Flatpak (Fcitx5 sandboxed addon)
