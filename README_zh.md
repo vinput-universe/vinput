@@ -128,10 +128,22 @@ nix --extra-experimental-features 'nix-command flakes' profile install nixpkgs#f
 
 若 Fcitx5 未由 NixOS/Home Manager 或 `fcitx5-with-addons` 包装（例如来自系统仓库，或直接使用未包装的 `pkgs.fcitx5`），请在重启 Fcitx5 前让它能看到 Nix profile：将 `$HOME/.nix-profile/share` 加入 `XDG_DATA_DIRS`，并将 `$HOME/.nix-profile/lib/fcitx5` 与已有的扩展目录一起加入 `FCITX_ADDON_DIRS`。如有需要，请将 `$HOME/.nix-profile` 替换为实际的 profile 路径。目前 nixpkgs 中的包仅提供 Fcitx5 前端。
 
-该包自带 `vinput-daemon.service`，但 NixOS 与 Home Manager 都不会自动启用包内提供的用户单元。请在用户会话中启用它，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败。对于非 NixOS 的 profile 安装，请先将包内单元链接到用户管理器的单元搜索路径；在 NixOS 上，若该扩展包已在搜索路径中，只需执行第二条命令：
+该包自带 `vinput-daemon.service`，但 NixOS 与 Home Manager 都不会自动启用包内提供的用户单元。请在用户会话中启用它，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败。
+
+对于非 NixOS 的 profile 安装，请使用规范路径链接包内单元（`systemctl --user link` 不接受符号链接路径），然后启用：
 
 ```bash
-systemctl --user link "$HOME/.nix-profile/share/systemd/user/vinput-daemon.service"
+systemctl --user link "$(readlink -f "$HOME/.nix-profile/share/systemd/user/vinput-daemon.service")"
+systemctl --user enable --now vinput-daemon.service
+```
+
+在 NixOS 上，请通过 `systemd.packages` 显式提供该包的用户单元，重建系统后再启用（若选择 Lite，请将 `fcitx5-vinput` 替换为 `fcitx5-vinput-lite`）：
+
+```nix
+systemd.packages = [ pkgs.fcitx5-vinput ];
+```
+
+```bash
 systemctl --user enable --now vinput-daemon.service
 ```
 
