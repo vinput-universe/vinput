@@ -105,7 +105,7 @@ sudo pacman -U fcitx5-vinput-lite-*.pkg.tar.zst
 
 ### Nix (nixpkgs)
 
-Fcitx5 扩展由 nixpkgs 维护，提供 `fcitx5-vinput`（本地与云端 ASR）和 `fcitx5-vinput-lite`（纯云端 ASR）。请二选一。以下说明仅覆盖 NixOS 和 Home Manager，不涉及其他 Nix 安装方式。在 NixOS 或 Home Manager 中启用 Fcitx5 并通过 `i18n.inputMethod.fcitx5.addons` 添加：
+Fcitx5 扩展由 nixpkgs 维护，提供 `fcitx5-vinput`（本地与云端 ASR）和 `fcitx5-vinput-lite`（纯云端 ASR）。请二选一。以下说明仅覆盖 NixOS 以及作为 NixOS 配置一部分的 Home Manager；独立 Home Manager 和 `nix profile` 安装不在本指南范围内。启用 Fcitx5 并通过 `i18n.inputMethod.fcitx5.addons` 添加：
 
 ```nix
 i18n.inputMethod = {
@@ -117,23 +117,10 @@ i18n.inputMethod = {
 };
 ```
 
-该包自带 `vinput-daemon.service`，但 NixOS 与 Home Manager 都不会自动启用包内提供的用户单元。请在用户会话中启用它，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败。
-
-在 NixOS 上，请通过 `systemd.packages` 显式提供该包的用户单元，重建系统后再启用（若选择 Lite，请将 `fcitx5-vinput` 替换为 `fcitx5-vinput-lite`）：
-
-```nix
-systemd.packages = [ pkgs.fcitx5-vinput ];
-```
+将该扩展加入后，包内的 `vinput-gui` 和 `vinput-daemon.service` 会在用户环境中可用。该服务不会自动启用；请在用户会话中启用一次，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败：
 
 ```bash
 systemctl --user enable --now vinput-daemon.service
-```
-
-Home Manager 用户也可以用声明式配置提供并启用包内单元（若选择 Lite，请将下面片段中的 `fcitx5-vinput` 替换为 `fcitx5-vinput-lite`）：
-
-```nix
-xdg.configFile."systemd/user/default.target.wants/vinput-daemon.service".source =
-  "${pkgs.fcitx5-vinput}/share/systemd/user/vinput-daemon.service";
 ```
 
 ### Flatpak（Fcitx5 沙箱扩展）
