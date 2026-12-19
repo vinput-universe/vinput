@@ -117,10 +117,31 @@ i18n.inputMethod = {
 };
 ```
 
-将该扩展加入后，包内的 `vinput-gui` 和 `vinput-daemon.service` 会在用户环境中可用。该服务不会自动启用；请在用户会话中启用一次，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败：
+将该扩展加入后，包内的 `vinput-gui` 和 `vinput-daemon.service` 会在用户环境中可用。该服务不会自动启用；请启用一次，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败。
+
+在未使用 Home Manager 的 NixOS 上，请在用户会话中启用包内 unit：
 
 ```bash
 systemctl --user enable --now vinput-daemon.service
+```
+
+若 Home Manager 是 NixOS 配置的一部分，请在 Home Manager 配置中定义该服务，由 Home Manager 负责生成并启用 unit（若选择 Lite，请把 `fcitx5-vinput` 替换为 `fcitx5-vinput-lite`）：
+
+```nix
+systemd.user.services.vinput-daemon = {
+  Unit = {
+    Description = "Vinput Voice Input Daemon";
+    After = [ "pulseaudio.service" "pipewire-pulse.service" ];
+  };
+
+  Service = {
+    Type = "dbus";
+    BusName = "org.vinput.Daemon";
+    ExecStart = "${pkgs.fcitx5-vinput}/bin/vinput-daemon";
+  };
+
+  Install.WantedBy = [ "default.target" ];
+};
 ```
 
 ### Flatpak（Fcitx5 沙箱扩展）

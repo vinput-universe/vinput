@@ -117,10 +117,31 @@ i18n.inputMethod = {
 };
 ```
 
-Adding the addon makes the package's `vinput-gui` and `vinput-daemon.service` available in the user environment. The service is not enabled automatically; enable it once in your user session so the first recording does not hit the 5-second D-Bus timeout while ASR cold-starts:
+Adding the addon makes the package's `vinput-gui` and `vinput-daemon.service` available in the user environment. The service is not enabled automatically. Enable it once so the first recording does not hit the 5-second D-Bus timeout while ASR cold-starts.
+
+On NixOS without Home Manager, enable the package-provided unit in your user session:
 
 ```bash
 systemctl --user enable --now vinput-daemon.service
+```
+
+When using Home Manager as part of a NixOS configuration, define the unit in your Home Manager configuration instead so Home Manager owns and enables it (replace `fcitx5-vinput` with `fcitx5-vinput-lite` if you chose Lite):
+
+```nix
+systemd.user.services.vinput-daemon = {
+  Unit = {
+    Description = "Vinput Voice Input Daemon";
+    After = [ "pulseaudio.service" "pipewire-pulse.service" ];
+  };
+
+  Service = {
+    Type = "dbus";
+    BusName = "org.vinput.Daemon";
+    ExecStart = "${pkgs.fcitx5-vinput}/bin/vinput-daemon";
+  };
+
+  Install.WantedBy = [ "default.target" ];
+};
 ```
 
 ### Flatpak (Fcitx5 sandboxed addon)
