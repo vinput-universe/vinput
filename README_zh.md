@@ -123,7 +123,7 @@ i18n.inputMethod = {
 nix profile install nixpkgs#fcitx5-vinput
 ```
 
-若 Fcitx5 来自系统仓库而非 nixpkgs，请在重启 Fcitx5 前让它能看到 Nix profile：将 `$HOME/.nix-profile/share` 加入 `XDG_DATA_DIRS`，并将 `$HOME/.nix-profile/lib/fcitx5` 与系统原有的扩展目录一起加入 `FCITX_ADDON_DIRS`。目前 nixpkgs 包仅提供 Fcitx5 前端。
+若 Fcitx5 未由 NixOS/Home Manager 或 `fcitx5-with-addons` 包装（例如来自系统仓库，或直接使用未包装的 `pkgs.fcitx5`），请在重启 Fcitx5 前让它能看到 Nix profile：将 `$HOME/.nix-profile/share` 加入 `XDG_DATA_DIRS`，并将 `$HOME/.nix-profile/lib/fcitx5` 与已有的扩展目录一起加入 `FCITX_ADDON_DIRS`。如有需要，请将 `$HOME/.nix-profile` 替换为实际的 profile 路径。目前 nixpkgs 包仅提供 Fcitx5 前端。
 
 该包自带 `vinput-daemon.service`，但 NixOS 与 Home Manager 都不会自动启用包内提供的用户单元。请在用户会话中启用它，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败：
 
@@ -131,9 +131,11 @@ nix profile install nixpkgs#fcitx5-vinput
 systemctl --user enable --now vinput-daemon.service
 ```
 
-Home Manager 用户也可以用声明式方式启用包内单元：
+Home Manager 用户也可以用声明式配置提供并启用包内单元：
 
 ```nix
+systemd.user.packages = [ pkgs.fcitx5-vinput ];
+
 xdg.configFile."systemd/user/default.target.wants/vinput-daemon.service".source =
   "${pkgs.fcitx5-vinput}/share/systemd/user/vinput-daemon.service";
 ```
