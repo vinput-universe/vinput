@@ -103,31 +103,27 @@ sudo pacman -U fcitx5-vinput-lite-*.pkg.tar.zst
 
 若在 Arch Linux 上使用 Fcitx4（需先从 AUR 安装 `fcitx`），可使用 `packaging/arch/PKGBUILD.fcitx4.in` 构建自包含的 `fcitx4-vinput`。
 
-### Nix (flake)
+### Nix (nixpkgs)
 
-支持 `x86_64-linux` 和 `aarch64-linux`。不设默认项，直接选择对应输入法的单个包即可：
-
-```nix
-inputs.vinput.url = "github:vinput-universe/vinput";
-
-# Fcitx5：
-#   inputs.vinput.packages.${system}.fcitx5-vinput
-#   inputs.vinput.packages.${system}.fcitx5-vinput-lite
-# IBus：
-#   inputs.vinput.packages.${system}.ibus-vinput
-#   inputs.vinput.packages.${system}.ibus-vinput-lite
-```
-
-通过 [Cachix](https://fcitx5-vinput.cachix.org) 提供二进制缓存：
+Fcitx5 扩展由 nixpkgs 维护，提供 `fcitx5-vinput`（本地与云端 ASR）和 `fcitx5-vinput-lite`（纯云端 ASR）。请二选一。以下说明仅覆盖 NixOS 以及作为 NixOS 配置一部分的 Home Manager；独立 Home Manager 和 `nix profile` 安装不在本指南范围内。启用 Fcitx5 并通过 `i18n.inputMethod.fcitx5.addons` 添加：
 
 ```nix
-nixConfig = {
-  extra-substituters = [ "https://fcitx5-vinput.cachix.org" ];
-  extra-trusted-public-keys = [ "fcitx5-vinput.cachix.org-1:XpX3AA6+dDIX4qJhb1QM7sbTwX6/qSlGvW8Z5NK6XdU=" ];
+i18n.inputMethod = {
+  enable = true;
+  type = "fcitx5";
+  fcitx5.addons = with pkgs; [
+    fcitx5-vinput # 或 fcitx5-vinput-lite
+  ];
 };
 ```
 
-完整 Home Manager / NixOS 示例见[安装文档](https://vinput-universe.github.io/zh-cn/install/)。
+将该扩展加入后，包内的 `vinput-gui` 和 `vinput-daemon.service` 会在用户环境中可用。该服务不会自动启用；请启用包内 unit 一次，避免首次录音时因 ASR 冷启动超过 5 秒的 D-Bus 调用超时而失败：
+
+```bash
+systemctl --user enable --now vinput-daemon.service
+```
+
+启用包内 unit 后，其 D-Bus 名称、程序路径和启动依赖会随已安装版本保持同步。
 
 ### Flatpak（Fcitx5 沙箱扩展）
 

@@ -103,31 +103,27 @@ sudo pacman -U fcitx5-vinput-lite-*.pkg.tar.zst
 
 For Fcitx4 on Arch Linux (requires `fcitx` from AUR), build `fcitx4-vinput` using `packaging/arch/PKGBUILD.fcitx4.in`.
 
-### Nix (flake)
+### Nix (nixpkgs)
 
-Supports `x86_64-linux` and `aarch64-linux`. There is no opinionated `default` package — pick the single package matching your input method:
-
-```nix
-inputs.vinput.url = "github:vinput-universe/vinput";
-
-# Fcitx5:
-#   inputs.vinput.packages.${system}.fcitx5-vinput
-#   inputs.vinput.packages.${system}.fcitx5-vinput-lite
-# IBus:
-#   inputs.vinput.packages.${system}.ibus-vinput
-#   inputs.vinput.packages.${system}.ibus-vinput-lite
-```
-
-Binary cache via [Cachix](https://fcitx5-vinput.cachix.org):
+The Fcitx5 addon is maintained in nixpkgs as `fcitx5-vinput` (local and cloud ASR) and `fcitx5-vinput-lite` (cloud-only ASR). Choose one. These instructions cover NixOS and Home Manager when it is part of a NixOS configuration; standalone Home Manager and `nix profile` installations are outside the scope of this guide. Enable Fcitx5 and add the package through `i18n.inputMethod.fcitx5.addons`:
 
 ```nix
-nixConfig = {
-  extra-substituters = [ "https://fcitx5-vinput.cachix.org" ];
-  extra-trusted-public-keys = [ "fcitx5-vinput.cachix.org-1:XpX3AA6+dDIX4qJhb1QM7sbTwX6/qSlGvW8Z5NK6XdU=" ];
+i18n.inputMethod = {
+  enable = true;
+  type = "fcitx5";
+  fcitx5.addons = with pkgs; [
+    fcitx5-vinput # or fcitx5-vinput-lite
+  ];
 };
 ```
 
-Full Home Manager / NixOS examples in the [install docs](https://vinput-universe.github.io/install/).
+Adding the addon makes the package's `vinput-gui` and `vinput-daemon.service` available in the user environment. The service is not enabled automatically. Enable the package-provided unit once so the first recording does not hit the 5-second D-Bus timeout while ASR cold-starts:
+
+```bash
+systemctl --user enable --now vinput-daemon.service
+```
+
+Enabling the packaged unit keeps its D-Bus name, executable path, and startup dependencies in sync with the installed version.
 
 ### Flatpak (Fcitx5 sandboxed addon)
 
