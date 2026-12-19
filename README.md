@@ -103,31 +103,27 @@ sudo pacman -U fcitx5-vinput-lite-*.pkg.tar.zst
 
 For Fcitx4 on Arch Linux (requires `fcitx` from AUR), build `fcitx4-vinput` using `packaging/arch/PKGBUILD.fcitx4.in`.
 
-### Nix (flake)
+### Nix (nixpkgs)
 
-Supports `x86_64-linux` and `aarch64-linux`. There is no opinionated `default` package — pick the single package matching your input method:
-
-```nix
-inputs.vinput.url = "github:vinput-universe/vinput";
-
-# Fcitx5:
-#   inputs.vinput.packages.${system}.fcitx5-vinput
-#   inputs.vinput.packages.${system}.fcitx5-vinput-lite
-# IBus:
-#   inputs.vinput.packages.${system}.ibus-vinput
-#   inputs.vinput.packages.${system}.ibus-vinput-lite
-```
-
-Binary cache via [Cachix](https://fcitx5-vinput.cachix.org):
+The Fcitx5 addon is maintained in nixpkgs as `fcitx5-vinput`. On NixOS and Home Manager, enable Fcitx5 and add it through `i18n.inputMethod.fcitx5.addons`:
 
 ```nix
-nixConfig = {
-  extra-substituters = [ "https://fcitx5-vinput.cachix.org" ];
-  extra-trusted-public-keys = [ "fcitx5-vinput.cachix.org-1:XpX3AA6+dDIX4qJhb1QM7sbTwX6/qSlGvW8Z5NK6XdU=" ];
+i18n.inputMethod = {
+  enable = true;
+  type = "fcitx5";
+  fcitx5.addons = with pkgs; [
+    fcitx5-vinput
+  ];
 };
 ```
 
-Full Home Manager / NixOS examples in the [install docs](https://vinput-universe.github.io/install/).
+For Nix installations on other Linux distributions, install the package into your profile:
+
+```bash
+nix profile install nixpkgs#fcitx5-vinput
+```
+
+Ensure Fcitx5 can discover `$HOME/.nix-profile/share` (for example by adding it to `XDG_DATA_DIRS`), then restart Fcitx5. The nixpkgs package currently provides the Fcitx5 frontend only.
 
 ### Flatpak (Fcitx5 sandboxed addon)
 
