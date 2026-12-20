@@ -5,7 +5,7 @@
     "workflow_run": {
       "types": ["completed"],
       "branches": ["@current", "v*"],
-      "workflows": ["ci", "release", "channels", "nix-cache"]
+      "workflows": ["ci", "release", "channels"]
     },
     "pull_request_review": {
       "types": ["submitted"],
