@@ -245,6 +245,11 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
     if (shutting_down_) {
       return DbusService::MethodResult::Failure(_("daemon is shutting down"));
     }
+    if (worker_busy_) {
+      VLOG_DEBUG("start rejected (worker still busy)");
+      return DbusService::MethodResult::Failure(
+          _("Voice input daemon is busy. Please wait for the current request to finish."));
+    }
   }
   if (phase_ != LanePhase::Idle) {
     VLOG_DEBUG("start rejected (phase: {})", GetStatus());
@@ -386,6 +391,10 @@ DbusService::MethodResult SessionLane::InjectText(bool ime, vinput::client::Inje
     const std::scoped_lock lock(worker_mutex_);
     if (shutting_down_) {
       return DbusService::MethodResult::Failure(_("daemon is shutting down"));
+    }
+    if (worker_busy_) {
+      return DbusService::MethodResult::Failure(
+          _("Voice input daemon is busy. Please wait for the current request to finish."));
     }
   }
 
@@ -1018,6 +1027,7 @@ void SessionLane::WorkerMain() {
       task = std::move(pending_task_);
       pending_task_.reset();
       if (task.has_value()) {
+        worker_busy_ = true;
         if (auto* order_task = std::get_if<ProcessOrderTask>(&*task)) {
           // Register shutdown handles inside the same locked interval that claims the task;
           // otherwise Shutdown could miss both the pending task and the in-flight session.
@@ -1059,6 +1069,7 @@ void SessionLane::ExecuteCreateAsrSession(const CreateAsrSessionTask& task) {
 
   {
     const std::scoped_lock lock(worker_mutex_);
+    worker_busy_ = false;
     if (shutting_down_) {
       if (session) {
         session->Cancel();
@@ -1111,7 +1122,9 @@ void SessionLane::ExecuteProcessOrder(ProcessOrderTask task) {
   try {
     recognition_ok = RunRecognitionOnWorker(task, &recognition_error);
     task.session.reset();
-    if (recognition_ok && !task.postprocess_request.text.empty() && deps_.run_postprocess) {
+    const bool cancelled = task.cancel_flag && task.cancel_flag->load(std::memory_order_acquire);
+    if (recognition_ok && !cancelled && !task.postprocess_request.text.empty() &&
+        deps_.run_postprocess) {
       pipeline_result = deps_.run_postprocess(
           task.postprocess_request, task.settings,
           [this, token = task.token] { PostInboxEvent(EnterPostprocessingEvent{.token = token}); },
@@ -1132,6 +1145,7 @@ void SessionLane::ExecuteProcessOrder(ProcessOrderTask task) {
     const std::scoped_lock lock(worker_mutex_);
     in_flight_session_.reset();
     in_flight_cancel_flag_.reset();
+    worker_busy_ = false;
   }
 
   PostInboxEvent(WorkerCompletedEvent{
