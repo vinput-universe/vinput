@@ -113,6 +113,14 @@ public:
 private:
   enum class PostprocessingAction : std::uint8_t { None, CommitRaw, Discard };
 
+  enum class WorkerState : std::uint8_t {
+    Stopped,
+    Idle,
+    CreatingSession,
+    RunningOrder,
+    ShuttingDown,
+  };
+
   struct PendingStop {
     bool ime = true;
     std::string scene_id;
@@ -244,8 +252,10 @@ private:
   void RetireSession(std::shared_ptr<vinput::daemon::asr::RecognitionSession> session);
   void FlushRetiredSessions();
 
+  [[nodiscard]] std::optional<DbusService::MethodResult> CheckWorkerAdmission();
   void EnsureWorkerStarted();
   void SubmitWorkerTask(WorkerTask task);
+  [[nodiscard]] std::optional<WorkerTask> PopNextWorkerTask();
   void WorkerMain();
   void ExecuteCreateAsrSession(const CreateAsrSessionTask& task);
   void ExecuteProcessOrder(ProcessOrderTask task);
@@ -269,9 +279,7 @@ private:
   std::optional<WorkerTask> pending_task_;
   std::shared_ptr<vinput::daemon::asr::RecognitionSession> in_flight_session_;
   std::shared_ptr<std::atomic<bool>> in_flight_cancel_flag_;
-  bool order_in_flight_ = false;
-  bool worker_running_ = false;
-  bool shutting_down_ = false;
+  WorkerState worker_state_ = WorkerState::Stopped;
   std::thread worker_;
 };
 

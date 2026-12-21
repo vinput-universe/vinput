@@ -240,16 +240,8 @@ DbusService::MethodResult
 SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
                    const std::string& capture_device, const std::string& default_scene_id,
                    std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override) {
-  {
-    const std::scoped_lock lock(worker_mutex_);
-    if (shutting_down_) {
-      return DbusService::MethodResult::Failure(_("daemon is shutting down"));
-    }
-    if (order_in_flight_) {
-      VLOG_DEBUG("start rejected (previous recognition order still unwinding)");
-      return DbusService::MethodResult::Failure(
-          _("Voice input daemon is busy. Please wait for the current request to finish."));
-    }
+  if (auto rejected = CheckWorkerAdmission()) {
+    return std::move(*rejected);
   }
   if (phase_ != LanePhase::Idle) {
     VLOG_DEBUG("start rejected (phase: {})", GetStatus());
@@ -387,15 +379,8 @@ DbusService::MethodResult SessionLane::InjectText(bool ime, vinput::client::Inje
     return DbusService::MethodResult::Failure(
         _("Voice input daemon is busy. Please wait for the current request to finish."));
   }
-  {
-    const std::scoped_lock lock(worker_mutex_);
-    if (shutting_down_) {
-      return DbusService::MethodResult::Failure(_("daemon is shutting down"));
-    }
-    if (order_in_flight_) {
-      return DbusService::MethodResult::Failure(
-          _("Voice input daemon is busy. Please wait for the current request to finish."));
-    }
+  if (auto rejected = CheckWorkerAdmission()) {
+    return std::move(*rejected);
   }
 
   CoreConfig settings = deps_.load_config ? deps_.load_config() : CoreConfig{};
@@ -997,49 +982,70 @@ void SessionLane::FlushRetiredSessions() {
   retired_sessions_.clear();
 }
 
+std::optional<DbusService::MethodResult> SessionLane::CheckWorkerAdmission() {
+  const std::scoped_lock lock(worker_mutex_);
+  switch (worker_state_) {
+  case WorkerState::Stopped:
+  case WorkerState::Idle:
+  case WorkerState::CreatingSession:
+    return std::nullopt;
+  case WorkerState::RunningOrder:
+    VLOG_DEBUG("attempt rejected (previous recognition order still unwinding)");
+    return DbusService::MethodResult::Failure(
+        _("Voice input daemon is busy. Please wait for the current request to finish."));
+  case WorkerState::ShuttingDown:
+    return DbusService::MethodResult::Failure(_("daemon is shutting down"));
+  }
+  return std::nullopt;
+}
+
 void SessionLane::EnsureWorkerStarted() {
   const std::scoped_lock lock(worker_mutex_);
-  if (worker_running_ || shutting_down_) {
+  if (worker_state_ != WorkerState::Stopped) {
     return;
   }
-  worker_running_ = true;
+  worker_state_ = WorkerState::Idle;
   worker_ = std::thread([this] { WorkerMain(); });
 }
 
 void SessionLane::SubmitWorkerTask(WorkerTask task) {
   {
     const std::scoped_lock lock(worker_mutex_);
+    if (worker_state_ == WorkerState::ShuttingDown) {
+      return;
+    }
     pending_task_ = std::move(task);
   }
   worker_cv_.notify_one();
 }
 
-void SessionLane::WorkerMain() {
-  while (true) {
-    std::optional<WorkerTask> task;
-    {
-      std::unique_lock<std::mutex> lock(worker_mutex_);
-      worker_cv_.wait(lock, [this] { return pending_task_.has_value() || shutting_down_; });
-      if (shutting_down_ && !pending_task_.has_value()) {
-        worker_running_ = false;
-        return;
-      }
-      task = std::move(pending_task_);
-      pending_task_.reset();
-      if (task.has_value()) {
-        if (auto* order_task = std::get_if<ProcessOrderTask>(&*task)) {
-          // Register shutdown handles inside the same locked interval that claims the task;
-          // otherwise Shutdown could miss both the pending task and the in-flight session.
-          order_in_flight_ = true;
-          in_flight_session_ = order_task->session;
-          in_flight_cancel_flag_ = order_task->cancel_flag;
-        }
-      }
-    }
+std::optional<SessionLane::WorkerTask> SessionLane::PopNextWorkerTask() {
+  std::unique_lock<std::mutex> lock(worker_mutex_);
+  worker_cv_.wait(lock, [this] {
+    return pending_task_.has_value() || worker_state_ == WorkerState::ShuttingDown;
+  });
+  if (worker_state_ == WorkerState::ShuttingDown && !pending_task_.has_value()) {
+    return std::nullopt;
+  }
+  auto task = std::move(pending_task_);
+  pending_task_.reset();
+  if (!task.has_value()) {
+    return std::nullopt;
+  }
+  if (auto* order_task = std::get_if<ProcessOrderTask>(&*task)) {
+    // Register shutdown handles inside the same locked interval that claims the task;
+    // otherwise Shutdown could miss both the pending task and the in-flight session.
+    worker_state_ = WorkerState::RunningOrder;
+    in_flight_session_ = order_task->session;
+    in_flight_cancel_flag_ = order_task->cancel_flag;
+  } else {
+    worker_state_ = WorkerState::CreatingSession;
+  }
+  return task;
+}
 
-    if (!task.has_value()) {
-      continue;
-    }
+void SessionLane::WorkerMain() {
+  while (auto task = PopNextWorkerTask()) {
     if (auto* create_task = std::get_if<CreateAsrSessionTask>(&*task)) {
       ExecuteCreateAsrSession(*create_task);
     } else if (auto* order_task = std::get_if<ProcessOrderTask>(&*task)) {
@@ -1069,12 +1075,13 @@ void SessionLane::ExecuteCreateAsrSession(const CreateAsrSessionTask& task) {
 
   {
     const std::scoped_lock lock(worker_mutex_);
-    if (shutting_down_) {
+    if (worker_state_ == WorkerState::ShuttingDown) {
       if (session) {
         session->Cancel();
       }
       return;
     }
+    worker_state_ = WorkerState::Idle;
   }
 
   PostInboxEvent(AsrSessionReadyEvent{
@@ -1144,7 +1151,9 @@ void SessionLane::ExecuteProcessOrder(ProcessOrderTask task) {
     const std::scoped_lock lock(worker_mutex_);
     in_flight_session_.reset();
     in_flight_cancel_flag_.reset();
-    order_in_flight_ = false;
+    if (worker_state_ != WorkerState::ShuttingDown) {
+      worker_state_ = WorkerState::Idle;
+    }
   }
 
   PostInboxEvent(WorkerCompletedEvent{
@@ -1192,7 +1201,7 @@ void SessionLane::Shutdown() {
   std::shared_ptr<std::atomic<bool>> in_flight_cancel;
   {
     const std::scoped_lock lock(worker_mutex_);
-    shutting_down_ = true;
+    worker_state_ = WorkerState::ShuttingDown;
     pending_task_.reset();
     in_flight_session = in_flight_session_;
     in_flight_cancel = in_flight_cancel_flag_;
