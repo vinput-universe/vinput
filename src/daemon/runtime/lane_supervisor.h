@@ -96,13 +96,18 @@ private:
     std::unique_ptr<vinput::daemon::audio::AudioInputSource> owned_capture;
     std::unique_ptr<LaneEventSink> sink;
     std::unique_ptr<SessionLane> lane;
-    bool ime = false;
   };
+
+  class PrimaryImeSink;
 
   SessionLaneDependencies MakeLaneDependencies(vinput::daemon::audio::AudioInputSource* source,
                                                LaneEventSink* sink,
                                                vinput::daemon::audio::OutputDucker* ducker,
                                                bool warn_on_clipped_head) const;
+  DbusService::MethodResult StartPrimaryStream(vinput::file::UniqueFd fd,
+                                               const std::string& scene_id);
+  DbusService::MethodResult StartHeadlessStream(vinput::file::UniqueFd fd,
+                                                const std::string& scene_id);
   void DrainClientCommands();
   void DispatchClientCommand(std::string_view client_id,
                              const vinput::client::ClientCommand& command);
@@ -110,7 +115,6 @@ private:
                                     const vinput::client::ClientCommand& command);
   SessionLane* GetOrCreateHeadlessLane(std::string_view client_id);
   void ReclaimIdleStreamLanes();
-  [[nodiscard]] SessionLane& ActiveImeLane() const;
 
   DbusService* dbus_ = nullptr;
   vinput::daemon::asr::RecognitionSessionManager* recognition_manager_ = nullptr;
@@ -121,7 +125,7 @@ private:
   std::atomic<std::uint64_t> stream_seq_{0};
 
   vinput::daemon::audio::OutputDucker primary_ducker_;
-  std::unique_ptr<LaneEventSink> primary_sink_;
+  std::unique_ptr<PrimaryImeSink> primary_sink_;
   std::unique_ptr<SessionLane> primary_lane_;
 
   std::map<std::string, std::unique_ptr<ManagedLane>, std::less<>> headless_lanes_;
