@@ -245,8 +245,8 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
     if (shutting_down_) {
       return DbusService::MethodResult::Failure(_("daemon is shutting down"));
     }
-    if (worker_busy_) {
-      VLOG_DEBUG("start rejected (worker still busy)");
+    if (order_in_flight_) {
+      VLOG_DEBUG("start rejected (previous recognition order still unwinding)");
       return DbusService::MethodResult::Failure(
           _("Voice input daemon is busy. Please wait for the current request to finish."));
     }
@@ -392,7 +392,7 @@ DbusService::MethodResult SessionLane::InjectText(bool ime, vinput::client::Inje
     if (shutting_down_) {
       return DbusService::MethodResult::Failure(_("daemon is shutting down"));
     }
-    if (worker_busy_) {
+    if (order_in_flight_) {
       return DbusService::MethodResult::Failure(
           _("Voice input daemon is busy. Please wait for the current request to finish."));
     }
@@ -1027,10 +1027,10 @@ void SessionLane::WorkerMain() {
       task = std::move(pending_task_);
       pending_task_.reset();
       if (task.has_value()) {
-        worker_busy_ = true;
         if (auto* order_task = std::get_if<ProcessOrderTask>(&*task)) {
           // Register shutdown handles inside the same locked interval that claims the task;
           // otherwise Shutdown could miss both the pending task and the in-flight session.
+          order_in_flight_ = true;
           in_flight_session_ = order_task->session;
           in_flight_cancel_flag_ = order_task->cancel_flag;
         }
@@ -1069,7 +1069,6 @@ void SessionLane::ExecuteCreateAsrSession(const CreateAsrSessionTask& task) {
 
   {
     const std::scoped_lock lock(worker_mutex_);
-    worker_busy_ = false;
     if (shutting_down_) {
       if (session) {
         session->Cancel();
@@ -1145,7 +1144,7 @@ void SessionLane::ExecuteProcessOrder(ProcessOrderTask task) {
     const std::scoped_lock lock(worker_mutex_);
     in_flight_session_.reset();
     in_flight_cancel_flag_.reset();
-    worker_busy_ = false;
+    order_in_flight_ = false;
   }
 
   PostInboxEvent(WorkerCompletedEvent{

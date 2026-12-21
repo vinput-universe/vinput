@@ -269,7 +269,7 @@ private:
   std::optional<WorkerTask> pending_task_;
   std::shared_ptr<vinput::daemon::asr::RecognitionSession> in_flight_session_;
   std::shared_ptr<std::atomic<bool>> in_flight_cancel_flag_;
-  bool worker_busy_ = false;
+  bool order_in_flight_ = false;
   bool worker_running_ = false;
   bool shutting_down_ = false;
   std::thread worker_;
