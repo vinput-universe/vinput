@@ -441,7 +441,7 @@ void SessionLane::ProcessPendingEvents() {
 
 int SessionLane::NextTimeoutMs() const {
   if ((phase_ != LanePhase::Starting && phase_ != LanePhase::Stopping) ||
-      attempt_.first_buffer_received || attempt_.first_buffer_timed_out || attempt_.source_eof ||
+      attempt_.capture_readiness != CaptureReadiness::Waiting ||
       !attempt_.connect_returned_at.has_value()) {
     return -1;
   }
@@ -508,11 +508,11 @@ void SessionLane::HandleFirstBuffer(const FirstBufferEvent& ev) {
   if (!attempt_.first_buffer_at.has_value() && ev.timestamp_ns > 0) {
     attempt_.first_buffer_at = TimePoint(std::chrono::nanoseconds(ev.timestamp_ns));
   }
-  if (attempt_.first_buffer_received ||
+  if (attempt_.capture_readiness != CaptureReadiness::Waiting ||
       (phase_ != LanePhase::Starting && phase_ != LanePhase::Stopping)) {
     return;
   }
-  attempt_.first_buffer_received = true;
+  attempt_.capture_readiness = CaptureReadiness::FirstBuffer;
   MaybeCompleteReadiness();
 }
 
@@ -530,7 +530,9 @@ void SessionLane::HandleSourceEof(const SourceEofEvent& ev) {
   if (ev.token != attempt_.token) {
     return;
   }
-  attempt_.source_eof = true;
+  if (attempt_.capture_readiness == CaptureReadiness::Waiting) {
+    attempt_.capture_readiness = CaptureReadiness::Eof;
+  }
   const std::string scene_id =
       attempt_.pending_stop ? attempt_.pending_stop->scene_id : attempt_.default_scene_id;
   if (phase_ == LanePhase::Starting) {
@@ -778,7 +780,7 @@ void SessionLane::PollActiveSessionEvents() {
 
 void SessionLane::CheckReadinessTimeout() {
   if ((phase_ != LanePhase::Starting && phase_ != LanePhase::Stopping) ||
-      attempt_.first_buffer_received || attempt_.first_buffer_timed_out || attempt_.source_eof ||
+      attempt_.capture_readiness != CaptureReadiness::Waiting ||
       !attempt_.connect_returned_at.has_value()) {
     return;
   }
@@ -786,7 +788,7 @@ void SessionLane::CheckReadinessTimeout() {
   if (elapsed < deps_.first_buffer_ready_timeout) {
     return;
   }
-  attempt_.first_buffer_timed_out = true;
+  attempt_.capture_readiness = CaptureReadiness::TimedOut;
   VLOG_WARN("first audio buffer readiness timed out after {} ms; proceeding",
             std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
   MaybeCompleteReadiness();
@@ -796,9 +798,7 @@ void SessionLane::MaybeCompleteReadiness() {
   if (phase_ != LanePhase::Starting && phase_ != LanePhase::Stopping) {
     return;
   }
-  const bool capture_ready =
-      attempt_.first_buffer_received || attempt_.first_buffer_timed_out || attempt_.source_eof;
-  if (!capture_ready || !attempt_.asr_ready) {
+  if (attempt_.capture_readiness == CaptureReadiness::Waiting || !attempt_.asr_ready) {
     return;
   }
 

@@ -121,6 +121,13 @@ private:
     ShuttingDown,
   };
 
+  enum class CaptureReadiness : std::uint8_t {
+    Waiting,
+    FirstBuffer,
+    TimedOut,
+    Eof,
+  };
+
   struct PendingStop {
     bool ime = true;
     std::string scene_id;
@@ -137,9 +144,7 @@ private:
     std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source;
     bool warn_on_clipped_head = false;
     bool ducked = false;
-    bool first_buffer_received = false;
-    bool first_buffer_timed_out = false;
-    bool source_eof = false;
+    CaptureReadiness capture_readiness = CaptureReadiness::Waiting;
     bool asr_ready = false;
     bool first_chunk_inspected = false;
     bool clipped_head_warned = false;

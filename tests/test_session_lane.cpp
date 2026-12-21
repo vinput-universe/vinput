@@ -1055,6 +1055,65 @@ void TestAbortDuringBlockedInferringRejectsStartUntilWorkerExits() {
   TEST_ASSERT(postprocess_calls.load(std::memory_order_relaxed) == 1);
 }
 
+void TestShutdownTerminalStateAndEofBeforeFirstBuffer() {
+  MockAudioInputSource source(15, 16000);
+  RecordingSink sink;
+  std::mutex gate_mutex;
+  std::condition_variable gate_cv;
+  bool release_create = false;
+  bool create_entered = false;
+  auto session_state = std::make_shared<ScriptedSession::SharedState>();
+
+  SessionLaneDependencies deps{
+      .audio_source = &source,
+      .event_sink = &sink,
+      .load_config = [] { return MakeTestConfig(); },
+      .create_asr_session =
+          [&](const CoreConfig&, BackendDescriptor* desc, std::string*,
+              const std::function<void()>&) {
+            desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+            {
+              const std::scoped_lock lock(gate_mutex);
+              create_entered = true;
+            }
+            gate_cv.notify_all();
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            gate_cv.wait(lock, [&] { return release_create; });
+            return std::make_unique<ScriptedSession>(session_state);
+          },
+      .run_postprocess = nullptr,
+      .first_buffer_ready_timeout = std::chrono::milliseconds(5000),
+  };
+
+  SessionLane lane(std::move(deps));
+  TEST_ASSERT(lane.Start(true, false).ok);
+  TEST_ASSERT(lane.NextTimeoutMs() > 0);
+  {
+    std::unique_lock<std::mutex> lock(gate_mutex);
+    TEST_ASSERT(gate_cv.wait_for(lock, std::chrono::seconds(3), [&] { return create_entered; }));
+  }
+
+  // EOF arriving before the first PCM buffer disarms the readiness timer and advances to Stopping.
+  lane.NotifySourceEof(lane.CurrentToken());
+  lane.ProcessPendingEvents();
+  TEST_ASSERT(lane.CurrentPhase() == LanePhase::Stopping);
+  TEST_ASSERT(lane.NextTimeoutMs() == -1);
+
+  {
+    const std::scoped_lock lock(gate_mutex);
+    release_create = true;
+  }
+  gate_cv.notify_all();
+  PumpUntilIdle(lane);
+  TEST_ASSERT(lane.IsIdle());
+
+  // Shutdown is an absorbing terminal state: repeated calls are safe and new attempts fail.
+  lane.Shutdown();
+  lane.Shutdown();
+  TEST_ASSERT(!lane.Start(true, false).ok);
+  TEST_ASSERT(!lane.InjectText(true, vinput::client::InjectStage::Final, "x", "translate").ok);
+}
+
 } // namespace
 
 int main() {
@@ -1072,6 +1131,7 @@ int main() {
   TestAllZeroCaptureWarningNotification();
   TestPerAttemptAudioSourceOverrideAndFallback();
   TestAbortDuringBlockedInferringRejectsStartUntilWorkerExits();
+  TestShutdownTerminalStateAndEofBeforeFirstBuffer();
   std::printf("All test_session_lane passed!\n");
   return 0;
 }
