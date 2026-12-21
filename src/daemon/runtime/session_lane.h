@@ -104,6 +104,10 @@ public:
   void NotifySourceEof(std::uint64_t token);
   [[nodiscard]] std::uint64_t CurrentToken() const noexcept;
 
+  // Aborts any in-flight attempt (including Inferring/Postprocessing) and returns to Idle
+  // without shutting down the lane's worker thread.
+  void AbortActiveAttempt();
+
   void Shutdown();
 
 private:

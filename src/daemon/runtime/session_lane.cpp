@@ -1142,6 +1142,38 @@ void SessionLane::ExecuteProcessOrder(ProcessOrderTask task) {
   });
 }
 
+void SessionLane::AbortActiveAttempt() {
+  if (phase_ == LanePhase::Idle) {
+    return;
+  }
+
+  std::shared_ptr<vinput::daemon::asr::RecognitionSession> in_flight_session;
+  std::shared_ptr<std::atomic<bool>> in_flight_cancel;
+  {
+    const std::scoped_lock lock(worker_mutex_);
+    pending_task_.reset();
+    in_flight_session = in_flight_session_;
+    in_flight_cancel = in_flight_cancel_flag_;
+  }
+
+  if (auto* source = ActiveAudioSource(); source != nullptr) {
+    source->Abort();
+  }
+  RestoreDuckerIfNeeded();
+  RetireSession(std::move(attempt_.asr_session));
+  if (attempt_.cancel_flag) {
+    attempt_.cancel_flag->store(true, std::memory_order_release);
+  }
+  if (in_flight_cancel) {
+    in_flight_cancel->store(true, std::memory_order_release);
+  }
+  if (in_flight_session) {
+    in_flight_session->Interrupt();
+  }
+
+  TransitionToIdle(true);
+}
+
 void SessionLane::Shutdown() {
   std::shared_ptr<vinput::daemon::asr::RecognitionSession> in_flight_session;
   std::shared_ptr<std::atomic<bool>> in_flight_cancel;

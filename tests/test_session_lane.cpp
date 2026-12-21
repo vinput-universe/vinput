@@ -942,6 +942,18 @@ void TestPerAttemptAudioSourceOverrideAndFallback() {
   PumpUntilIdle(lane);
   TEST_ASSERT(lane.IsIdle());
   TEST_ASSERT(sink.Results().size() == 2);
+
+  // AbortActiveAttempt aborts an active override attempt and keeps the lane reusable.
+  auto aborted_override = std::make_unique<MockAudioInputSource>(15, 16000);
+  auto* aborted_ptr = aborted_override.get();
+  TEST_ASSERT(lane.Start(true, false, "", "", "", std::move(aborted_override)).ok);
+  TEST_ASSERT(aborted_ptr->IsRecording());
+  lane.AbortActiveAttempt();
+  TEST_ASSERT(lane.IsIdle());
+  TEST_ASSERT(lane.Start(true, false).ok);
+  TEST_ASSERT(default_source.IsRecording());
+  TEST_ASSERT(lane.Cancel(true, false).ok);
+  TEST_ASSERT(lane.IsIdle());
 }
 
 } // namespace

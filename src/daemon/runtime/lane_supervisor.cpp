@@ -97,6 +97,16 @@ private:
   LaneSupervisorOptions::ClientSendToFn send_to_;
 };
 
+void EmitStreamLineToCaller(DbusService* dbus, const LaneSupervisorOptions::ClientSendToFn& send_to,
+                            const std::string& client_id, const std::string& line) {
+  if (dbus != nullptr) {
+    dbus->EmitStreamEvent(client_id, line);
+  }
+  if (send_to) {
+    send_to(client_id, line);
+  }
+}
+
 class StreamLaneSink final : public DbusLaneSinkBase {
 public:
   StreamLaneSink(std::string client_id, DbusService* dbus,
@@ -104,29 +114,24 @@ public:
       : DbusLaneSinkBase(dbus), client_id_(std::move(client_id)), send_to_(std::move(send_to)) {}
 
   void OnStatusChanged(vinput::dbus::Status status, bool ime) override {
-    EmitStreamLine(vinput::client::SerializeStatusEvent(vinput::dbus::StatusToString(status), ime));
+    EmitStreamLineToCaller(
+        Dbus(), send_to_, client_id_,
+        vinput::client::SerializeStatusEvent(vinput::dbus::StatusToString(status), ime));
   }
 
   void OnPartialText(std::string_view text, bool ime) override {
-    EmitStreamLine(vinput::client::SerializePartialEvent(text, ime));
+    EmitStreamLineToCaller(Dbus(), send_to_, client_id_,
+                           vinput::client::SerializePartialEvent(text, ime));
   }
 
   void OnRecognitionResult(const vinput::result::Payload& payload, bool ime) override {
     if (!payload.commitText.empty()) {
-      EmitStreamLine(vinput::client::SerializeCommittedEvent(payload, ime));
+      EmitStreamLineToCaller(Dbus(), send_to_, client_id_,
+                             vinput::client::SerializeCommittedEvent(payload, ime));
     }
   }
 
 private:
-  void EmitStreamLine(const std::string& line) const {
-    if (Dbus() != nullptr) {
-      Dbus()->EmitStreamEvent(client_id_, line);
-    }
-    if (send_to_) {
-      send_to_(client_id_, line);
-    }
-  }
-
   std::string client_id_;
   LaneSupervisorOptions::ClientSendToFn send_to_;
 };
@@ -270,12 +275,7 @@ private:
     if (suppress_stream_mirror_ || active_stream_id_.empty()) {
       return;
     }
-    if (dbus_ != nullptr) {
-      dbus_->EmitStreamEvent(active_stream_id_, line);
-    }
-    if (send_to_) {
-      send_to_(active_stream_id_, line);
-    }
+    EmitStreamLineToCaller(dbus_, send_to_, active_stream_id_, line);
   }
 
   DbusService* dbus_ = nullptr;
@@ -359,8 +359,9 @@ DbusService::MethodResult LaneSupervisor::StartPrimaryStream(vinput::file::Uniqu
   }
 
   const std::string client_id = "__stream-" + std::to_string(++stream_seq_) + "__";
-  auto stream_source = std::make_unique<vinput::daemon::audio::FdStreamAudioSource>(fd.Release());
-  auto* stream_source_ptr = stream_source.get();
+  auto* lane_ptr = primary_lane_.get();
+  auto stream_source = std::make_unique<vinput::daemon::audio::FdStreamAudioSource>(
+      fd.Release(), [lane_ptr] { lane_ptr->NotifySourceEof(lane_ptr->CurrentToken()); });
 
   primary_sink_->BindStream(client_id);
   auto start_result = primary_lane_->Start(/*ime=*/true, /*is_command=*/false,
@@ -371,9 +372,6 @@ DbusService::MethodResult LaneSupervisor::StartPrimaryStream(vinput::file::Uniqu
     return start_result;
   }
 
-  auto* lane_ptr = primary_lane_.get();
-  const std::uint64_t token = lane_ptr->CurrentToken();
-  stream_source_ptr->SetEofCallback([lane_ptr, token] { lane_ptr->NotifySourceEof(token); });
   return DbusService::MethodResult::Success(client_id);
 }
 
@@ -390,6 +388,10 @@ DbusService::MethodResult LaneSupervisor::StartHeadlessStream(vinput::file::Uniq
       MakeLaneDependencies(managed->owned_capture.get(), managed->sink.get(),
                            /*ducker=*/nullptr, /*warn_on_clipped_head=*/false));
 
+  auto* lane_ptr = managed->lane.get();
+  stream_source_ptr->SetEofCallback(
+      [lane_ptr] { lane_ptr->NotifySourceEof(lane_ptr->CurrentToken()); });
+
   auto start_result = managed->lane->Start(/*ime=*/false, /*is_command=*/false,
                                            /*selected_text=*/"", /*capture_device=*/"",
                                            /*default_scene_id=*/scene_id);
@@ -398,9 +400,6 @@ DbusService::MethodResult LaneSupervisor::StartHeadlessStream(vinput::file::Uniq
     return start_result;
   }
 
-  auto* lane_ptr = managed->lane.get();
-  const std::uint64_t token = lane_ptr->CurrentToken();
-  stream_source_ptr->SetEofCallback([lane_ptr, token] { lane_ptr->NotifySourceEof(token); });
   stream_lanes_.emplace(client_id, std::move(managed));
   return DbusService::MethodResult::Success(client_id);
 }
@@ -628,9 +627,8 @@ void LaneSupervisor::ReclaimLane(std::string_view client_id) {
     });
   }
   if (primary_sink_ && primary_sink_->ActiveStreamId() == client_id) {
-    if (!primary_lane_->Cancel(/*ime=*/true, /*commit_raw_text=*/false).ok) {
-      primary_sink_->ClearStream();
-    }
+    primary_lane_->AbortActiveAttempt();
+    primary_sink_->ClearStream();
     return;
   }
   if (const auto it = headless_lanes_.find(client_id); it != headless_lanes_.end()) {

@@ -368,10 +368,14 @@ void TestImeStreamHandoff() {
   supervisor.EnqueueClientLine("trigger", R"({"type":"start"})");
   supervisor.EnqueueClientLine("trigger",
                                R"({"type":"inject","stage":"partial","text":"unrelated"})");
+  supervisor.EnqueueClientLine("trigger",
+                               R"({"type":"inject","stage":"final","text":"unrelated-final"})");
   supervisor.FlushDeferredActions();
   TEST_ASSERT(!microphone.IsRecording());
   TEST_ASSERT(ContainsBroadcast(broadcasts, "unrelated"));
+  TEST_ASSERT(ContainsBroadcast(broadcasts, "unrelated-final"));
   TEST_ASSERT(!ContainsBroadcast(stream_events, "unrelated"));
+  TEST_ASSERT(!ContainsBroadcast(stream_events, "unrelated-final"));
   TEST_ASSERT(supervisor.StopRecording("").ok);
   TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
   TEST_ASSERT(ContainsBroadcast(broadcasts, R"("status":"idle")"));
@@ -502,6 +506,9 @@ void TestImeStreamReceiverBroadcastAndConcurrentHeadless() {
 
   TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
   TEST_ASSERT(supervisor.GetHeadlessLaneStatus("receiver-a") == vinput::dbus::kStatusRecording);
+  for (int i = 0; i < 100 && volume_adapter->WriteCount() < 2; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
   TEST_ASSERT(volume_adapter->WriteCount() >= 2); // Ducked & restored on primary_lane_.
 
   supervisor.EnqueueClientLine("receiver-a",
