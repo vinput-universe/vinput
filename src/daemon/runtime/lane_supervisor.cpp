@@ -148,11 +148,14 @@ private:
 class StreamLaneSink final : public DbusLaneSinkBase {
 public:
   StreamLaneSink(std::string client_id, DbusService* dbus,
-                 LaneSupervisorOptions::ClientSendToFn send_to)
-      : DbusLaneSinkBase(dbus), client_id_(std::move(client_id)), send_to_(std::move(send_to)) {}
+                 LaneSupervisorOptions::ClientSendToFn send_to, LaneEventSink& ime_sink)
+      : DbusLaneSinkBase(dbus), client_id_(std::move(client_id)), send_to_(std::move(send_to)),
+        ime_sink_(ime_sink) {}
 
   void OnStatusChanged(vinput::dbus::Status status, bool ime) override {
-    EmitImeStatus(status, ime);
+    if (ime) {
+      ime_sink_.OnStatusChanged(status, ime);
+    }
     EmitStreamLine(vinput::client::SerializeStatusEvent(vinput::dbus::StatusToString(status), ime));
   }
 
@@ -180,6 +183,7 @@ private:
 
   std::string client_id_;
   LaneSupervisorOptions::ClientSendToFn send_to_;
+  LaneEventSink& ime_sink_;
 };
 
 CoreConfig LoadNormalizedConfig() {
@@ -294,19 +298,19 @@ SessionLaneDependencies LaneSupervisor::MakeLaneDependencies(
 }
 
 DbusService::MethodResult LaneSupervisor::StartRecording() {
-  return primary_lane_->Start(/*ime=*/true, /*is_command=*/false);
+  return ActiveImeLane().Start(/*ime=*/true, /*is_command=*/false);
 }
 
 DbusService::MethodResult LaneSupervisor::StartCommandRecording(const std::string& selected_text) {
-  return primary_lane_->Start(/*ime=*/true, /*is_command=*/true, selected_text);
+  return ActiveImeLane().Start(/*ime=*/true, /*is_command=*/true, selected_text);
 }
 
 DbusService::MethodResult LaneSupervisor::StopRecording(const std::string& scene_id) {
-  return primary_lane_->Stop(/*ime=*/true, scene_id);
+  return ActiveImeLane().Stop(/*ime=*/true, scene_id);
 }
 
 DbusService::MethodResult LaneSupervisor::CancelOperation(bool commit_raw_text) {
-  return primary_lane_->Cancel(/*ime=*/true, commit_raw_text);
+  return ActiveImeLane().Cancel(/*ime=*/true, commit_raw_text);
 }
 
 DbusService::MethodResult LaneSupervisor::TranscribeStream(int fd, const std::string& scene_id,
@@ -318,7 +322,7 @@ DbusService::MethodResult LaneSupervisor::TranscribeStream(int fd, const std::st
 
   // IME streams own the global IME status channel just like the primary lane; reject
   // a conflicting ime stream while an IME session is already active.
-  if (ime && (!primary_lane_->IsIdle() || HasActiveImeStream())) {
+  if (ime && !ActiveImeLane().IsIdle()) {
     return DbusService::MethodResult::Failure(
         _("Voice input daemon is busy. Please wait for the current request to finish."));
   }
@@ -331,7 +335,8 @@ DbusService::MethodResult LaneSupervisor::TranscribeStream(int fd, const std::st
       std::make_unique<vinput::daemon::audio::FdStreamAudioSource>(owned_fd.Release());
   auto* stream_source_ptr = stream_source.get();
   managed->owned_capture = std::move(stream_source);
-  managed->sink = std::make_unique<StreamLaneSink>(client_id, dbus_, options_.client_send_to);
+  managed->sink =
+      std::make_unique<StreamLaneSink>(client_id, dbus_, options_.client_send_to, *primary_sink_);
   managed->lane = std::make_unique<SessionLane>(
       MakeLaneDependencies(managed->owned_capture.get(), managed->sink.get(),
                            /*ducker=*/nullptr, /*warn_on_clipped_head=*/false));
@@ -370,7 +375,7 @@ DbusService::MethodResult LaneSupervisor::ReloadAsrBackend() {
 }
 
 std::string LaneSupervisor::GetStatus() const {
-  return primary_lane_->GetStatus();
+  return ActiveImeLane().GetStatus();
 }
 
 vinput::dbus::AsrBackendState LaneSupervisor::GetAsrBackendState() const {
@@ -474,7 +479,12 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
                                            const vinput::client::ClientCommand& command) {
   const bool is_ime = std::visit([](const auto& cmd) { return cmd.ime; }, command);
   if (is_ime || client_id.empty()) {
-    DispatchCommandToLane(*primary_lane_, command);
+    // Stateless injections belong to the desktop, never to a pipe's private StreamEvent feed.
+    const auto* inject = std::get_if<vinput::client::InjectCommand>(&command);
+    const bool immediate =
+        inject != nullptr &&
+        (inject->stage == vinput::client::InjectStage::Partial || inject->scene.empty());
+    DispatchCommandToLane(immediate ? *primary_lane_ : ActiveImeLane(), command);
     return;
   }
 
@@ -563,8 +573,12 @@ void LaneSupervisor::ReclaimLane(std::string_view client_id) {
     headless_lanes_.erase(it);
   }
   if (const auto it = stream_lanes_.find(client_id); it != stream_lanes_.end()) {
-    if (it->second && it->second->lane) {
-      it->second->lane->Shutdown();
+    auto& stream = *it->second;
+    const bool interrupted_ime = stream.ime && !stream.lane->IsIdle();
+    stream.lane->Shutdown();
+    // An explicit StopClient bypasses the normal transition to idle.
+    if (interrupted_ime) {
+      stream.sink->OnStatusChanged(vinput::dbus::Status::Idle, true);
     }
     stream_lanes_.erase(it);
   }
@@ -601,14 +615,15 @@ std::size_t LaneSupervisor::HeadlessLaneCount() const noexcept {
   return headless_lanes_.size();
 }
 
-bool LaneSupervisor::HasActiveImeStream() const {
+SessionLane& LaneSupervisor::ActiveImeLane() const {
+  // Idle streams can still be awaiting collection when the next command arrives.
   for (const auto& [id, managed] : stream_lanes_) {
     (void)id;
-    if (managed && managed->ime) {
-      return true;
+    if (managed->ime && !managed->lane->IsIdle()) {
+      return *managed->lane;
     }
   }
-  return false;
+  return *primary_lane_;
 }
 
 std::size_t LaneSupervisor::StreamLaneCount() const noexcept {

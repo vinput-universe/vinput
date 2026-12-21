@@ -110,7 +110,7 @@ private:
                                     const vinput::client::ClientCommand& command);
   SessionLane* GetOrCreateHeadlessLane(std::string_view client_id);
   void ReclaimIdleStreamLanes();
-  [[nodiscard]] bool HasActiveImeStream() const;
+  [[nodiscard]] SessionLane& ActiveImeLane() const;
 
   DbusService* dbus_ = nullptr;
   vinput::daemon::asr::RecognitionSessionManager* recognition_manager_ = nullptr;
