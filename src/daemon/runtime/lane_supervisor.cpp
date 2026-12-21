@@ -214,6 +214,8 @@ public:
 
     ScopedSuppressStreamMirror(const ScopedSuppressStreamMirror&) = delete;
     ScopedSuppressStreamMirror& operator=(const ScopedSuppressStreamMirror&) = delete;
+    ScopedSuppressStreamMirror(ScopedSuppressStreamMirror&&) = delete;
+    ScopedSuppressStreamMirror& operator=(ScopedSuppressStreamMirror&&) = delete;
 
   private:
     PrimaryImeSink& sink_;
