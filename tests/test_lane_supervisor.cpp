@@ -21,6 +21,7 @@
 
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
+#include "common/utils/unique_fd.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/runtime/recognition_session_manager.h"
@@ -313,6 +314,97 @@ bool ContainsBroadcast(const std::vector<std::string>& broadcasts, std::string_v
   });
 }
 
+void TestImeStreamHandoff() {
+  using vinput::file::UniqueFd;
+  MockAudioInputSource microphone(15, 16000);
+  std::vector<std::string> broadcasts;
+  std::vector<std::string> stream_events;
+  LaneSupervisorOptions opts;
+  opts.load_config = [] { return MakeConfig(false); };
+  opts.create_asr_session = [](const CoreConfig&, BackendDescriptor* desc, std::string*,
+                               const std::function<void()>&) {
+    desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+    return std::make_unique<FakeSession>("stream");
+  };
+  opts.client_broadcast = [&](std::string_view line) { broadcasts.emplace_back(line); };
+  opts.client_send_to = [&](std::string_view, std::string_view line) {
+    stream_events.emplace_back(line);
+    return true;
+  };
+  LaneSupervisor supervisor(&microphone, nullptr, nullptr, nullptr, std::move(opts));
+  const auto start_stream = [&](UniqueFd& writer, bool ime) {
+    std::array<int, 2> fds{};
+    TEST_ASSERT(pipe(fds.data()) == 0);
+    writer.Reset(fds[1]);
+    // A single sample makes capture ready without triggering inference on stop.
+    TEST_ASSERT(write(writer.Get(), "\x01\x00", 2) == 2);
+    return supervisor.TranscribeStream(fds[0], "", ime);
+  };
+  const auto wait_for_status = [&](std::string_view status) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (supervisor.GetStatus() != status && std::chrono::steady_clock::now() < deadline) {
+      supervisor.FlushDeferredActions();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    TEST_ASSERT(supervisor.GetStatus() == status);
+  };
+
+  UniqueFd background;
+  TEST_ASSERT(start_stream(background, false).ok);
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
+  TEST_ASSERT(broadcasts.empty());
+
+  UniqueFd writer;
+  const auto first = start_stream(writer, true);
+  TEST_ASSERT(first.ok);
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusStarting);
+  TEST_ASSERT(!supervisor.StartRecording().ok);
+  TEST_ASSERT(!supervisor.StartCommandRecording("selection").ok);
+  UniqueFd other;
+  TEST_ASSERT(!start_stream(other, true).ok);
+  wait_for_status(vinput::dbus::kStatusRecording);
+  TEST_ASSERT(ContainsBroadcast(broadcasts, R"("status":"recording")"));
+  supervisor.EnqueueClientLine("trigger", R"({"type":"start"})");
+  supervisor.EnqueueClientLine("trigger",
+                               R"({"type":"inject","stage":"partial","text":"unrelated"})");
+  supervisor.FlushDeferredActions();
+  TEST_ASSERT(!microphone.IsRecording());
+  TEST_ASSERT(ContainsBroadcast(broadcasts, "unrelated"));
+  TEST_ASSERT(!ContainsBroadcast(stream_events, "unrelated"));
+  TEST_ASSERT(supervisor.StopRecording("").ok);
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
+  TEST_ASSERT(ContainsBroadcast(broadcasts, R"("status":"idle")"));
+  TEST_ASSERT(ContainsBroadcast(stream_events, R"("status":"idle")"));
+
+  // Before idle streams are collected, a new microphone capture must already be possible.
+  TEST_ASSERT(supervisor.StartRecording().ok);
+  TEST_ASSERT(!start_stream(other, true).ok);
+  supervisor.ReclaimLane(first.payload);
+  TEST_ASSERT(microphone.IsRecording());
+  TEST_ASSERT(supervisor.CancelOperation(false).ok);
+  TEST_ASSERT(!microphone.IsRecording());
+
+  TEST_ASSERT(start_stream(writer, true).ok);
+  TEST_ASSERT(supervisor.CancelOperation(false).ok);
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
+  TEST_ASSERT(start_stream(writer, true).ok);
+  supervisor.EnqueueClientLine("trigger", R"({"type":"cancel"})");
+  supervisor.FlushDeferredActions();
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
+
+  const auto interrupted = start_stream(writer, true);
+  TEST_ASSERT(interrupted.ok);
+  supervisor.ReclaimLane(interrupted.payload);
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
+  TEST_ASSERT(broadcasts.back().find(R"("status":"idle")") != std::string::npos);
+
+  TEST_ASSERT(start_stream(writer, true).ok);
+  writer.Reset();
+  wait_for_status(vinput::dbus::kStatusIdle);
+  TEST_ASSERT(supervisor.StreamLaneCount() == 1); // Only the background stream remains.
+  TEST_ASSERT(supervisor.StartRecording().ok);
+}
+
 void TestPrimaryImeStatusAndClientBroadcastSequence() {
   using vinput::dbus::Status;
   TEST_ASSERT(vinput::dbus::StringToStatus(vinput::dbus::kStatusStarting) == Status::Starting);
@@ -388,6 +480,7 @@ int main() {
   std::printf("Running test_lane_supervisor...\n");
   TestMultiLaneIsolationAndConcurrentEnqueue();
   TestTranscribeStreamAndAutoReclaim();
+  TestImeStreamHandoff();
   TestReloadAsrBackendDelegation();
   TestPrimaryImeStatusAndClientBroadcastSequence();
   std::printf("All test_lane_supervisor passed!\n");
