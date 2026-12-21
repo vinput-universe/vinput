@@ -1024,15 +1024,12 @@ std::optional<SessionLane::WorkerTask> SessionLane::PopNextWorkerTask() {
   worker_cv_.wait(lock, [this] {
     return pending_task_.has_value() || worker_state_ == WorkerState::ShuttingDown;
   });
-  if (worker_state_ == WorkerState::ShuttingDown && !pending_task_.has_value()) {
+  if (worker_state_ == WorkerState::ShuttingDown || !pending_task_.has_value()) {
     return std::nullopt;
   }
-  auto task = std::move(pending_task_);
+  WorkerTask task = std::move(*pending_task_);
   pending_task_.reset();
-  if (!task.has_value()) {
-    return std::nullopt;
-  }
-  if (auto* order_task = std::get_if<ProcessOrderTask>(&*task)) {
+  if (auto* order_task = std::get_if<ProcessOrderTask>(&task)) {
     // Register shutdown handles inside the same locked interval that claims the task;
     // otherwise Shutdown could miss both the pending task and the in-flight session.
     worker_state_ = WorkerState::RunningOrder;
