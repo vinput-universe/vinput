@@ -335,10 +335,11 @@ void TestImeStreamHandoff() {
   const auto start_stream = [&](UniqueFd& writer, bool ime) {
     std::array<int, 2> fds{};
     TEST_ASSERT(pipe(fds.data()) == 0);
+    UniqueFd reader(fds[0]);
     writer.Reset(fds[1]);
     // A single sample makes capture ready without triggering inference on stop.
     TEST_ASSERT(write(writer.Get(), "\x01\x00", 2) == 2);
-    return supervisor.TranscribeStream(fds[0], "", ime);
+    return supervisor.TranscribeStream(reader.Release(), "", ime);
   };
   const auto wait_for_status = [&](std::string_view status) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -402,6 +403,134 @@ void TestImeStreamHandoff() {
   writer.Reset();
   wait_for_status(vinput::dbus::kStatusIdle);
   TEST_ASSERT(supervisor.StreamLaneCount() == 1); // Only the background stream remains.
+  TEST_ASSERT(supervisor.StartRecording().ok);
+}
+
+void TestImeStreamReceiverBroadcastAndConcurrentHeadless() {
+  using vinput::file::UniqueFd;
+  MockAudioInputSource microphone(15, 16000);
+  auto volume_adapter = std::make_shared<FakeVolumeAdapter>(1.0);
+
+  std::mutex sources_mutex;
+  std::vector<MockAudioInputSource*> headless_sources;
+  std::mutex events_mutex;
+  std::vector<std::string> broadcasts;
+  std::map<std::string, std::vector<std::string>, std::less<>> unicasts;
+
+  LaneSupervisorOptions opts{
+      .load_config = [] { return MakeConfig(/*duck=*/true); },
+      .create_asr_session =
+          [](const CoreConfig&, BackendDescriptor* desc, std::string*,
+             const std::function<void()>&) {
+            desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+            return std::make_unique<FakeSession>("ok");
+          },
+      .run_postprocess =
+          [](const PostprocessRequest& req, const CoreConfig&, const std::function<void()>&,
+             const std::atomic<bool>*) {
+            RecognitionPipelineResult res;
+            res.payload.commitText =
+                req.scene_id == "receiver-scene" ? "receiver-headless" : "stream-ime";
+            return res;
+          },
+      .create_headless_capture =
+          [&](std::string*) {
+            auto src = std::make_unique<MockAudioInputSource>(15, 16000);
+            const std::scoped_lock lock(sources_mutex);
+            headless_sources.push_back(src.get());
+            return src;
+          },
+      .client_broadcast =
+          [&](std::string_view line) {
+            const std::scoped_lock lock(events_mutex);
+            broadcasts.emplace_back(line);
+          },
+      .client_send_to =
+          [&](std::string_view cid, std::string_view line) {
+            const std::scoped_lock lock(events_mutex);
+            unicasts[std::string(cid)].emplace_back(line);
+            return true;
+          },
+      .volume_adapter = volume_adapter,
+  };
+
+  LaneSupervisor supervisor(&microphone, nullptr, nullptr, nullptr, std::move(opts));
+
+  std::array<int, 2> fds{};
+  TEST_ASSERT(pipe(fds.data()) == 0);
+  UniqueFd reader(fds[0]);
+  UniqueFd writer(fds[1]);
+
+  const auto stream = supervisor.TranscribeStream(reader.Release(), "", /*ime=*/true);
+  TEST_ASSERT(stream.ok);
+  TEST_ASSERT(supervisor.StreamLaneCount() == 0); // Runs on primary_lane_.
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusStarting);
+
+  // Start an independent ime=false Receiver session concurrently with the IME FD stream.
+  supervisor.EnqueueClientLine("receiver-a", R"({"type":"start","ime":false})");
+  supervisor.FlushDeferredActions();
+  TEST_ASSERT(supervisor.HeadlessLaneCount() == 1);
+  TEST_ASSERT(supervisor.GetHeadlessLaneStatus("receiver-a") == vinput::dbus::kStatusStarting);
+
+  const std::vector<int16_t> pcm(8500, 100);
+  {
+    const std::scoped_lock lock(sources_mutex);
+    TEST_ASSERT(headless_sources.size() == 1);
+    headless_sources[0]->PushSamples(pcm);
+  }
+  std::thread pcm_writer([&] {
+    const auto raw = std::as_bytes(std::span(pcm));
+    std::size_t written = 0;
+    while (written < raw.size()) {
+      const ssize_t n = write(writer.Get(), raw.data() + written, raw.size() - written);
+      if (n <= 0) {
+        break;
+      }
+      written += static_cast<std::size_t>(n);
+    }
+    writer.Reset();
+  });
+
+  for (int i = 0; i < 100 && (supervisor.GetStatus() != vinput::dbus::kStatusIdle ||
+                              supervisor.GetHeadlessLaneStatus("receiver-a") !=
+                                  vinput::dbus::kStatusRecording);
+       ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  pcm_writer.join();
+
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
+  TEST_ASSERT(supervisor.GetHeadlessLaneStatus("receiver-a") == vinput::dbus::kStatusRecording);
+  TEST_ASSERT(volume_adapter->WriteCount() >= 2); // Ducked & restored on primary_lane_.
+
+  supervisor.EnqueueClientLine("receiver-a",
+                               R"({"type":"stop","ime":false,"scene":"receiver-scene"})");
+  for (int i = 0;
+       i < 100 && supervisor.GetHeadlessLaneStatus("receiver-a") != vinput::dbus::kStatusIdle;
+       ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(supervisor.GetHeadlessLaneStatus("receiver-a") == vinput::dbus::kStatusIdle);
+
+  {
+    const std::scoped_lock lock(events_mutex);
+    TEST_ASSERT(ContainsBroadcast(broadcasts, R"("status":"starting")"));
+    TEST_ASSERT(ContainsBroadcast(broadcasts, R"("type":"committed")"));
+    TEST_ASSERT(ContainsBroadcast(broadcasts, "stream-ime"));
+    TEST_ASSERT(ContainsBroadcast(broadcasts, R"("status":"idle")"));
+    TEST_ASSERT(!ContainsBroadcast(broadcasts, "receiver-headless"));
+
+    const auto& stream_lines = unicasts[stream.payload];
+    TEST_ASSERT(ContainsBroadcast(stream_lines, "stream-ime"));
+    TEST_ASSERT(ContainsBroadcast(stream_lines, R"("status":"idle")"));
+
+    const auto& receiver_lines = unicasts["receiver-a"];
+    TEST_ASSERT(ContainsBroadcast(receiver_lines, "receiver-headless"));
+    TEST_ASSERT(!ContainsBroadcast(receiver_lines, "stream-ime"));
+  }
+
   TEST_ASSERT(supervisor.StartRecording().ok);
 }
 
@@ -481,6 +610,7 @@ int main() {
   TestMultiLaneIsolationAndConcurrentEnqueue();
   TestTranscribeStreamAndAutoReclaim();
   TestImeStreamHandoff();
+  TestImeStreamReceiverBroadcastAndConcurrentHeadless();
   TestReloadAsrBackendDelegation();
   TestPrimaryImeStatusAndClientBroadcastSequence();
   std::printf("All test_lane_supervisor passed!\n");

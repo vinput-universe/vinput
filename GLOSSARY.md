@@ -122,14 +122,19 @@ and audio callbacks behind a thread-safe inbox.
 
 ### LaneSupervisor
 
-`src/daemon/runtime/lane_supervisor.{h,cpp}`. Main-loop coordinator owning the primary IME
-`SessionLane`, per-client headless `SessionLane`s (`ime: false`), and `TranscribeStream` lanes.
-Serializes `ClientManager` pump-thread commands onto the daemon event loop and injects role-specific
+`src/daemon/runtime/lane_supervisor.{h,cpp}`. Main-loop coordinator owning the single serial
+primary IME `SessionLane` (`ime: true`, accepting either the default PulseAudio capture source or a
+per-attempt `FdStreamAudioSource` from `TranscribeStream(..., ime: true)`), per-client headless
+`SessionLane`s (`ime: false`), and background `TranscribeStream(..., ime: false)` lanes. Serializes
+`ClientManager` pump-thread commands onto the daemon event loop and injects role-specific
 `LaneEventSink` adapters (`PrimaryImeSink`, `HeadlessClientSink`, `StreamLaneSink`).
 
 `TranscribeStream` lane ids use the reserved dunder form `__stream-<n>__`, which is structurally
-disjoint from the client id convention `<kind>.<path>` (e.g. `trigger.*` / `receiver.*`); stream
-events are delivered exclusively over the D-Bus `StreamEvent` signal, never to any client stdin.
+disjoint from the client id convention `<kind>.<path>` (e.g. `trigger.*` / `receiver.*`). For
+`ime: false` streams, events are delivered exclusively over the D-Bus `StreamEvent` signal, never
+to any client `stdin`. For `ime: true` streams running on the primary IME lane, desktop IME
+signals and managed client broadcasts (`status`, `partial`, `committed`) are emitted uniformly
+alongside the stream's own `StreamEvent` feed.
 
 ### Partial / final
 
