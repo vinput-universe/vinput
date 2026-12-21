@@ -876,6 +876,74 @@ void TestAllZeroCaptureWarningNotification() {
   TEST_ASSERT(run_case(true, std::vector<int16_t>(800, 0)).empty());
 }
 
+void TestPerAttemptAudioSourceOverrideAndFallback() {
+  TEST_ASSERT(SessionLane::IsImmediateInject(vinput::client::InjectStage::Partial, "translate"));
+  TEST_ASSERT(SessionLane::IsImmediateInject(vinput::client::InjectStage::Final, ""));
+  TEST_ASSERT(!SessionLane::IsImmediateInject(vinput::client::InjectStage::Final, "translate"));
+
+  MockAudioInputSource default_source(15, 16000);
+  RecordingSink sink;
+  auto session_state = std::make_shared<ScriptedSession::SharedState>();
+
+  SessionLaneDependencies deps{
+      .audio_source = &default_source,
+      .event_sink = &sink,
+      .load_config = [] { return MakeTestConfig(); },
+      .create_asr_session =
+          [&](const CoreConfig&, BackendDescriptor* desc, std::string*,
+              const std::function<void()>&) {
+            desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+            return std::make_unique<ScriptedSession>(session_state);
+          },
+      .run_postprocess =
+          [](const PostprocessRequest& req, const CoreConfig&, const std::function<void()>&,
+             const std::atomic<bool>*) {
+            RecognitionPipelineResult res;
+            res.payload.commitText = req.text;
+            return res;
+          },
+  };
+
+  SessionLane lane(std::move(deps));
+
+  auto failing_override = std::make_unique<MockAudioInputSource>(15, 16000);
+  failing_override->SetFailOnBegin(true, "override failed");
+  TEST_ASSERT(!lane.Start(true, false, "", "", "", std::move(failing_override)).ok);
+  TEST_ASSERT(lane.IsIdle());
+  TEST_ASSERT(!default_source.IsRecording());
+
+  auto override_source = std::make_unique<MockAudioInputSource>(15, 16000);
+  auto* override_ptr = override_source.get();
+  TEST_ASSERT(lane.Start(true, false, "", "", "", std::move(override_source)).ok);
+  TEST_ASSERT(override_ptr->IsRecording());
+  TEST_ASSERT(!default_source.IsRecording());
+
+  override_ptr->PushSamples(std::vector<int16_t>(8500, 100));
+  for (int i = 0; i < 50 && lane.CurrentPhase() != LanePhase::Recording; ++i) {
+    lane.ProcessPendingEvents();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(lane.CurrentPhase() == LanePhase::Recording);
+  TEST_ASSERT(lane.Stop(true, "").ok);
+  PumpUntilIdle(lane);
+  TEST_ASSERT(lane.IsIdle());
+  TEST_ASSERT(sink.Results().size() == 1);
+
+  // Subsequent normal recording falls back to the default capture source.
+  TEST_ASSERT(lane.Start(true, false).ok);
+  TEST_ASSERT(default_source.IsRecording());
+  default_source.PushSamples(std::vector<int16_t>(8500, 100));
+  for (int i = 0; i < 50 && lane.CurrentPhase() != LanePhase::Recording; ++i) {
+    lane.ProcessPendingEvents();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(lane.CurrentPhase() == LanePhase::Recording);
+  TEST_ASSERT(lane.Stop(true, "").ok);
+  PumpUntilIdle(lane);
+  TEST_ASSERT(lane.IsIdle());
+  TEST_ASSERT(sink.Results().size() == 2);
+}
+
 } // namespace
 
 int main() {
@@ -891,6 +959,7 @@ int main() {
   TestStreamingPushFailureDoesNotDeadlockConsumerLock();
   TestStreamingMidSessionFinalUpdatedByFinishTail();
   TestAllZeroCaptureWarningNotification();
+  TestPerAttemptAudioSourceOverrideAndFallback();
   std::printf("All test_session_lane passed!\n");
   return 0;
 }

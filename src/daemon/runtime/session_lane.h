@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -77,13 +78,16 @@ public:
   SessionLane(SessionLane&&) = delete;
   SessionLane& operator=(SessionLane&&) = delete;
 
-  DbusService::MethodResult Start(bool ime, bool is_command, const std::string& selected_text = {},
-                                  const std::string& capture_device = {},
-                                  const std::string& default_scene_id = {});
+  DbusService::MethodResult
+  Start(bool ime, bool is_command, const std::string& selected_text = {},
+        const std::string& capture_device = {}, const std::string& default_scene_id = {},
+        std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override = nullptr);
   DbusService::MethodResult Stop(bool ime, const std::string& scene_id);
   DbusService::MethodResult Cancel(bool ime, bool commit_raw_text);
   DbusService::MethodResult InjectText(bool ime, vinput::client::InjectStage stage,
                                        const std::string& text, const std::string& scene_id = {});
+  [[nodiscard]] static bool IsImmediateInject(vinput::client::InjectStage stage,
+                                              std::string_view scene_id) noexcept;
 
   // Drains inbox events, incoming audio, readiness timeouts, and active ASR events.
   void ProcessPendingEvents();
@@ -118,6 +122,8 @@ private:
     std::string selected_text;
     std::string default_scene_id;
     CoreConfig settings;
+    std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source;
+    bool warn_on_clipped_head = false;
     bool ducked = false;
     bool first_buffer_received = false;
     bool first_buffer_timed_out = false;
@@ -219,8 +225,9 @@ private:
   void PollActiveSessionEvents();
   bool ApplySingleRecognitionEvent(const vinput::daemon::asr::RecognitionEvent& event);
   void ApplyRecognitionEvents(const std::vector<vinput::daemon::asr::RecognitionEvent>& events);
-  bool BeginAudioCapture(std::uint64_t token, const std::string& target, bool is_command,
-                         std::string* error_out);
+  [[nodiscard]] vinput::daemon::audio::AudioInputSource* ActiveAudioSource() const noexcept;
+  bool BeginAudioCapture(vinput::daemon::audio::AudioInputSource* source, std::uint64_t token,
+                         const std::string& target, bool is_command, std::string* error_out);
   std::size_t DrainTailOnStop();
   void CheckReadinessTimeout();
   void MaybeCompleteReadiness();
