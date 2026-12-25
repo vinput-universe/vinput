@@ -456,7 +456,7 @@ void TestSaveCoreConfigSafety() {
     std::ofstream out(config_path);
     out << legacy_deep;
   }
-  CoreConfig replacement{};
+  const CoreConfig replacement{};
   Expect(!SaveCoreConfig(replacement),
          "SaveCoreConfig must refuse to overwrite an unreadable existing config");
   {
