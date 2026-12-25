@@ -561,7 +561,7 @@ namespace glz
                         if (*it == 'u') {
                            ++it;
                            p += next;
-                           if (!handle_unicode_code_point(it, p)) [[unlikely]] {
+                           if (!handle_unicode_code_point(it, p, end)) [[unlikely]] {
                               ctx.error = error_code::unicode_escape_conversion_failure;
                               return;
                            }
@@ -684,7 +684,7 @@ namespace glz
                            if (*it == 'u') {
                               ++it;
                               p += next;
-                              if (!handle_unicode_code_point(it, p)) [[unlikely]] {
+                              if (!handle_unicode_code_point(it, p, end)) [[unlikely]] {
                                  ctx.error = error_code::unicode_escape_conversion_failure;
                                  return;
                               }
@@ -2214,6 +2214,11 @@ namespace glz
                   ctx.error = error_code::unexpected_end;
                   return;
                case '{':
+                  if (ctx.indentation_level >= max_recursive_depth_limit) {
+                     ctx.error = error_code::exceeded_max_recursive_depth;
+                     return;
+                  }
+                  ++ctx.indentation_level;
                   ++it;
                   using object_types = typename variant_types<T>::object_types;
                   if constexpr (glz::tuple_size_v<object_types> < 1) {
@@ -2224,6 +2229,7 @@ namespace glz
                      using V = glz::tuple_element_t<0, object_types>;
                      if (!std::holds_alternative<V>(value)) value = V{};
                      read<json>::op<opening_handled<Opts>()>(std::get<V>(value), ctx, it, end);
+                     --ctx.indentation_level;
                      return;
                   }
                   else {
@@ -2274,6 +2280,7 @@ namespace glz
                                           }
                                        },
                                        value);
+                                    --ctx.indentation_level;
                                     return; // we've decoded our target type
                                  }
                                  else {
@@ -2347,6 +2354,7 @@ namespace glz
                                  }
                               },
                               value);
+                           --ctx.indentation_level;
                            return;
                         }
                         parse_object_entry_sep<Opts>(ctx, it, end);
@@ -2363,7 +2371,13 @@ namespace glz
                   break;
                case '[':
                   using array_types = typename variant_types<T>::array_types;
+                  if (ctx.indentation_level >= max_recursive_depth_limit) {
+                     ctx.error = error_code::exceeded_max_recursive_depth;
+                     return;
+                  }
+                  ++ctx.indentation_level;
                   process_arithmetic_boolean_string_or_array<array_types>::template op<Opts>(value, ctx, it, end);
+                  --ctx.indentation_level;
                   break;
                case '"': {
                   using string_types = typename variant_types<T>::string_types;

@@ -172,6 +172,13 @@ void TestUtf8AndNonObjectFallback() {
   const auto truncated_json = ExtractCandidatesAuto(R"({"candidates":["簡體)", 1);
   TEST_EXPECT(truncated_json.size() == 1);
   TEST_EXPECT(truncated_json[0] == R"({"candidates":["簡體)");
+
+  // Deeply nested JSON must hit max_recursive_depth_limit and fall back without stack overflow.
+  const std::string deep_obj =
+      std::string(300, '{') + std::string(300, '}'); // triggers PR #1202/#1216
+  const auto deep_result = ExtractCandidatesAuto(deep_obj, 1);
+  TEST_EXPECT(deep_result.size() == 1);
+  TEST_EXPECT(deep_result[0] == deep_obj);
 }
 
 } // namespace
