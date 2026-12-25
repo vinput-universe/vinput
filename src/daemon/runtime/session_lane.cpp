@@ -1086,15 +1086,15 @@ void SessionLane::WorkerMain() {
   while (auto task = PopNextWorkerTask()) {
     if (auto* create_task = std::get_if<CreateAsrSessionTask>(&*task)) {
       ExecuteCreateAsrSession(*create_task);
-    } else if (auto* preview_task = std::get_if<PreviewTask>(&*task)) {
-      ExecutePreview(std::move(*preview_task));
+    } else if (const auto* preview_task = std::get_if<PreviewTask>(&*task)) {
+      ExecutePreview(*preview_task);
     } else if (auto* order_task = std::get_if<ProcessOrderTask>(&*task)) {
       ExecuteProcessOrder(std::move(*order_task));
     }
   }
 }
 
-void SessionLane::ExecutePreview(PreviewTask task) {
+void SessionLane::ExecutePreview(const PreviewTask& task) {
   std::string text;
   if (task.run) {
     try {

@@ -276,7 +276,7 @@ private:
   [[nodiscard]] std::optional<WorkerTask> PopNextWorkerTask();
   void WorkerMain();
   void ExecuteCreateAsrSession(const CreateAsrSessionTask& task);
-  void ExecutePreview(PreviewTask task);
+  void ExecutePreview(const PreviewTask& task);
   void ExecuteProcessOrder(ProcessOrderTask task);
   bool RunRecognitionOnWorker(ProcessOrderTask& task, std::string* error_out);
 

@@ -1155,7 +1155,7 @@ MakeBufferedPreviewDeps(MockAudioInputSource* source, RecordingSink* sink,
 }
 
 template <typename Predicate>
-bool PumpUntil(SessionLane& lane, Predicate&& pred, int max_attempts = 200) {
+bool PumpUntil(SessionLane& lane, const Predicate& pred, int max_attempts = 200) {
   for (int i = 0; i < max_attempts; ++i) {
     lane.ProcessPendingEvents();
     if (pred()) {
