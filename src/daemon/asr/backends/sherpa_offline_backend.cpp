@@ -1,6 +1,8 @@
 #include "daemon/asr/backends/sherpa_offline_backend.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -578,6 +580,32 @@ struct SharedOfflineContext {
   VadTrimmer vad;
 };
 
+struct PreviewConfig {
+  bool enabled = false;
+  std::size_t interval_samples = 0;
+  std::size_t window_samples = 0;
+};
+
+[[nodiscard]] PreviewConfig
+ResolvePreviewConfig(const LocalAsrProvider::NonStreamingPreview& cfg) noexcept {
+  if (!cfg.enabled) {
+    return {};
+  }
+  constexpr std::size_t kSamplesPerMs = 16;
+  constexpr std::size_t kSamplesPerSec = 16000;
+  const auto interval_ms = static_cast<std::size_t>(
+      std::clamp(cfg.intervalMs, LocalAsrProvider::NonStreamingPreview::kMinIntervalMs,
+                 LocalAsrProvider::NonStreamingPreview::kMaxIntervalMs));
+  const auto window_secs = static_cast<std::size_t>(
+      std::clamp(cfg.windowSecs, LocalAsrProvider::NonStreamingPreview::kMinWindowSecs,
+                 LocalAsrProvider::NonStreamingPreview::kMaxWindowSecs));
+  return PreviewConfig{
+      .enabled = true,
+      .interval_samples = kSamplesPerMs * interval_ms,
+      .window_samples = kSamplesPerSec * window_secs,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Session: buffers audio, runs inference on Finish().
 // ---------------------------------------------------------------------------
@@ -589,8 +617,25 @@ public:
     Cancelled,
   };
 
-  explicit SherpaOfflineSession(std::shared_ptr<SharedOfflineContext> context)
-      : context_(std::move(context)) {}
+  SherpaOfflineSession(std::shared_ptr<SharedOfflineContext> context, PreviewConfig preview_config)
+      : context_(std::move(context)), preview_config_(preview_config) {}
+
+  PreviewJob MakePreview(std::span<const int16_t> pcm) override {
+    if (!preview_config_.enabled || preview_config_.interval_samples == 0 ||
+        pcm.size() < last_preview_samples_ + preview_config_.interval_samples) {
+      return {};
+    }
+    last_preview_samples_ = pcm.size();
+    const auto tail = pcm.last(std::min(pcm.size(), preview_config_.window_samples));
+    std::vector<float> samples(tail.size());
+    std::ranges::transform(tail, samples.begin(),
+                           [](int16_t sample) { return static_cast<float>(sample) / 32768.0F; });
+    // Do not touch the session's VAD or final audio buffer. Preview and final
+    // inference run serially on the lane worker using separate recognizer streams.
+    return [context = context_, samples = std::move(samples)] {
+      return InferOffline(&context->recognizer, samples);
+    };
+  }
 
   using RecognitionSession::PushAudio;
 
@@ -689,6 +734,8 @@ public:
 
 private:
   std::shared_ptr<SharedOfflineContext> context_;
+  PreviewConfig preview_config_;
+  std::size_t last_preview_samples_ = 0;
   Phase phase_ = Phase::Active;
   std::vector<float> samples_;
   std::vector<RecognitionEvent> events_;
@@ -700,9 +747,11 @@ private:
 class SherpaOfflineBackend : public AsrBackend {
 public:
   SherpaOfflineBackend(ModelInfo model_info, AsrConfig asr_config, std::string provider_id,
+                       PreviewConfig preview_config,
                        vinput::notify::NotificationSink notification_sink)
       : model_info_(std::move(model_info)), asr_config_(std::move(asr_config)),
-        provider_id_(std::move(provider_id)), notification_sink_(std::move(notification_sink)) {}
+        provider_id_(std::move(provider_id)), preview_config_(preview_config),
+        notification_sink_(std::move(notification_sink)) {}
 
   SherpaOfflineBackend(const SherpaOfflineBackend&) = delete;
   SherpaOfflineBackend& operator=(const SherpaOfflineBackend&) = delete;
@@ -717,6 +766,7 @@ public:
     descriptor.provider_type = vinput::asr::kLocalProviderType;
     descriptor.backend_id = "sherpa-offline";
     descriptor.capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+    descriptor.capabilities.supports_partial_results = preview_config_.enabled;
     descriptor.capabilities.supports_hotwords = model_info_.supports_hotwords;
     return descriptor;
   }
@@ -729,7 +779,7 @@ public:
     if (error != nullptr) {
       error->clear();
     }
-    return std::make_unique<SherpaOfflineSession>(context_);
+    return std::make_unique<SherpaOfflineSession>(context_, preview_config_);
   }
 
   bool Warmup(std::string* error) override {
@@ -787,6 +837,7 @@ private:
   ModelInfo model_info_;
   AsrConfig asr_config_;
   std::string provider_id_;
+  PreviewConfig preview_config_;
   vinput::notify::NotificationSink notification_sink_;
   std::mutex mutex_;
   std::shared_ptr<SharedOfflineContext> context_;
@@ -812,8 +863,9 @@ CreateSherpaOfflineBackend(const CoreConfig& config, const LocalAsrProvider& pro
   if (error != nullptr) {
     error->clear();
   }
-  return std::make_unique<SherpaOfflineBackend>(context.info, std::move(context.asr_config),
-                                                provider.id, std::move(notification_sink));
+  return std::make_unique<SherpaOfflineBackend>(
+      context.info, std::move(context.asr_config), provider.id,
+      ResolvePreviewConfig(provider.nonStreamingPreview), std::move(notification_sink));
 }
 
 } // namespace vinput::daemon::asr
