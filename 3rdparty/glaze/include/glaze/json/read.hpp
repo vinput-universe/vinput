@@ -2318,6 +2318,7 @@ namespace glz
                                  it = start;
                                  const auto type_index = id_it->second;
                                  if (value.index() != type_index) value = runtime_variant_map<T>()[type_index];
+                                 --ctx.indentation_level;
                                  return;
                               }
                               else {

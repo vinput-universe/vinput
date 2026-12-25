@@ -175,8 +175,9 @@ void TestUtf8AndNonObjectFallback() {
   TEST_EXPECT(truncated_json[0] == R"({"candidates":["簡體)");
 
   // Deeply nested JSON must hit max_recursive_depth_limit and fall back without stack overflow.
-  const std::string deep_nested =
-      std::string{R"({"a":)"} + std::string(300, '[') + std::string(300, ']') + "}";
+  // Include "candidates":["ok"] so a successful parse returns "ok" instead of falling back.
+  const std::string deep_nested = std::string{R"({"a":)"} + std::string(300, '[') +
+                                  std::string(300, ']') + R"(,"candidates":["ok"]})";
   const auto deep_result = ExtractCandidatesAuto(deep_nested, 1);
   TEST_EXPECT(deep_result.size() == 1);
   TEST_EXPECT(deep_result[0] == deep_nested);
