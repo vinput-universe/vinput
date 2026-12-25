@@ -50,6 +50,10 @@ std::string_view StripBulletOrNumber(std::string_view line) {
 
 std::optional<std::vector<std::string>> TryExtractJsonCandidates(std::string_view content,
                                                                  int max_candidates) {
+  if (!content.starts_with('{')) {
+    return std::nullopt;
+  }
+
   glz::json_t json_val;
   if (bool(glz::read_json(json_val, content)) || !json_val.is_object()) {
     return std::nullopt;
