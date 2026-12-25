@@ -489,6 +489,8 @@ void SessionLane::HandleInboxEvent(InboxEvent& event) {
     HandleSourceEof(*eof);
   } else if (auto* ready = std::get_if<AsrSessionReadyEvent>(&event)) {
     HandleAsrSessionReady(*ready);
+  } else if (auto* preview = std::get_if<PreviewReadyEvent>(&event)) {
+    HandlePreviewReady(*preview);
   } else if (auto* text = std::get_if<RecognizedTextEvent>(&event)) {
     HandleRecognizedText(*text);
   } else if (auto* post = std::get_if<EnterPostprocessingEvent>(&event)) {
@@ -582,6 +584,21 @@ void SessionLane::HandleAsrSessionReady(AsrSessionReadyEvent& ev) {
   MaybeCompleteReadiness();
 }
 
+void SessionLane::HandlePreviewReady(const PreviewReadyEvent& ev) {
+  if (ev.token != attempt_.token || phase_ != LanePhase::Recording) {
+    return;
+  }
+  attempt_.preview_in_flight = false;
+  if (!ev.text.empty()) {
+    ApplySingleRecognitionEvent(vinput::daemon::asr::RecognitionEvent{
+        .kind = vinput::daemon::asr::RecognitionEventKind::PartialText,
+        .text = ev.text,
+        .error = {},
+    });
+  }
+  MaybeSchedulePreview();
+}
+
 void SessionLane::HandleRecognizedText(const RecognizedTextEvent& ev) {
   if (ev.token != attempt_.token || phase_ != LanePhase::Inferring) {
     return;
@@ -657,8 +674,12 @@ void SessionLane::DrainIncomingAudio() {
     return;
   }
   source->DrainAvailable([this](std::span<const int16_t> pcm) { HandleIncomingPcm(pcm); });
-  if (phase_ == LanePhase::Recording && !UsesBufferedDelivery(attempt_.backend)) {
-    FlushStreamingChunks();
+  if (phase_ == LanePhase::Recording) {
+    if (!UsesBufferedDelivery(attempt_.backend)) {
+      FlushStreamingChunks();
+    } else {
+      MaybeSchedulePreview();
+    }
   }
 }
 
@@ -727,6 +748,21 @@ void SessionLane::FlushStreamingChunks() {
       return;
     }
   }
+}
+
+void SessionLane::MaybeSchedulePreview() {
+  if (phase_ != LanePhase::Recording || !UsesBufferedDelivery(attempt_.backend) ||
+      !attempt_.backend.capabilities.supports_partial_results || !attempt_.asr_session ||
+      attempt_.preview_in_flight) {
+    return;
+  }
+  auto job = attempt_.asr_session->MakePreview(audio_buffer_.BufferedPcm());
+  if (!job) {
+    return;
+  }
+  attempt_.preview_in_flight = true;
+  EnsureWorkerStarted();
+  SubmitWorkerTask(PreviewTask{.token = attempt_.token, .run = std::move(job)});
 }
 
 bool SessionLane::ApplySingleRecognitionEvent(const vinput::daemon::asr::RecognitionEvent& event) {
@@ -817,6 +853,8 @@ void SessionLane::MaybeCompleteReadiness() {
   }
   if (!UsesBufferedDelivery(attempt_.backend)) {
     FlushStreamingChunks();
+  } else {
+    MaybeSchedulePreview();
   }
 }
 
@@ -988,6 +1026,7 @@ std::optional<DbusService::MethodResult> SessionLane::CheckWorkerAdmission() {
   case WorkerState::Stopped:
   case WorkerState::Idle:
   case WorkerState::CreatingSession:
+  case WorkerState::RunningPreview:
     return std::nullopt;
   case WorkerState::RunningOrder:
     VLOG_DEBUG("attempt rejected (previous recognition order still unwinding)");
@@ -1035,6 +1074,8 @@ std::optional<SessionLane::WorkerTask> SessionLane::PopNextWorkerTask() {
     worker_state_ = WorkerState::RunningOrder;
     in_flight_session_ = order_task->session;
     in_flight_cancel_flag_ = order_task->cancel_flag;
+  } else if (std::holds_alternative<PreviewTask>(task)) {
+    worker_state_ = WorkerState::RunningPreview;
   } else {
     worker_state_ = WorkerState::CreatingSession;
   }
@@ -1045,10 +1086,35 @@ void SessionLane::WorkerMain() {
   while (auto task = PopNextWorkerTask()) {
     if (auto* create_task = std::get_if<CreateAsrSessionTask>(&*task)) {
       ExecuteCreateAsrSession(*create_task);
+    } else if (auto* preview_task = std::get_if<PreviewTask>(&*task)) {
+      ExecutePreview(std::move(*preview_task));
     } else if (auto* order_task = std::get_if<ProcessOrderTask>(&*task)) {
       ExecuteProcessOrder(std::move(*order_task));
     }
   }
+}
+
+void SessionLane::ExecutePreview(PreviewTask task) {
+  std::string text;
+  if (task.run) {
+    try {
+      text = task.run();
+    } catch (const std::exception& e) {
+      VLOG_WARN("non-streaming preview failed: {}", e.what());
+    } catch (...) {
+      VLOG_WARN("non-streaming preview failed with unknown exception");
+    }
+  }
+
+  {
+    const std::scoped_lock lock(worker_mutex_);
+    if (worker_state_ == WorkerState::ShuttingDown) {
+      return;
+    }
+    worker_state_ = WorkerState::Idle;
+  }
+
+  PostInboxEvent(PreviewReadyEvent{.token = task.token, .text = std::move(text)});
 }
 
 void SessionLane::ExecuteCreateAsrSession(const CreateAsrSessionTask& task) {
