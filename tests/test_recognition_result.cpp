@@ -67,6 +67,22 @@ void TestEmptyAndInvalid() {
   // Trailing garbage after valid JSON object (rejected by force_conformance)
   TEST_ASSERT(Parse(R"({"commit_text":"valid"} trailing)").commitText.empty());
   TEST_ASSERT(Parse(R"({"commit_text":"valid"} 12345)").commitText.empty());
+
+  // Malformed UTF-8 / high-byte escapes (regression for Glaze v2.9.5 signed-char table lookups)
+  TEST_ASSERT(Parse("{簡體}").commitText.empty());
+  const std::string bad_escape =
+      std::string{R"({"commit_text":"\)"} + static_cast<char>(0xff) + R"("})";
+  TEST_ASSERT(Parse(bad_escape).commitText.empty());
+  const std::string bad_unicode = std::string{R"({"commit_text":"\u)"} + static_cast<char>(0xff) +
+                                  static_cast<char>(0xfe) + static_cast<char>(0xfd) +
+                                  static_cast<char>(0xfc) + R"("})";
+  TEST_ASSERT(Parse(bad_unicode).commitText.empty());
+  // Truncated \u escape (PR #1193 / #1211), partial non-hex (PR #1205), bad surrogate (PR #1214)
+  TEST_ASSERT(Parse(R"({"commit_text":"\u12)").commitText.empty());
+  TEST_ASSERT(Parse(R"({"commit_text":"\u簡a"})").commitText.empty());
+  TEST_ASSERT(Parse(R"({"commit_text":"\uD800XXDC00"})").commitText.empty());
+  // Valid Unicode escape still parses properly
+  TEST_ASSERT(Parse(R"({"commit_text":"\u7c21\u9ad4\u4e2d\u6587"})").commitText == "簡體中文");
 }
 
 void TestFallbackCommitTextFromCandidates() {

@@ -103,7 +103,7 @@ Strive for <= 2 levels of logical nesting inside compound statements. Deep pyram
 - **Tier 2 (Header-Only C++ Libraries)**: Pure C++ dependencies (`glaze`, `fast_float`, `spdlog`, `fmt`, `CLI11`, `mio`, `readerwriterqueue`, `subprocess`, `unicodelib`) must be vendored under `3rdparty/` as CMake `SYSTEM INTERFACE` targets. Build-time network downloading (`FetchContent`) is prohibited.
 
 ### Pristine 3rdparty
-Code under `3rdparty/` must remain untouched upstream snapshots. Never patch, reformat, or modify vendored code directly. All adapters, shims, and workarounds must live inside `src/` or scoped build-time compatibility headers.
+Code under `3rdparty/` must remain untouched upstream snapshots. Never patch, reformat, or modify vendored code directly. All adapters, shims, and workarounds must live inside `src/` or scoped build-time compatibility headers. The sole exception is a minimal, verbatim backport of upstream security/UB fixes onto a terminal dependency branch when upgrading is blocked by a supported OS baseline; every such backport must record its upstream commit SHAs and removal condition in `THIRD_PARTY_NOTICES.md`.
 
 ### Conditional Compilation & Feature Macros
 All feature switches, platform probes, and backend selectors must follow one uniform taxonomy:

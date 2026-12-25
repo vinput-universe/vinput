@@ -561,14 +561,14 @@ namespace glz
                         if (*it == 'u') {
                            ++it;
                            p += next;
-                           if (!handle_unicode_code_point(it, p)) [[unlikely]] {
+                           if (!handle_unicode_code_point(it, p, end)) [[unlikely]] {
                               ctx.error = error_code::unicode_escape_conversion_failure;
                               return;
                            }
                         }
                         else {
                            p += next;
-                           *p = char_unescape_table[*it];
+                           *p = char_unescape_table[uint8_t(*it)];
                            if (*p == 0) [[unlikely]] {
                               ctx.error = error_code::invalid_escape;
                               return;
@@ -684,14 +684,14 @@ namespace glz
                            if (*it == 'u') {
                               ++it;
                               p += next;
-                              if (!handle_unicode_code_point(it, p)) [[unlikely]] {
+                              if (!handle_unicode_code_point(it, p, end)) [[unlikely]] {
                                  ctx.error = error_code::unicode_escape_conversion_failure;
                                  return;
                               }
                            }
                            else {
                               p += next;
-                              *p = char_unescape_table[*it];
+                              *p = char_unescape_table[uint8_t(*it)];
                               if (*p == 0) [[unlikely]] {
                                  ctx.error = error_code::invalid_escape;
                                  return;
@@ -732,7 +732,7 @@ namespace glz
                            }
                         }
                         else {
-                           *p = char_unescape_table[*it];
+                           *p = char_unescape_table[uint8_t(*it)];
                            if (*p == 0) [[unlikely]] {
                               ctx.error = error_code::invalid_escape;
                               return;
@@ -2213,7 +2213,17 @@ namespace glz
                case '\0':
                   ctx.error = error_code::unexpected_end;
                   return;
-               case '{':
+               case '{': {
+                  if (ctx.indentation_level >= max_recursive_depth_limit) {
+                     ctx.error = error_code::exceeded_max_recursive_depth;
+                     return;
+                  }
+                  ++ctx.indentation_level;
+                  struct depth_guard final
+                  {
+                     uint32_t& depth;
+                     ~depth_guard() noexcept { --depth; }
+                  } guard{ctx.indentation_level};
                   ++it;
                   using object_types = typename variant_types<T>::object_types;
                   if constexpr (glz::tuple_size_v<object_types> < 1) {
@@ -2361,9 +2371,16 @@ namespace glz
                      ctx.error = error_code::no_matching_variant_type;
                   }
                   break;
+               }
                case '[':
                   using array_types = typename variant_types<T>::array_types;
+                  if (ctx.indentation_level >= max_recursive_depth_limit) {
+                     ctx.error = error_code::exceeded_max_recursive_depth;
+                     return;
+                  }
+                  ++ctx.indentation_level;
                   process_arithmetic_boolean_string_or_array<array_types>::template op<Opts>(value, ctx, it, end);
+                  --ctx.indentation_level;
                   break;
                case '"': {
                   using string_types = typename variant_types<T>::string_types;

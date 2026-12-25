@@ -113,17 +113,7 @@ namespace glz::detail
       return t;
    }();
 
-   consteval uint32_t repeat_byte4(const auto repeat) { return 0x01010101u * uint8_t(repeat); }
-
-   GLZ_ALWAYS_INLINE constexpr uint32_t has_zero_u32(const uint32_t chunk) noexcept
-   {
-      return (((chunk - 0x01010101u) & ~chunk) & 0x80808080u);
-   }
-
-   GLZ_ALWAYS_INLINE constexpr uint32_t is_less_16_u32(const uint32_t chunk) noexcept
-   {
-      return has_zero_u32(chunk & repeat_byte4(0b11110000u));
-   }
+   consteval uint32_t repeat_byte4(const auto repeat) { return uint32_t(0x01010101u) * uint8_t(repeat); }
 
    consteval uint64_t repeat_byte8(const uint8_t repeat) { return 0x0101010101010101ull * repeat; }
 
@@ -131,21 +121,22 @@ namespace glz::detail
 
    [[nodiscard]] GLZ_ALWAYS_INLINE uint32_t hex_to_u32(const char* c) noexcept
    {
-      const auto& t = digit_hex_table;
-      const uint8_t arr[4]{t[c[3]], t[c[2]], t[c[1]], t[c[0]]};
+      constexpr auto& t = digit_hex_table;
+      const uint8_t arr[4]{t[uint8_t(c[3])], t[uint8_t(c[2])], t[uint8_t(c[1])], t[uint8_t(c[0])]};
       uint32_t chunk;
       std::memcpy(&chunk, arr, 4);
       // check that all hex characters are valid
-      if (is_less_16_u32(chunk)) [[likely]] {
-         // now pack into first four bytes of uint32_t
-         uint32_t packed{};
-         packed |= (chunk & 0x0000000F);
-         packed |= (chunk & 0x00000F00) >> 4;
-         packed |= (chunk & 0x000F0000) >> 8;
-         packed |= (chunk & 0x0F000000) >> 12;
-         return packed;
+      if (chunk & repeat_byte4(0b11110000u)) [[unlikely]] {
+         return 0xFFFFFFFFu;
       }
-      return 0xFFFFFFFFu;
+
+      // now pack into first four bytes of uint32_t
+      uint32_t packed{};
+      packed |= (chunk & 0x0000000F);
+      packed |= (chunk & 0x00000F00) >> 4;
+      packed |= (chunk & 0x000F0000) >> 8;
+      packed |= (chunk & 0x0F000000) >> 12;
+      return packed;
    }
 
    template <class Char>
@@ -250,16 +241,18 @@ namespace glz::detail
       return offset > 0;
    }
 
+   consteval uint16_t to_uint16_t(const char chars[2]) { return uint16_t(chars[0]) | (uint16_t(chars[1]) << 8); }
+
    template <class Char>
    [[nodiscard]] GLZ_ALWAYS_INLINE bool handle_unicode_code_point(const Char*& it, Char*& dst, const Char* end)
    {
       using namespace unicode;
 
-      const uint32_t high = hex_to_u32(it);
-      if (high == 0xFFFFFFFFu) [[unlikely]] {
+      if (it + 4 >= end) [[unlikely]] {
          return false;
       }
-      if (it + 4 >= end) [[unlikely]] {
+      const uint32_t high = hex_to_u32(it);
+      if (high == 0xFFFFFFFFu) [[unlikely]] {
          return false;
       }
       it += 4; // skip the code point characters
@@ -273,6 +266,12 @@ namespace glz::detail
          }
 
          if (it + 6 >= end) [[unlikely]] {
+            return false;
+         }
+         // The next two characters must be `\u`
+         uint16_t u;
+         std::memcpy(&u, it, 2);
+         if (u != to_uint16_t(R"(\u)")) [[unlikely]] {
             return false;
          }
          it += 2;
@@ -524,7 +523,7 @@ namespace glz::detail
 #define GLZ_SKIP_WS                                \
    if constexpr (!Opts.minified) {                 \
       if constexpr (Opts.comments) {               \
-         while (whitespace_comment_table[*it]) {   \
+         while (whitespace_comment_table[uint8_t(*it)]) {   \
             if (*it == '/') [[unlikely]] {         \
                skip_comment(ctx, it, end);         \
                if (bool(ctx.error)) [[unlikely]] { \
@@ -537,7 +536,7 @@ namespace glz::detail
          }                                         \
       }                                            \
       else {                                       \
-         while (whitespace_table[*it]) {           \
+         while (whitespace_table[uint8_t(*it)]) {           \
             ++it;                                  \
          }                                         \
       }                                            \
@@ -549,7 +548,7 @@ namespace glz::detail
    {
       if constexpr (!Opts.minified) {
          if constexpr (Opts.comments) {
-            while (whitespace_comment_table[*it]) {
+            while (whitespace_comment_table[uint8_t(*it)]) {
                if (*it == '/') [[unlikely]] {
                   skip_comment(ctx, it, end);
                   if (bool(ctx.error)) [[unlikely]] {
@@ -562,7 +561,7 @@ namespace glz::detail
             }
          }
          else {
-            while (whitespace_table[*it]) {
+            while (whitespace_table[uint8_t(*it)]) {
                ++it;
             }
          }
@@ -911,7 +910,7 @@ namespace glz::detail
             }
             case '\\': {
                ++it;
-               if (char_unescape_table[*it]) {
+               if (char_unescape_table[uint8_t(*it)]) {
                   ++it;
                   continue;
                }
@@ -1149,7 +1148,7 @@ namespace glz::detail
    GLZ_ALWAYS_INLINE void skip_number(is_context auto&& ctx, auto&& it, auto&& end) noexcept
    {
       if constexpr (!Opts.force_conformance) {
-         while (numeric_table[*it]) {
+         while (numeric_table[uint8_t(*it)]) {
             ++it;
          }
       }

@@ -83,6 +83,74 @@ bool LoadCoreConfigFromFile(const std::filesystem::path& path, CoreConfig* confi
   return true;
 }
 
+bool HasUnreadableExistingConfig(const std::filesystem::path& path) {
+  std::error_code ec;
+  const bool exists = std::filesystem::exists(path, ec);
+  if (ec) {
+    return true;
+  }
+  if (!exists) {
+    return false;
+  }
+  CoreConfig existing;
+  return !LoadCoreConfigFromFile(path, &existing);
+}
+
+bool SaveCoreConfigImpl(const CoreConfig& config, bool allow_overwrite_unreadable) {
+  const std::filesystem::path path = vinput::path::CoreConfigPath();
+
+  std::string error;
+  if (!vinput::file::EnsureParentDirectory(path, &error)) {
+    std::cerr << "Failed to create config directory: " << error << "\n";
+    return false;
+  }
+
+  CoreConfig normalized = config;
+  NormalizeCoreConfig(&normalized);
+  if (!ValidateCoreConfig(normalized, &error)) {
+    return false;
+  }
+  MaterializeBuiltinSceneLabels(&normalized);
+
+  const std::string serialized = CoreConfigToJson(normalized);
+  if (serialized.empty()) {
+    std::cerr << "Failed to serialize vinput config\n";
+    return false;
+  }
+
+  CoreConfig roundtrip;
+  if (!CoreConfigFromJson(serialized, &roundtrip, &error)) {
+    std::cerr << "Failed to validate serialized vinput config: " << error << "\n";
+    return false;
+  }
+
+  auto& cache = GetConfigCache();
+  const std::scoped_lock lock(cache.mu);
+
+  if (!allow_overwrite_unreadable && HasUnreadableExistingConfig(path)) {
+    std::cerr << "Refusing to overwrite unreadable vinput config: " << path << "\n";
+    return false;
+  }
+
+  if (auto res = vinput::file::AtomicWriteTextFile(path, serialized + "\n"); !res) {
+    error = res.error();
+    std::cerr << "Failed to write config: " << error << "\n";
+    return false;
+  }
+
+  std::filesystem::file_time_type mtime;
+  std::uintmax_t size = 0;
+  if (GetConfigStat(path, &mtime, &size)) {
+    cache.cached = std::move(normalized);
+    cache.mtime = mtime;
+    cache.size = size;
+    cache.hasCache = true;
+  } else {
+    cache.hasCache = false;
+  }
+  return true;
+}
+
 } // namespace
 
 CoreConfig LoadCoreConfig() {
@@ -133,7 +201,7 @@ bool InitializeCoreConfig(std::string* error) {
   if (!LoadBundledDefaultCoreConfig(&config, error)) {
     return false;
   }
-  if (!SaveCoreConfig(config)) {
+  if (!SaveCoreConfigImpl(config, /*allow_overwrite_unreadable=*/true)) {
     if (error != nullptr) {
       *error = "Failed to save default config.";
     }
@@ -146,44 +214,5 @@ bool InitializeCoreConfig(std::string* error) {
 }
 
 bool SaveCoreConfig(const CoreConfig& config) {
-  const std::filesystem::path path = vinput::path::CoreConfigPath();
-
-  std::string error;
-  if (!vinput::file::EnsureParentDirectory(path, &error)) {
-    std::cerr << "Failed to create config directory: " << error << "\n";
-    return false;
-  }
-
-  CoreConfig normalized = config;
-  NormalizeCoreConfig(&normalized);
-  if (!ValidateCoreConfig(normalized, &error)) {
-    return false;
-  }
-  MaterializeBuiltinSceneLabels(&normalized);
-
-  const std::string serialized = CoreConfigToJson(normalized);
-  if (serialized.empty()) {
-    std::cerr << "Failed to serialize vinput config\n";
-    return false;
-  }
-  if (auto res = vinput::file::AtomicWriteTextFile(path, serialized + "\n"); !res) {
-    error = res.error();
-    std::cerr << "Failed to write config: " << error << "\n";
-    return false;
-  }
-
-  auto& cache = GetConfigCache();
-  const std::scoped_lock lock(cache.mu);
-
-  std::filesystem::file_time_type mtime;
-  std::uintmax_t size = 0;
-  if (GetConfigStat(path, &mtime, &size)) {
-    cache.cached = std::move(normalized);
-    cache.mtime = mtime;
-    cache.size = size;
-    cache.hasCache = true;
-  } else {
-    cache.hasCache = false;
-  }
-  return true;
+  return SaveCoreConfigImpl(config, /*allow_overwrite_unreadable=*/false);
 }
