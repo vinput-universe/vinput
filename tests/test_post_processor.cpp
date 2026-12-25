@@ -548,6 +548,32 @@ void TestProcessCommandAdapterDictation() {
   AssertTrue(payload.candidates[1].source == vinput::result::kSourceLlm, "source is llm");
 }
 
+void TestProcessCommandAdapterUtf8PlainText() {
+  CoreConfig config;
+  LlmAdapter adapter;
+  adapter.id = "utf8_echo_adapter";
+  adapter.command = "sh";
+  adapter.args = {"-c", "printf '簡體中文輸入軟體\\n'"};
+  config.llm.adapters.push_back(adapter);
+
+  vinput::scene::Definition scene;
+  scene.id = "test_scene_utf8";
+  scene.provider_id = "utf8_echo_adapter";
+  scene.raw_cand = true;
+  scene.llm_max_candidates = 1;
+  scene.timeout_ms = 5000;
+
+  const PostProcessor processor;
+  std::string error_out;
+  const auto payload = processor.Process("简体中文输入软件", scene, config, &error_out, nullptr);
+
+  AssertTrue(error_out.empty(), "error_out should be empty on UTF-8 adapter output");
+  AssertTrue(payload.commitText == "簡體中文輸入軟體", "commitText matches UTF-8 adapter output");
+  AssertTrue(payload.candidates.size() == 2, "candidates contains raw + converted UTF-8 output");
+  AssertTrue(payload.candidates[1].text == "簡體中文輸入軟體",
+             "second candidate matches UTF-8 adapter output");
+}
+
 void TestProcessCommandAdapterCommandMode() {
   CoreConfig config;
   LlmAdapter adapter;
@@ -750,6 +776,7 @@ int main() {
   TestProviderNotFoundFallback();
   TestProcessJsonObjectToggle();
   TestProcessCommandAdapterDictation();
+  TestProcessCommandAdapterUtf8PlainText();
   TestProcessCommandAdapterCommandMode();
   TestProcessCommandAdapterLineStream();
   TestProcessCommandAdapterStderrNotification();

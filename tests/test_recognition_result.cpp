@@ -67,6 +67,16 @@ void TestEmptyAndInvalid() {
   // Trailing garbage after valid JSON object (rejected by force_conformance)
   TEST_ASSERT(Parse(R"({"commit_text":"valid"} trailing)").commitText.empty());
   TEST_ASSERT(Parse(R"({"commit_text":"valid"} 12345)").commitText.empty());
+
+  // Malformed UTF-8 / high-byte escapes (regression for Glaze v2.9.5 signed-char table lookups)
+  TEST_ASSERT(Parse("{簡體}").commitText.empty());
+  const std::string bad_escape =
+      std::string{R"({"commit_text":"\)"} + static_cast<char>(0xff) + R"("})";
+  TEST_ASSERT(Parse(bad_escape).commitText.empty());
+  const std::string bad_unicode = std::string{R"({"commit_text":"\u)"} + static_cast<char>(0xff) +
+                                  static_cast<char>(0xfe) + static_cast<char>(0xfd) +
+                                  static_cast<char>(0xfc) + R"("})";
+  TEST_ASSERT(Parse(bad_unicode).commitText.empty());
 }
 
 void TestFallbackCommitTextFromCandidates() {
