@@ -48,8 +48,24 @@ struct AsrProviderBase {
 };
 
 struct LocalAsrProvider : AsrProviderBase {
+  struct NonStreamingPreview {
+    static constexpr int kDefaultIntervalMs = 500;
+    static constexpr int kMinIntervalMs = 100;
+    static constexpr int kMaxIntervalMs = 10000;
+    static constexpr int kDefaultWindowSecs = 10;
+    static constexpr int kMinWindowSecs = 1;
+    static constexpr int kMaxWindowSecs = 30;
+
+    bool enabled{false};
+    int intervalMs{kDefaultIntervalMs};
+    int windowSecs{kDefaultWindowSecs};
+
+    [[nodiscard]] bool operator==(const NonStreamingPreview&) const = default;
+  };
+
   std::string model;
   std::string hotwordsFile;
+  NonStreamingPreview nonStreamingPreview;
 };
 
 struct CommandAsrProvider : AsrProviderBase {

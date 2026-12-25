@@ -259,6 +259,27 @@ To see provisional speech recognition results at the cursor, set `InlinePreview=
 
 The default is `False`. Vinput keeps the preview in the input panel when the application does not support inline preedit or another composition is active. Status messages, voice commands and candidate menus stay in the panel.
 
+### Non-streaming previews (local offline models)
+
+For local non-streaming `sherpa-onnx` models (such as Parakeet TDT v3 or SenseVoice), you can opt into periodic live previews while recording by adding `non_streaming_preview` to the `type: "local"` ASR provider in `~/.config/vinput/config.json` and restarting `vinput-daemon`:
+
+```json
+{
+  "id": "sherpa-onnx",
+  "type": "local",
+  "model": "sherpa-onnx-parakeet-tdt-0.6b-v3-int8",
+  "non_streaming_preview": {
+    "enabled": true,
+    "interval_ms": 500,
+    "window_secs": 10
+  }
+}
+```
+
+The preview decodes only the most recent window of audio and is strictly provisional. When recording stops, Vinput still transcribes the full recording for the final result.
+
+Previews are off by default (`enabled: false`), ignored for native streaming models, and run at most one job at a time. `interval_ms` is clamped to `100`–`10000` (default `500`), and `window_secs` to `1`–`30` (default `10`). On slower machines, increase `interval_ms` or shorten `window_secs` to reduce CPU usage.
+
 ## Documentation
 
 For ASR configuration, scenes & LLM setup, CLI reference, and registry contribution guide, see the [documentation site](https://vinput-universe.github.io/).

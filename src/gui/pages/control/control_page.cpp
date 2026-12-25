@@ -323,16 +323,24 @@ bool ValidateEditState(QWidget* parent, const CoreConfig& fresh_config,
   return true;
 }
 
-AsrProvider MakeAsrProvider(const AsrProviderData& data, std::string_view fallback_id) {
+AsrProvider MakeAsrProvider(const AsrProviderData& data, std::string_view fallback_id,
+                            const AsrProvider* existing = nullptr) {
   const std::string new_id = data.id.empty() ? std::string(fallback_id) : data.id;
 #if VINPUT_ENABLE_LOCAL_ASR
   if (data.type == "local") {
     LocalAsrProvider p;
+    if (existing != nullptr) {
+      if (const auto* prev = std::get_if<LocalAsrProvider>(existing)) {
+        p = *prev;
+      }
+    }
     p.id = new_id;
     p.model = data.model;
     p.timeoutMs = data.timeout_ms;
     return p;
   }
+#else
+  (void)existing;
 #endif
   CommandAsrProvider p;
   p.id = new_id;
@@ -931,7 +939,7 @@ void ControlPage::onAsrEdit() {
     return;
   }
 
-  *target_it = MakeAsrProvider(updated, new_id);
+  *target_it = MakeAsrProvider(updated, new_id, &(*target_it));
 
   if (fresh_config.asr.activeProvider == current.id && new_id != current.id) {
     fresh_config.asr.activeProvider = new_id;

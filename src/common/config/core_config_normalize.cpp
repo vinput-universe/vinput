@@ -180,7 +180,16 @@ void NormalizeAsrProviders(std::vector<AsrProvider>* providers) {
       std::cerr << "Ignoring duplicate ASR provider '" << id << "'\n";
       continue;
     }
-    if (auto* cmd = std::get_if<CommandAsrProvider>(&provider)) {
+    if (auto* local = std::get_if<LocalAsrProvider>(&provider)) {
+      local->nonStreamingPreview.intervalMs =
+          std::clamp(local->nonStreamingPreview.intervalMs,
+                     LocalAsrProvider::NonStreamingPreview::kMinIntervalMs,
+                     LocalAsrProvider::NonStreamingPreview::kMaxIntervalMs);
+      local->nonStreamingPreview.windowSecs =
+          std::clamp(local->nonStreamingPreview.windowSecs,
+                     LocalAsrProvider::NonStreamingPreview::kMinWindowSecs,
+                     LocalAsrProvider::NonStreamingPreview::kMaxWindowSecs);
+    } else if (auto* cmd = std::get_if<CommandAsrProvider>(&provider)) {
       if (cmd->command.empty()) {
         std::cerr << "Ignoring command ASR provider '" << id << "' with empty command\n";
         continue;

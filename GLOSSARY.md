@@ -142,6 +142,14 @@ alongside the stream's own `StreamEvent` feed.
 transcript per utterance and ends collection. Upstream mid-utterance completions must surface as
 `partial`, never as an early `final`.
 
+### Non-streaming preview
+
+An opt-in setting (`non_streaming_preview`) on a `LocalAsrProvider` (`type: "local"`) that lets
+buffered offline `sherpa-onnx` models periodically decode a bounded tail window of recorded audio
+into provisional `partial` text while recording. At most one preview job runs at a time on the lane
+worker, late results after stop or cancel are discarded, and the full recording is still decoded on
+stop to produce the `final` transcript. Native streaming models ignore this setting.
+
 ---
 
 ## Post-processing

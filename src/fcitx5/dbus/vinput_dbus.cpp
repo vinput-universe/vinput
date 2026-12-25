@@ -358,17 +358,18 @@ void VinputEngine::stopStatusSyncIfIdle() {
   pending_status_call_slot_.reset();
 }
 
-void VinputEngine::ensureFrontendSession(fcitx::InputContext* context) {
+VinputEngine::Session& VinputEngine::ensureFrontendSession(fcitx::InputContext* context) {
   if (session_) {
-    return;
+    return *session_;
   }
-  session_.emplace(Session{});
-  session_->press_time = std::chrono::steady_clock::now();
+  Session& session = session_.emplace(Session{});
+  session.press_time = std::chrono::steady_clock::now();
   // Check before our own starting or recording status replaces the panel preedit.
   const auto& panel = context->inputPanel();
   if (!panel.preedit().empty() || !panel.clientPreedit().empty()) {
-    session_->preview = InlinePreviewState::PanelOnly;
+    session.preview = InlinePreviewState::PanelOnly;
   }
+  return session;
 }
 
 void VinputEngine::enterPendingStartState(fcitx::InputContext* ic, const fcitx::Key& trigger,
@@ -382,12 +383,12 @@ void VinputEngine::enterPendingStartState(fcitx::InputContext* ic, const fcitx::
     clearVoicePresentation(status_ic_);
   }
   const bool raw_prev = vinput::scene::Resolve(scene_config_, active_scene_id_).raw_prev;
-  ensureFrontendSession(ic);
-  session_->phase = Session::Phase::PendingStart;
-  session_->ic = ic;
-  session_->trigger = trigger;
-  session_->command_mode = command_mode;
-  session_->raw_prev = raw_prev;
+  Session& session = ensureFrontendSession(ic);
+  session.phase = Session::Phase::PendingStart;
+  session.ic = ic;
+  session.trigger = trigger;
+  session.command_mode = command_mode;
+  session.raw_prev = raw_prev;
   status_ic_ = ic;
   updateVoicePresentation(
       ic, ComposeLivePreedit({}, StartingPreeditText(), max_streaming_display_width_));
@@ -408,12 +409,12 @@ void VinputEngine::enterRecordingState(fcitx::InputContext* ic, const fcitx::Key
       session_->phase == Session::Phase::PendingStart && session_->trigger_released;
   const bool raw_prev = session_ ? session_->raw_prev
                                  : vinput::scene::Resolve(scene_config_, active_scene_id_).raw_prev;
-  ensureFrontendSession(ic);
-  session_->phase = Session::Phase::Recording;
-  session_->ic = ic;
-  session_->trigger = trigger;
-  session_->command_mode = command_mode;
-  session_->raw_prev = raw_prev;
+  Session& session = ensureFrontendSession(ic);
+  session.phase = Session::Phase::Recording;
+  session.ic = ic;
+  session.trigger = trigger;
+  session.command_mode = command_mode;
+  session.raw_prev = raw_prev;
   status_ic_ = ic;
   restoreRecordingPreedit();
   ensureStatusSync();
@@ -436,8 +437,8 @@ void VinputEngine::enterBusyState(fcitx::InputContext* ic, bool command_mode,
       session_ ? session_->raw_prev
                : vinput::scene::Resolve(scene_config_, active_scene_id_).raw_prev);
   const auto phase = postprocessing ? Session::Phase::Postprocessing : Session::Phase::Inferring;
-  ensureFrontendSession(ic);
-  yieldInlinePreview(session_->ic);
+  auto* prior_ic = ensureFrontendSession(ic).ic;
+  yieldInlinePreview(prior_ic);
   if (!session_) {
     return;
   }

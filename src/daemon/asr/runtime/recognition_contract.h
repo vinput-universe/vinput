@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -48,6 +49,8 @@ struct BackendDescriptor {
 
 class RecognitionSession {
 public:
+  using PreviewJob = std::function<std::string()>;
+
   RecognitionSession() = default;
   virtual ~RecognitionSession() = default;
 
@@ -56,6 +59,10 @@ public:
   RecognitionSession(RecognitionSession&&) = delete;
   RecognitionSession& operator=(RecognitionSession&&) = delete;
 
+  virtual PreviewJob MakePreview(std::span<const int16_t> pcm) {
+    (void)pcm;
+    return {};
+  }
   virtual bool PushAudio(std::span<const int16_t> pcm, std::string* error) = 0;
   virtual bool PushAudio(std::span<const float> samples, std::string* error);
   virtual bool Finish(std::string* error) = 0;

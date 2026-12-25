@@ -339,6 +339,87 @@ void TestSceneValidation() {
          "Error must reject empty model for LLM provider");
 }
 
+void TestLocalAsrNonStreamingPreviewConfig() {
+  // Default omission keeps preview disabled with default bounds.
+  {
+    const std::string json = R"({
+  "version": ">=3.0.0",
+  "asr": {
+    "active_provider": "sherpa-onnx",
+    "providers": [
+      {
+        "id": "sherpa-onnx",
+        "type": "local",
+        "model": "parakeet-tdt-v3"
+      }
+    ]
+  }
+})";
+    CoreConfig parsed;
+    std::string error;
+    Expect(CoreConfigFromJson(json, &parsed, &error), "Default local provider JSON must parse");
+    const vinput::config::CoreConfigView view(parsed);
+    const auto* local_variant = view.ActiveLocalAsrProvider();
+    Expect(local_variant != nullptr, "Active local provider must exist");
+    const auto& preview = std::get<LocalAsrProvider>(*local_variant).nonStreamingPreview;
+    Expect(!preview.enabled, "Preview must default to disabled");
+    Expect(preview.intervalMs == LocalAsrProvider::NonStreamingPreview::kDefaultIntervalMs,
+           "Default intervalMs mismatch");
+    Expect(preview.windowSecs == LocalAsrProvider::NonStreamingPreview::kDefaultWindowSecs,
+           "Default windowSecs mismatch");
+
+    const std::string serialized = CoreConfigToJson(parsed);
+    Expect(serialized.find("non_streaming_preview") == std::string::npos,
+           "Default preview settings must be omitted on write");
+  }
+
+  // Explicit settings round-trip and normalize clamps out-of-range values.
+  {
+    const std::string json = R"({
+  "version": ">=3.0.0",
+  "asr": {
+    "active_provider": "sherpa-onnx",
+    "providers": [
+      {
+        "id": "sherpa-onnx",
+        "type": "local",
+        "model": "parakeet-tdt-v3",
+        "non_streaming_preview": {
+          "enabled": true,
+          "interval_ms": 25,
+          "window_secs": 120
+        }
+      }
+    ]
+  }
+})";
+    CoreConfig parsed;
+    std::string error;
+    Expect(CoreConfigFromJson(json, &parsed, &error), "Explicit preview JSON must parse");
+    NormalizeCoreConfig(&parsed);
+
+    const auto& local = std::get<LocalAsrProvider>(parsed.asr.providers.front());
+    Expect(local.nonStreamingPreview.enabled, "Preview enabled flag must persist");
+    Expect(local.nonStreamingPreview.intervalMs ==
+               LocalAsrProvider::NonStreamingPreview::kMinIntervalMs,
+           "interval_ms below minimum must clamp");
+    Expect(local.nonStreamingPreview.windowSecs ==
+               LocalAsrProvider::NonStreamingPreview::kMaxWindowSecs,
+           "window_secs above maximum must clamp");
+
+    const std::string serialized = CoreConfigToJson(parsed);
+    Expect(serialized.find("non_streaming_preview") != std::string::npos,
+           "Non-default preview settings must be written");
+
+    CoreConfig round_tripped;
+    Expect(CoreConfigFromJson(serialized, &round_tripped, &error),
+           "Serialized preview JSON must round-trip");
+    const auto& rt_local = std::get<LocalAsrProvider>(round_tripped.asr.providers.front());
+    Expect(rt_local.nonStreamingPreview == local.nonStreamingPreview,
+           "Round-tripped preview config must match");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -350,6 +431,7 @@ int main() {
   TestCommandScene();
   TestInfrastructureAndPassthrough();
   TestSceneValidation();
+  TestLocalAsrNonStreamingPreviewConfig();
 
   std::cout << "All test_core_config_view tests passed successfully!\n";
   return 0;

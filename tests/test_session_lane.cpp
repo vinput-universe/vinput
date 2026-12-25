@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -84,6 +85,11 @@ public:
     return statuses_;
   }
 
+  [[nodiscard]] std::vector<std::pair<std::string, bool>> Partials() const {
+    const std::scoped_lock lock(mutex_);
+    return partials_;
+  }
+
   [[nodiscard]] std::vector<std::pair<vinput::result::Payload, bool>> Results() const {
     const std::scoped_lock lock(mutex_);
     return results_;
@@ -124,9 +130,17 @@ public:
     bool mid_session_final_emitted = false;
     std::string mid_session_final_text;
     std::string finish_text = "ok";
+    std::function<PreviewJob(std::span<const int16_t>)> make_preview;
   };
 
   explicit ScriptedSession(std::shared_ptr<SharedState> state) : state_(std::move(state)) {}
+
+  PreviewJob MakePreview(std::span<const int16_t> pcm) override {
+    if (!state_->make_preview) {
+      return {};
+    }
+    return state_->make_preview(pcm);
+  }
 
   bool PushAudio(std::span<const int16_t> pcm, std::string* error) override {
     const std::scoped_lock lock(state_->mutex);
@@ -1114,6 +1128,267 @@ void TestShutdownTerminalStateAndEofBeforeFirstBuffer() {
   TEST_ASSERT(!lane.InjectText(true, vinput::client::InjectStage::Final, "x", "translate").ok);
 }
 
+SessionLaneDependencies
+MakeBufferedPreviewDeps(MockAudioInputSource* source, RecordingSink* sink,
+                        const std::shared_ptr<ScriptedSession::SharedState>& session_state,
+                        bool supports_partial = true) {
+  return SessionLaneDependencies{
+      .audio_source = source,
+      .event_sink = sink,
+      .load_config = [] { return MakeTestConfig(); },
+      .create_asr_session =
+          [session_state, supports_partial](const CoreConfig&, BackendDescriptor* desc,
+                                            std::string*, const std::function<void()>&) {
+            desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+            desc->capabilities.supports_partial_results = supports_partial;
+            return std::make_unique<ScriptedSession>(session_state);
+          },
+      .run_postprocess =
+          [](const PostprocessRequest& req, const CoreConfig&, const std::function<void()>&,
+             const std::atomic<bool>*) {
+            RecognitionPipelineResult res;
+            res.payload.commitText = req.text;
+            return res;
+          },
+      .warn_on_clipped_head = false,
+  };
+}
+
+template <typename Predicate>
+bool PumpUntil(SessionLane& lane, const Predicate& pred, int max_attempts = 200) {
+  for (int i = 0; i < max_attempts; ++i) {
+    lane.ProcessPendingEvents();
+    if (pred()) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return pred();
+}
+
+void TestBufferedPreviewLeavesFullRecordingForFinish() {
+  MockAudioInputSource source(15, 16000);
+  RecordingSink sink;
+  auto session_state = std::make_shared<ScriptedSession::SharedState>();
+  std::atomic<int> preview_calls{0};
+  session_state->make_preview =
+      [&](std::span<const int16_t> pcm) -> RecognitionSession::PreviewJob {
+    if (pcm.empty() || preview_calls.fetch_add(1, std::memory_order_relaxed) > 0) {
+      return {};
+    }
+    return [] { return std::string("preview"); };
+  };
+
+  SessionLane lane(MakeBufferedPreviewDeps(&source, &sink, session_state));
+  TEST_ASSERT(lane.Start(true, false).ok);
+  const std::vector<int16_t> audio(8500, 200);
+  source.PushSamples(audio);
+  TEST_ASSERT(PumpUntil(lane, [&] { return !sink.Partials().empty(); }));
+  TEST_ASSERT(sink.Partials().front().first == "preview");
+  TEST_ASSERT(sink.Results().empty());
+
+  TEST_ASSERT(lane.Stop(true, "").ok);
+  PumpUntilIdle(lane);
+  TEST_ASSERT(sink.Results().size() == 1);
+  TEST_ASSERT(sink.Results().front().first.commitText == "ok");
+  const std::scoped_lock lock(session_state->mutex);
+  TEST_ASSERT(session_state->received_pcm == audio);
+}
+
+void TestBufferedPreviewSingleInFlightAndSlowDecode() {
+  MockAudioInputSource source(15, 16000);
+  RecordingSink sink;
+  auto session_state = std::make_shared<ScriptedSession::SharedState>();
+  std::mutex gate_mutex;
+  std::condition_variable gate_cv;
+  bool first_entered = false;
+  bool release_first = false;
+  std::atomic<int> make_calls{0};
+  std::atomic<int> active_jobs{0};
+  std::atomic<int> max_concurrent{0};
+
+  session_state->make_preview =
+      [&](std::span<const int16_t> pcm) -> RecognitionSession::PreviewJob {
+    const int call = make_calls.fetch_add(1, std::memory_order_relaxed);
+    if (pcm.empty() || call >= 2) {
+      return {};
+    }
+    return [&, call] {
+      const int cur = active_jobs.fetch_add(1, std::memory_order_relaxed) + 1;
+      int prev = max_concurrent.load(std::memory_order_relaxed);
+      while (cur > prev && !max_concurrent.compare_exchange_weak(prev, cur)) {
+      }
+      if (call == 0) {
+        {
+          const std::scoped_lock lock(gate_mutex);
+          first_entered = true;
+        }
+        gate_cv.notify_all();
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        gate_cv.wait(lock, [&] { return release_first; });
+      }
+      active_jobs.fetch_sub(1, std::memory_order_relaxed);
+      return call == 0 ? std::string("preview-1") : std::string("preview-2");
+    };
+  };
+
+  SessionLane lane(MakeBufferedPreviewDeps(&source, &sink, session_state));
+  TEST_ASSERT(lane.Start(true, false).ok);
+  const std::vector<int16_t> chunk1(4500, 150);
+  const std::vector<int16_t> chunk2(4500, 250);
+  source.PushSamples(chunk1);
+  TEST_ASSERT(PumpUntil(lane, [&] {
+    const std::scoped_lock lock(gate_mutex);
+    return first_entered;
+  }));
+
+  // Pushing more audio while the first preview is still running must not schedule a second job.
+  source.PushSamples(chunk2);
+  lane.ProcessPendingEvents();
+  TEST_ASSERT(make_calls.load(std::memory_order_relaxed) == 1);
+
+  {
+    const std::scoped_lock lock(gate_mutex);
+    release_first = true;
+  }
+  gate_cv.notify_all();
+  TEST_ASSERT(PumpUntil(lane, [&] { return sink.Partials().size() >= 2; }));
+  TEST_ASSERT(max_concurrent.load(std::memory_order_relaxed) == 1);
+  TEST_ASSERT(sink.Partials()[0].first == "preview-1");
+  TEST_ASSERT(sink.Partials()[1].first == "preview-2");
+
+  TEST_ASSERT(lane.Stop(true, "").ok);
+  PumpUntilIdle(lane);
+  TEST_ASSERT(sink.Results().size() == 1);
+  TEST_ASSERT(sink.Results().front().first.commitText == "ok");
+  const std::scoped_lock lock(session_state->mutex);
+  TEST_ASSERT(session_state->received_pcm.size() == chunk1.size() + chunk2.size());
+}
+
+struct PreviewGate {
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool entered = false;
+  bool release = false;
+  std::atomic<int> calls{0};
+
+  void Arm(const std::shared_ptr<ScriptedSession::SharedState>& state, std::string result_text) {
+    state->make_preview = [this, text = std::move(result_text)](
+                              std::span<const int16_t> pcm) -> RecognitionSession::PreviewJob {
+      if (pcm.empty() || calls.fetch_add(1, std::memory_order_relaxed) > 0) {
+        return {};
+      }
+      return [this, text] {
+        {
+          const std::scoped_lock lock(mutex);
+          entered = true;
+        }
+        cv.notify_all();
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait(lock, [this] { return release; });
+        return text;
+      };
+    };
+  }
+
+  [[nodiscard]] bool Entered() {
+    const std::scoped_lock lock(mutex);
+    return entered;
+  }
+
+  void Release() {
+    {
+      const std::scoped_lock lock(mutex);
+      release = true;
+    }
+    cv.notify_all();
+  }
+};
+
+void TestBufferedPreviewLateResultDroppedOnStopAndCancel() {
+  // Case 1: Preview completes after Stop has transitioned the lane out of Recording.
+  {
+    MockAudioInputSource source(15, 16000);
+    RecordingSink sink;
+    auto session_state = std::make_shared<ScriptedSession::SharedState>();
+    PreviewGate gate;
+    gate.Arm(session_state, "late-after-stop");
+
+    SessionLane lane(MakeBufferedPreviewDeps(&source, &sink, session_state));
+    TEST_ASSERT(lane.Start(true, false).ok);
+    source.PushSamples(std::vector<int16_t>(8500, 120));
+    TEST_ASSERT(PumpUntil(lane, [&] { return gate.Entered(); }));
+    TEST_ASSERT(lane.Stop(true, "").ok);
+    TEST_ASSERT(lane.CurrentPhase() == LanePhase::Inferring);
+
+    gate.Release();
+    PumpUntilIdle(lane);
+    const auto partials = sink.Partials();
+    TEST_ASSERT(
+        std::ranges::none_of(partials, [](const auto& p) { return p.first == "late-after-stop"; }));
+    TEST_ASSERT(sink.Results().size() == 1);
+    TEST_ASSERT(sink.Results().front().first.commitText == "ok");
+  }
+
+  // Case 2: Preview completes after Cancel has returned the lane to Idle.
+  {
+    MockAudioInputSource source(15, 16000);
+    RecordingSink sink;
+    auto session_state = std::make_shared<ScriptedSession::SharedState>();
+    PreviewGate gate;
+    gate.Arm(session_state, "late-after-cancel");
+
+    SessionLane lane(MakeBufferedPreviewDeps(&source, &sink, session_state));
+    TEST_ASSERT(lane.Start(true, false).ok);
+    source.PushSamples(std::vector<int16_t>(8500, 120));
+    TEST_ASSERT(PumpUntil(lane, [&] { return gate.Entered(); }));
+    TEST_ASSERT(lane.Cancel(true, false).ok);
+    TEST_ASSERT(lane.IsIdle());
+
+    gate.Release();
+    for (int i = 0; i < 20; ++i) {
+      lane.ProcessPendingEvents();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    TEST_ASSERT(sink.Partials().empty());
+    TEST_ASSERT(sink.Results().empty());
+  }
+}
+
+void TestBufferedPreviewExceptionRecoversAndFinishes() {
+  MockAudioInputSource source(15, 16000);
+  RecordingSink sink;
+  auto session_state = std::make_shared<ScriptedSession::SharedState>();
+  std::atomic<int> calls{0};
+
+  session_state->make_preview =
+      [&](std::span<const int16_t> pcm) -> RecognitionSession::PreviewJob {
+    if (pcm.empty()) {
+      return {};
+    }
+    const int idx = calls.fetch_add(1, std::memory_order_relaxed);
+    if (idx == 0) {
+      return []() -> std::string { throw std::runtime_error("transient preview decode failure"); };
+    }
+    if (idx == 1) {
+      return [] { return std::string("recovered-preview"); };
+    }
+    return {};
+  };
+
+  SessionLane lane(MakeBufferedPreviewDeps(&source, &sink, session_state));
+  TEST_ASSERT(lane.Start(true, false).ok);
+  source.PushSamples(std::vector<int16_t>(8500, 180));
+  TEST_ASSERT(PumpUntil(lane, [&] { return !sink.Partials().empty(); }));
+  TEST_ASSERT(sink.Partials().front().first == "recovered-preview");
+  TEST_ASSERT(lane.CurrentPhase() == LanePhase::Recording);
+
+  TEST_ASSERT(lane.Stop(true, "").ok);
+  PumpUntilIdle(lane);
+  TEST_ASSERT(sink.Results().size() == 1);
+  TEST_ASSERT(sink.Results().front().first.commitText == "ok");
+}
+
 } // namespace
 
 int main() {
@@ -1132,6 +1407,10 @@ int main() {
   TestPerAttemptAudioSourceOverrideAndFallback();
   TestAbortDuringBlockedInferringRejectsStartUntilWorkerExits();
   TestShutdownTerminalStateAndEofBeforeFirstBuffer();
+  TestBufferedPreviewLeavesFullRecordingForFinish();
+  TestBufferedPreviewSingleInFlightAndSlowDecode();
+  TestBufferedPreviewLateResultDroppedOnStopAndCancel();
+  TestBufferedPreviewExceptionRecoversAndFinishes();
   std::printf("All test_session_lane passed!\n");
   return 0;
 }

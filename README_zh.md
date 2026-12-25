@@ -253,6 +253,25 @@ Fcitx4 会自动加载全局模块 `fcitx-vinput`，在任意 Fcitx4 输入法�
 | 命令键 | `Control_R` | 选中文本后按住，语音指令修改选中内容 |
 | 菜单 / 命令面板键 | `Shift_R` | Fcitx5：统一命令面板（`/model`、`/asr`、`/scene`、`/proc`）；Fcitx4 & IBus：场景切换菜单 |
 
+### 本地非流式模型预览
+
+对于本地非流式 `sherpa-onnx` 模型（如 Parakeet TDT v3、SenseVoice 等），可以在 `~/.config/vinput/config.json` 中对应 `type: "local"` 的 ASR 服务商条目下启用 `non_streaming_preview` 并重启 `vinput-daemon`：
+
+```json
+{
+  "id": "sherpa-onnx",
+  "type": "local",
+  "model": "sherpa-onnx-parakeet-tdt-0.6b-v3-int8",
+  "non_streaming_preview": {
+    "enabled": true,
+    "interval_ms": 500,
+    "window_secs": 10
+  }
+}
+```
+
+预览仅对最近一段有限窗口音频进行临时识别，不会提交到文档；停止录音后仍会对完整录音执行最终识别。该选项默认关闭，对原生流式模型自动忽略，且同一时间最多运行一个预览任务。`interval_ms` 范围为 `100`–`10000`（默认 `500`），`window_secs` 范围为 `1`–`30`（默认 `10`）；在性能较弱的设备上可调大间隔或缩短窗口以降低 CPU 占用。
+
 ## 文档
 
 ASR 配置、场景与 LLM、CLI 参考和资源仓库贡献规范请查看[文档站点](https://vinput-universe.github.io/zh-cn/)。

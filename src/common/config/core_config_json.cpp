@@ -52,6 +52,12 @@ struct ClientSpecWire {
   std::optional<bool> auto_start;
 };
 
+struct NonStreamingPreviewWire {
+  bool enabled{false};
+  int interval_ms{LocalAsrProvider::NonStreamingPreview::kDefaultIntervalMs};
+  int window_secs{LocalAsrProvider::NonStreamingPreview::kDefaultWindowSecs};
+};
+
 // A single wire shape covers both provider kinds. Member order is chosen so that
 // each kind keeps its historical key order once absent members are omitted.
 struct AsrProviderWire {
@@ -63,6 +69,7 @@ struct AsrProviderWire {
   std::optional<glz::json_t> args;
   std::optional<glz::json_t> env;
   std::optional<int> timeout_ms;
+  std::optional<NonStreamingPreviewWire> non_streaming_preview;
 };
 
 struct GlobalWire {
@@ -171,6 +178,11 @@ void FromWire(const AsrProviderWire& wire, AsrProvider* provider) {
     local.model = wire.model.value_or(local.model);
     local.hotwordsFile = wire.hotwords_file.value_or(local.hotwordsFile);
     local.timeoutMs = wire.timeout_ms.value_or(local.timeoutMs);
+    if (wire.non_streaming_preview.has_value()) {
+      local.nonStreamingPreview.enabled = wire.non_streaming_preview->enabled;
+      local.nonStreamingPreview.intervalMs = wire.non_streaming_preview->interval_ms;
+      local.nonStreamingPreview.windowSecs = wire.non_streaming_preview->window_secs;
+    }
     *provider = std::move(local);
     return;
   }
@@ -347,6 +359,13 @@ AsrProviderWire ToWire(const AsrProvider& provider) {
     if (local->timeoutMs > 0) {
       wire.timeout_ms = local->timeoutMs;
     }
+    if (local->nonStreamingPreview != LocalAsrProvider::NonStreamingPreview{}) {
+      wire.non_streaming_preview = NonStreamingPreviewWire{
+          .enabled = local->nonStreamingPreview.enabled,
+          .interval_ms = local->nonStreamingPreview.intervalMs,
+          .window_secs = local->nonStreamingPreview.windowSecs,
+      };
+    }
     return wire;
   }
 
@@ -515,11 +534,18 @@ template <> struct glz::meta<ClientSpecWire> {
                                        "env", &T::env, "auto_start", &T::auto_start);
 };
 
+template <> struct glz::meta<NonStreamingPreviewWire> {
+  using T = NonStreamingPreviewWire;
+  static constexpr auto value = object("enabled", &T::enabled, "interval_ms", &T::interval_ms,
+                                       "window_secs", &T::window_secs);
+};
+
 template <> struct glz::meta<AsrProviderWire> {
   using T = AsrProviderWire;
-  static constexpr auto value = object(
-      "id", &T::id, "type", &T::type, "model", &T::model, "hotwords_file", &T::hotwords_file,
-      "command", &T::command, "args", &T::args, "env", &T::env, "timeout_ms", &T::timeout_ms);
+  static constexpr auto value =
+      object("id", &T::id, "type", &T::type, "model", &T::model, "hotwords_file", &T::hotwords_file,
+             "command", &T::command, "args", &T::args, "env", &T::env, "timeout_ms", &T::timeout_ms,
+             "non_streaming_preview", &T::non_streaming_preview);
 };
 
 template <> struct glz::meta<GlobalWire> {

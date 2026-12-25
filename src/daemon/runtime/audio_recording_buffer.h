@@ -45,6 +45,9 @@ public:
   // Drains whatever remaining samples exist in the streaming buffer.
   std::vector<int16_t> DrainStreamingTail();
 
+  // In buffered mode, provides a read-only view of the recorded PCM so far.
+  [[nodiscard]] std::span<const int16_t> BufferedPcm() const noexcept { return buffered_pcm_; }
+
   // In buffered mode, extracts the complete recorded PCM buffer.
   std::vector<int16_t> TakeBufferedPcm();
 
