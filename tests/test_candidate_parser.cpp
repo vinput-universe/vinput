@@ -174,11 +174,24 @@ void TestUtf8AndNonObjectFallback() {
   TEST_EXPECT(truncated_json[0] == R"({"candidates":["簡體)");
 
   // Deeply nested JSON must hit max_recursive_depth_limit and fall back without stack overflow.
-  const std::string deep_obj =
-      std::string(300, '{') + std::string(300, '}'); // triggers PR #1202/#1216
-  const auto deep_result = ExtractCandidatesAuto(deep_obj, 1);
+  const std::string deep_nested =
+      std::string{R"({"a":)"} + std::string(300, '[') + std::string(300, ']') + "}";
+  const auto deep_result = ExtractCandidatesAuto(deep_nested, 1);
   TEST_EXPECT(deep_result.size() == 1);
-  TEST_EXPECT(deep_result[0] == deep_obj);
+  TEST_EXPECT(deep_result[0] == deep_nested);
+
+  // Many sibling objects must not exhaust depth limit (verifies PR #1216 decrement).
+  std::string siblings = R"({"items":[)";
+  for (int i = 0; i < 400; ++i) {
+    if (i > 0) {
+      siblings += ',';
+    }
+    siblings += R"({"k":"v"})";
+  }
+  siblings += R"(],"candidates":["ok"]})";
+  const auto sibling_result = ExtractCandidatesAuto(siblings, 1);
+  TEST_EXPECT(sibling_result.size() == 1);
+  TEST_EXPECT(sibling_result[0] == "ok");
 }
 
 } // namespace
