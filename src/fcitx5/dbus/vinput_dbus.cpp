@@ -1,8 +1,5 @@
-#include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <ctime>
 #include <fcitx-utils/capabilityflags.h>
 #include <fcitx-utils/dbus/matchrule.h>
@@ -151,21 +148,6 @@ LlmCandidateSummary SummarizeLlmCandidates(const std::vector<vinput::result::Can
     }
   }
   return summary;
-}
-
-void DeleteSelectedSurroundingText(fcitx::InputContext* ic) {
-  if (ic == nullptr) {
-    return;
-  }
-  auto& surrounding = ic->surroundingText();
-  if (!surrounding.isValid() || surrounding.cursor() == surrounding.anchor()) {
-    return;
-  }
-  const int cursor = static_cast<int>(surrounding.cursor());
-  const int anchor = static_cast<int>(surrounding.anchor());
-  const int from = std::min(cursor, anchor);
-  const int len = std::abs(cursor - anchor);
-  ic->deleteSurroundingText(from - cursor, len);
 }
 
 bool HasPreviewFormat(const fcitx::Text& text) {
@@ -695,16 +677,11 @@ void VinputEngine::recordAsrCandidateContext(fcitx::InputContext* ic,
 }
 
 void VinputEngine::commitResultText(fcitx::InputContext* ic, const vinput::result::Payload& payload,
-                                    bool commit_from_llm, bool is_command) {
+                                    bool commit_from_llm) {
   if (commit_from_llm) {
     appendContextEntry(payload.commitText, "llm", ic);
   }
   suppressNextCommitContext(payload.commitText);
-
-  if (is_command) {
-    DeleteSelectedSurroundingText(ic);
-  }
-
   ic->commitString(payload.commitText);
 }
 
@@ -765,13 +742,11 @@ void VinputEngine::handleRecognitionResultPayload(const std::string& payload_tex
       !recording_active &&
       (is_command ? llm_summary.distinct_count > 1 : payload.candidates.size() > 1);
   if (should_show_result_menu) {
-    // Save command mode for result menu interaction
-    result_is_command_ = is_command;
     showResultMenu(ic, payload);
     return;
   }
 
-  commitResultText(ic, payload, llm_summary.commit_from_llm, is_command);
+  commitResultText(ic, payload, llm_summary.commit_from_llm);
 
   if (recording_active) {
     restoreRecordingPreedit();

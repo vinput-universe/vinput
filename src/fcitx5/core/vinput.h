@@ -143,7 +143,7 @@ private:
   void recordAsrCandidateContext(fcitx::InputContext* ic, const vinput::result::Payload& payload,
                                  bool is_command, const std::string& command_selected_text);
   void commitResultText(fcitx::InputContext* ic, const vinput::result::Payload& payload,
-                        bool commit_from_llm, bool is_command);
+                        bool commit_from_llm);
   void restoreRecordingPreedit();
   void onRecognitionPartial(fcitx::dbus::Message& msg);
   void handleInjectedRecognitionPartial(fcitx::InputContext* ic,
@@ -295,7 +295,6 @@ private:
   std::unique_ptr<fcitx::EventSourceTime> context_flush_timer_;
   int max_context_lines_ = 0;
   std::vector<vinput::result::Candidate> result_candidates_;
-  bool result_is_command_ = false;
   std::chrono::steady_clock::time_point last_trigger_time_;
   mutable std::chrono::steady_clock::time_point daemon_sync_blocked_until_;
   mutable std::string last_known_daemon_status_;
