@@ -534,11 +534,18 @@ template <> struct glz::meta<ClientSpecWire> {
                                        "env", &T::env, "auto_start", &T::auto_start);
 };
 
+template <> struct glz::meta<NonStreamingPreviewWire> {
+  using T = NonStreamingPreviewWire;
+  static constexpr auto value = object("enabled", &T::enabled, "interval_ms", &T::interval_ms,
+                                       "window_secs", &T::window_secs);
+};
+
 template <> struct glz::meta<AsrProviderWire> {
   using T = AsrProviderWire;
-  static constexpr auto value = object(
-      "id", &T::id, "type", &T::type, "model", &T::model, "hotwords_file", &T::hotwords_file,
-      "command", &T::command, "args", &T::args, "env", &T::env, "timeout_ms", &T::timeout_ms);
+  static constexpr auto value =
+      object("id", &T::id, "type", &T::type, "model", &T::model, "hotwords_file", &T::hotwords_file,
+             "command", &T::command, "args", &T::args, "env", &T::env, "timeout_ms", &T::timeout_ms,
+             "non_streaming_preview", &T::non_streaming_preview);
 };
 
 template <> struct glz::meta<GlobalWire> {
