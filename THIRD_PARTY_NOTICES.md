@@ -62,6 +62,9 @@ This file lists third-party software that this project depends on or bundles, an
    - License: MIT
    - Upstream: https://github.com/stephenberry/glaze
    - Version: v2.9.5 (commit 7c298ef6c403c505cf6291b686e32d943f1fb102, imported 2026-10-21, vendored in `3rdparty/glaze/`)
+   - Local upstream backports (2026-12-26, required to prevent signed-`char` negative-index UB on `-fsigned-char` targets while staying on the terminal C++20 release for Debian 11 / `libstdc++ 10`; remove when upgrading to untouched upstream v3.2.6+ after Debian 11 EOL):
+     - Cast 256-entry lookup table subscripts to `uint8_t(...)` in `include/glaze/util/parse.hpp`, `include/glaze/json/read.hpp`, `include/glaze/json/json_format.hpp`, `include/glaze/json/minify.hpp`, `include/glaze/json/prettify.hpp`, `include/glaze/mustache/mustache.hpp`, and `include/glaze/mustache/stencilcount.hpp`, matching upstream PR #1168 (`219c9b04`), PR #1171 (`9547bcff`), PR #1174 (`19786255`), and PR #1194 (`c0803f66`).
+     - Known non-crash upstream quirk not backported: PR #1205 (`b5906b04`, `hex_to_u32` all-4-byte hex check).
 
 8. **p-ranav/indicators** (`3rdparty/indicators/`)
    - Description: Header-only C++17 library for dynamic terminal progress bars and spinners.

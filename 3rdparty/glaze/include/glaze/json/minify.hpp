@@ -26,7 +26,7 @@ namespace glz
                skip_matching_ws(ws_start, it, ws_size);
             }
 
-            while (whitespace_table[*it]) {
+            while (whitespace_table[uint8_t(*it)]) {
                ++it;
             }
             ws_start = new_ws_start;
@@ -34,7 +34,7 @@ namespace glz
          };
 
          auto skip_whitespace = [&] {
-            while (whitespace_table[*it]) {
+            while (whitespace_table[uint8_t(*it)]) {
                ++it;
             }
          };
@@ -42,7 +42,7 @@ namespace glz
          skip_whitespace();
 
          while (true) {
-            switch (json_types[size_t(*it)]) {
+            switch (json_types[uint8_t(*it)]) {
             case String: {
                const auto value = read_json_string<Opts>(it, end);
                dump_unchecked(value, b, ix); // we couldn't have gotten here without a quote
