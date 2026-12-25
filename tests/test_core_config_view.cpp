@@ -442,7 +442,9 @@ void TestSaveCoreConfigSafety() {
     outer.data.emplace<glz::json_t::array_t>().push_back(std::move(nested));
     nested = std::move(outer);
   }
-  provider.extra_body = std::move(nested);
+  glz::json_t extra_body;
+  extra_body.data.emplace<glz::json_t::object_t>().emplace("k", std::move(nested));
+  provider.extra_body = std::move(extra_body);
   deep_config.llm.providers.push_back(std::move(provider));
   Expect(!SaveCoreConfig(deep_config),
          "SaveCoreConfig must reject configs whose serialized JSON exceeds depth limit");
