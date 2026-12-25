@@ -646,18 +646,5 @@ void VinputEngine::selectResultCandidate(std::size_t index, fcitx::InputContext*
     appendContextEntry(chosen.text, "llm", ic);
   }
   suppressNextCommitContext(chosen.text);
-
-  if (result_is_command_) {
-    auto& surrounding = ic->surroundingText();
-    if (surrounding.isValid() && surrounding.cursor() != surrounding.anchor()) {
-      const auto cursor = static_cast<int>(surrounding.cursor());
-      const auto anchor = static_cast<int>(surrounding.anchor());
-      const int from = std::min(cursor, anchor);
-      const int to = std::max(cursor, anchor);
-      ic->deleteSurroundingText(from - cursor, to - from);
-    }
-    result_is_command_ = false;
-  }
-
   ic->commitString(chosen.text);
 }
