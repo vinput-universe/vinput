@@ -1,7 +1,12 @@
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <glaze/json/json_t.hpp>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -10,6 +15,8 @@
 #include "common/config/core_config_view.h"
 #include "common/scene/postprocess_scene.h"
 #include "common/utils/path_utils.h"
+
+#include "scoped_xdg_config.h"
 
 namespace {
 
@@ -420,6 +427,45 @@ void TestLocalAsrNonStreamingPreviewConfig() {
   }
 }
 
+void TestSaveCoreConfigSafety() {
+  const vinput::test::ScopedXdgConfigDir xdg("vinput_cfg_safety");
+  const auto config_path = vinput::path::CoreConfigPath();
+
+  // 1. Combined tree exceeding max_recursive_depth_limit must be rejected before writing.
+  CoreConfig deep_config{};
+  LlmProvider provider;
+  provider.id = "deep";
+  glz::json_t nested;
+  nested.data.emplace<glz::json_t::object_t>();
+  for (int i = 0; i < 255; ++i) {
+    glz::json_t outer;
+    outer.data.emplace<glz::json_t::array_t>().push_back(std::move(nested));
+    nested = std::move(outer);
+  }
+  provider.extra_body = std::move(nested);
+  deep_config.llm.providers.push_back(std::move(provider));
+  Expect(!SaveCoreConfig(deep_config),
+         "SaveCoreConfig must reject configs whose serialized JSON exceeds depth limit");
+  Expect(!std::filesystem::exists(config_path),
+         "Rejected SaveCoreConfig must not create an unreadable config file");
+
+  // 2. Existing unreadable config (e.g. legacy >256 nesting) must not be overwritten.
+  const std::string legacy_deep =
+      std::string{R"({"a":)"} + std::string(300, '[') + std::string(300, ']') + "}";
+  {
+    std::ofstream out(config_path);
+    out << legacy_deep;
+  }
+  CoreConfig replacement{};
+  Expect(!SaveCoreConfig(replacement),
+         "SaveCoreConfig must refuse to overwrite an unreadable existing config");
+  {
+    std::ifstream in(config_path);
+    const std::string after{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    Expect(after == legacy_deep, "Unreadable existing config must remain untouched");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -432,6 +478,7 @@ int main() {
   TestInfrastructureAndPassthrough();
   TestSceneValidation();
   TestLocalAsrNonStreamingPreviewConfig();
+  TestSaveCoreConfigSafety();
 
   std::cout << "All test_core_config_view tests passed successfully!\n";
   return 0;

@@ -2213,12 +2213,17 @@ namespace glz
                case '\0':
                   ctx.error = error_code::unexpected_end;
                   return;
-               case '{':
+               case '{': {
                   if (ctx.indentation_level >= max_recursive_depth_limit) {
                      ctx.error = error_code::exceeded_max_recursive_depth;
                      return;
                   }
                   ++ctx.indentation_level;
+                  struct depth_guard final
+                  {
+                     uint32_t& depth;
+                     ~depth_guard() noexcept { --depth; }
+                  } guard{ctx.indentation_level};
                   ++it;
                   using object_types = typename variant_types<T>::object_types;
                   if constexpr (glz::tuple_size_v<object_types> < 1) {
@@ -2229,7 +2234,6 @@ namespace glz
                      using V = glz::tuple_element_t<0, object_types>;
                      if (!std::holds_alternative<V>(value)) value = V{};
                      read<json>::op<opening_handled<Opts>()>(std::get<V>(value), ctx, it, end);
-                     --ctx.indentation_level;
                      return;
                   }
                   else {
@@ -2280,7 +2284,6 @@ namespace glz
                                           }
                                        },
                                        value);
-                                    --ctx.indentation_level;
                                     return; // we've decoded our target type
                                  }
                                  else {
@@ -2318,7 +2321,6 @@ namespace glz
                                  it = start;
                                  const auto type_index = id_it->second;
                                  if (value.index() != type_index) value = runtime_variant_map<T>()[type_index];
-                                 --ctx.indentation_level;
                                  return;
                               }
                               else {
@@ -2355,7 +2357,6 @@ namespace glz
                                  }
                               },
                               value);
-                           --ctx.indentation_level;
                            return;
                         }
                         parse_object_entry_sep<Opts>(ctx, it, end);
@@ -2370,6 +2371,7 @@ namespace glz
                      ctx.error = error_code::no_matching_variant_type;
                   }
                   break;
+               }
                case '[':
                   using array_types = typename variant_types<T>::array_types;
                   if (ctx.indentation_level >= max_recursive_depth_limit) {
