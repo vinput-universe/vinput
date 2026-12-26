@@ -14,7 +14,7 @@ namespace vinput::frontend {
 [[nodiscard]] std::string LimitPreviewText(std::string_view text, int max_display_width);
 
 [[nodiscard]] std::vector<std::string> WrapPreviewLines(std::string_view text,
-                                                        int max_display_width, int max_lines = 0);
+                                                        int max_display_width);
 
 [[nodiscard]] std::string TruncateUtf8TailBytes(std::string_view text, std::size_t max_bytes);
 

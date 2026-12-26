@@ -92,11 +92,6 @@ std::string FoldHeadAndTail(const std::u32string& u32, const std::vector<Graphem
   return out;
 }
 
-bool IsSoftBreakCodepoint(char32_t cp) noexcept {
-  return cp == U' ' || cp == U'\t' || cp == U'，' || cp == U'。' || cp == U'；' || cp == U'：' ||
-         cp == U'、' || cp == U',' || cp == U'.' || cp == U';' || cp == U':';
-}
-
 std::size_t FindWrappedLineEnd(const std::u32string& u32, const std::vector<GraphemeSpan>& spans,
                                std::size_t line_start, std::size_t max_width) {
   std::size_t used = 0;
@@ -104,7 +99,8 @@ std::size_t FindWrappedLineEnd(const std::u32string& u32, const std::vector<Grap
   std::size_t last_break = line_start;
   while (idx < spans.size() && (used + spans[idx].width <= max_width || idx == line_start)) {
     used += spans[idx].width;
-    if (IsSoftBreakCodepoint(u32[spans[idx].start])) {
+    const char32_t cp = u32[spans[idx].start];
+    if (unicode::is_white_space(cp) || unicode::is_terminal_punctuation(cp)) {
       last_break = idx + 1;
     }
     ++idx;
@@ -158,8 +154,7 @@ std::string LimitPreviewText(std::string_view text, int max_display_width) {
   return FoldHeadAndTail(u32, spans, max_width, kEllipsisWidth, kEllipsis);
 }
 
-std::vector<std::string> WrapPreviewLines(std::string_view text, int max_display_width,
-                                          int max_lines) {
+std::vector<std::string> WrapPreviewLines(std::string_view text, int max_display_width) {
   if (text.empty()) {
     return {};
   }
@@ -183,12 +178,6 @@ std::vector<std::string> WrapPreviewLines(std::string_view text, int max_display
     const std::size_t cp_end = (line_end < spans.size()) ? spans[line_end].start : u32.size();
     lines.push_back(EncodeSliceUtf8(u32, cp_start, cp_end - cp_start));
     line_start = line_end;
-  }
-
-  if (max_lines > 0 && lines.size() > static_cast<std::size_t>(max_lines)) {
-    const auto keep = static_cast<std::size_t>(max_lines);
-    lines.erase(lines.begin(), lines.end() - static_cast<std::ptrdiff_t>(keep));
-    lines.front().insert(0, "... ");
   }
   return lines;
 }
