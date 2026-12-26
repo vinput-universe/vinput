@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <fmt/printf.h>
 #include <functional>
 #include <map>
 #include <memory>
@@ -347,6 +348,21 @@ DbusService::MethodResult LaneSupervisor::StartCommandRecording(const std::strin
 
 DbusService::MethodResult LaneSupervisor::StopRecording(const std::string& scene_id) {
   return primary_lane_->Stop(/*ime=*/true, scene_id);
+}
+
+DbusService::MethodResult LaneSupervisor::ToggleRecording(const std::string& scene_id) {
+  const auto phase = primary_lane_->CurrentPhase();
+  const bool start = phase == LanePhase::Idle;
+  if (!start && phase != LanePhase::Starting && phase != LanePhase::Recording) {
+    return DbusService::MethodResult::Failure(
+        ::fmt::sprintf(_("Daemon is busy (status: %s)."), primary_lane_->GetStatus().c_str()));
+  }
+
+  auto result = start ? StartRecording() : StopRecording(scene_id);
+  if (result.ok) {
+    result.payload = start ? "start" : "stop";
+  }
+  return result;
 }
 
 DbusService::MethodResult LaneSupervisor::CancelOperation(bool commit_raw_text) {
