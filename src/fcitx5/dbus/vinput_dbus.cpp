@@ -805,10 +805,10 @@ void VinputEngine::handleRecognitionPartial(const std::string& transcript_text) 
 
   const bool dictating = session.phase == Session::Phase::Recording && !session.command_mode &&
                          !transcript_text.empty();
-  const std::string fallback =
-      (session.phase == Session::Phase::Inferring)
-          ? InferringPreeditText()
-          : (session.command_mode ? CommandingPreeditText() : RecordingPreeditText());
+  std::string fallback = session.command_mode ? CommandingPreeditText() : RecordingPreeditText();
+  if (session.phase == Session::Phase::Inferring) {
+    fallback = InferringPreeditText();
+  }
   updateLiveTranscript(ic, transcript_text, fallback,
                        dictating ? PreeditTarget::InlineIfSupported : PreeditTarget::Panel);
 }
