@@ -862,7 +862,7 @@ bool VinputEngine::canPreviewInline(fcitx::InputContext* context) const {
   return config_.inlinePreview.value() && current_focused_ic_ == context &&
          context->isPreeditEnabled() && flags.test(fcitx::CapabilityFlag::Preedit) &&
          !flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
-         !flags.test(fcitx::CapabilityFlag::Disable);
+         !flags.test(vinput::addon::kCapabilityDisable);
 }
 
 void VinputEngine::yieldInlinePreview(fcitx::InputContext* context) {

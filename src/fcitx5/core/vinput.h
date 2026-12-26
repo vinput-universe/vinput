@@ -7,6 +7,7 @@
 #include <ctime>
 #include <fcitx-config/configuration.h>
 #include <fcitx-config/rawconfig.h>
+#include <fcitx-utils/capabilityflags.h>
 #include <fcitx-utils/dbus/bus.h>
 #include <fcitx-utils/dbus/message.h>
 #include <fcitx-utils/event.h>
@@ -37,7 +38,16 @@
 
 namespace vinput::addon {
 class AsyncContextWriter;
-}
+
+#if VINPUT_FCITX5_CORE_HAVE_CAPABILITY_DISABLE
+inline constexpr auto kCapabilityDisable = fcitx::CapabilityFlag::Disable;
+#else
+// Upstream Fcitx5 5.0.20+ (and backports such as openKylin 5.0.18) assign bit 40 to Disable.
+// On older headers (Debian 11 / Kylin V10 SP1 5.0.5), bit 40 is unused, so checking it avoids
+// false positives there while preserving runtime protection on newer or backported runtimes.
+inline constexpr auto kCapabilityDisable = static_cast<fcitx::CapabilityFlag>(1ULL << 40);
+#endif
+} // namespace vinput::addon
 
 class VinputEngine : public fcitx::AddonInstance {
 public:

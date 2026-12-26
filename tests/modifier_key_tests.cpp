@@ -589,7 +589,7 @@ void TestInlineInference(fcitx::Instance& instance, VinputEngine& engine) {
 
 void TestInlineRestrictedFields(fcitx::Instance& instance, VinputEngine& engine) {
   for (auto restriction : {fcitx::CapabilityFlag::Password, fcitx::CapabilityFlag::Sensitive,
-                           fcitx::CapabilityFlag::Disable}) {
+                           vinput::addon::kCapabilityDisable}) {
     TestInputContext field(instance);
     StartInlineRecording(field, engine);
     field.setCapabilityFlags({fcitx::CapabilityFlag::Preedit, restriction});
