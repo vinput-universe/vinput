@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <fcitx-utils/capabilityflags.h>
@@ -8,6 +9,7 @@
 #include <fcitx-utils/i18n.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/textformatflags.h>
+#include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/text.h>
@@ -37,6 +39,7 @@ namespace {
 
 constexpr auto kStatusClock = 1; // POSIX CLOCK_MONOTONIC
 constexpr uint64_t kStatusSyncIntervalUsec = 200ULL * 1000;
+constexpr std::size_t kWaylandSafePreeditBytes = 3900; // Below Wayland IMv2 4000-byte limit.
 constexpr auto kPolledIdleRecoveryDelay =
     std::chrono::milliseconds(vinput::runtime::kDbusCallTimeoutMs);
 std::string StartingPreeditText() {
@@ -853,8 +856,32 @@ void VinputEngine::dismissMenusForVoiceActivity() {
 
 void VinputEngine::updateLiveTranscript(fcitx::InputContext* ic, const std::string& transcript,
                                         const std::string& fallback, PreeditTarget target) {
-  updateVoicePresentation(
-      ic, ComposeLivePreedit(transcript, fallback, max_streaming_display_width_), {}, target);
+  if (ic == nullptr) {
+    return;
+  }
+  if (transcript.empty()) {
+    updateVoicePresentation(ic, fallback, {}, target);
+    return;
+  }
+  if (target == PreeditTarget::InlineIfSupported) {
+    dismissMenusForVoiceActivity();
+    const std::string inline_text =
+        vinput::frontend::TruncateUtf8TailBytes(transcript, kWaylandSafePreeditBytes);
+    if (updateInlinePreview(ic, inline_text)) {
+      clearPreviewCandidateList();
+      ic->inputPanel().setPreedit({});
+      ic->inputPanel().setAuxDown({});
+      ic->updatePreedit();
+      ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+      return;
+    }
+  }
+  const auto lines = vinput::frontend::WrapPreviewLines(transcript, max_streaming_display_width_);
+  if (lines.size() > 1) {
+    updateVoicePresentation(ic, fallback, {}, PreeditTarget::Panel, lines);
+    return;
+  }
+  updateVoicePresentation(ic, lines.empty() ? fallback : lines.front(), {}, PreeditTarget::Panel);
 }
 
 bool VinputEngine::canPreviewInline(fcitx::InputContext* context) const {
@@ -905,8 +932,19 @@ bool VinputEngine::updateInlinePreview(fcitx::InputContext* ic, const std::strin
   return true;
 }
 
+void VinputEngine::clearPreviewCandidateList(fcitx::InputContext* ic) {
+  auto* owner = preview_list_ic_.get();
+  if (owner == nullptr || (ic != nullptr && owner != ic)) {
+    return;
+  }
+  owner->inputPanel().setCandidateList({});
+  owner->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+  preview_list_ic_.unwatch();
+}
+
 void VinputEngine::updateVoicePresentation(fcitx::InputContext* ic, const std::string& preedit_text,
-                                           const std::string& aux_down_text, PreeditTarget target) {
+                                           const std::string& aux_down_text, PreeditTarget target,
+                                           const std::vector<std::string>& preview_lines) {
   if (ic == nullptr) {
     return;
   }
@@ -916,13 +954,29 @@ void VinputEngine::updateVoicePresentation(fcitx::InputContext* ic, const std::s
     yieldInlinePreview(ic);
   }
   fcitx::Text preedit;
-  if (target == PreeditTarget::Panel || !updateInlinePreview(ic, preedit_text)) {
+  const bool use_inline = target != PreeditTarget::Panel && updateInlinePreview(ic, preedit_text);
+  if (!use_inline) {
     preedit.append(preedit_text);
   }
   fcitx::Text aux_down;
   aux_down.append(aux_down_text);
   ic->inputPanel().setPreedit(preedit);
   ic->inputPanel().setAuxDown(aux_down);
+  if (!use_inline && !preview_lines.empty()) {
+    if (auto* old_ic = preview_list_ic_.get(); old_ic != nullptr && old_ic != ic) {
+      clearPreviewCandidateList(old_ic);
+    }
+    // Use one DisplayOnlyCandidateWord per line for Fcitx5 5.0.5 compatibility
+    // (Text::splitByLine was added in 5.0.6).
+    auto list = std::make_unique<fcitx::DisplayOnlyCandidateList>();
+    list->setLayoutHint(fcitx::CandidateLayoutHint::Vertical);
+    list->setCursorIndex(-1);
+    list->setContent(preview_lines);
+    ic->inputPanel().setCandidateList(std::move(list));
+    preview_list_ic_ = ic->watch();
+  } else {
+    clearPreviewCandidateList();
+  }
   ic->updatePreedit();
   ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
