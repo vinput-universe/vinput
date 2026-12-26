@@ -61,11 +61,13 @@ public:
   // Primary IME D-Bus control methods (main thread).
   DbusService::MethodResult StartRecording();
   DbusService::MethodResult StartCommandRecording(const std::string& selected_text);
-  DbusService::MethodResult StopRecording(const std::string& scene_id);
-  DbusService::MethodResult CancelOperation(bool commit_raw_text);
+  DbusService::MethodResult StopRecording(const std::string& scene_id,
+                                          std::uint64_t expected_token = 0);
+  DbusService::MethodResult CancelOperation(bool commit_raw_text, std::uint64_t expected_token = 0);
   DbusService::MethodResult TranscribeStream(int fd, const std::string& scene_id, bool ime);
   DbusService::MethodResult ReloadAsrBackend();
   [[nodiscard]] std::string GetStatus() const;
+  [[nodiscard]] std::uint64_t CurrentToken() const noexcept;
   [[nodiscard]] vinput::dbus::AsrBackendState GetAsrBackendState() const;
 
   // Thread-safe entry point for ClientManager pump threads.

@@ -283,22 +283,30 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
   }
 
   if (deps_.event_sink != nullptr) {
-    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Starting, ime);
+    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Starting, ime, attempt_.token);
   }
 
   EnsureWorkerStarted();
   SubmitWorkerTask(CreateAsrSessionTask{.token = token, .settings = std::move(settings)});
-  return DbusService::MethodResult::Success();
+  return DbusService::MethodResult::SuccessWithToken(token);
 }
 
-DbusService::MethodResult SessionLane::Stop(bool ime, const std::string& scene_id) {
+DbusService::MethodResult SessionLane::Stop(bool ime, const std::string& scene_id,
+                                            std::uint64_t expected_token) {
+  if (expected_token != 0 && expected_token != attempt_.token) {
+    VLOG_DEBUG("stop rejected (expected token: {}, current token: {})", expected_token,
+               attempt_.token);
+    return DbusService::MethodResult::Failure(_("Recording session has changed."));
+  }
+
   if (phase_ == LanePhase::Starting) {
     attempt_.ime = ime;
     attempt_.pending_stop = PendingStop{.ime = ime, .scene_id = scene_id, .stop_at = Clock::now()};
     attempt_.stop_at = attempt_.pending_stop->stop_at;
     phase_ = LanePhase::Stopping;
     if (deps_.event_sink != nullptr) {
-      deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Stopping, attempt_.ime);
+      deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Stopping, attempt_.ime,
+                                        attempt_.token);
     }
     MaybeCompleteReadiness();
     return DbusService::MethodResult::Success();
@@ -317,7 +325,14 @@ DbusService::MethodResult SessionLane::Stop(bool ime, const std::string& scene_i
   return DbusService::MethodResult::Failure(_("Recording is not active."));
 }
 
-DbusService::MethodResult SessionLane::Cancel(bool ime, bool commit_raw_text) {
+DbusService::MethodResult SessionLane::Cancel(bool ime, bool commit_raw_text,
+                                              std::uint64_t expected_token) {
+  if (expected_token != 0 && expected_token != attempt_.token) {
+    VLOG_DEBUG("cancel rejected (expected token: {}, current token: {})", expected_token,
+               attempt_.token);
+    return DbusService::MethodResult::Failure(_("Recording session has changed."));
+  }
+
   switch (phase_) {
   case LanePhase::Idle:
     return DbusService::MethodResult::Success();
@@ -395,7 +410,7 @@ DbusService::MethodResult SessionLane::InjectText(bool ime, vinput::client::Inje
   phase_ = LanePhase::Postprocessing;
 
   if (deps_.event_sink != nullptr) {
-    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Postprocessing, ime);
+    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Postprocessing, ime, attempt_.token);
   }
 
   EnsureWorkerStarted();
@@ -615,7 +630,8 @@ void SessionLane::HandleEnterPostprocessing(const EnterPostprocessingEvent& ev) 
   }
   phase_ = LanePhase::Postprocessing;
   if (deps_.event_sink != nullptr) {
-    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Postprocessing, attempt_.ime);
+    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Postprocessing, attempt_.ime,
+                                      attempt_.token);
   }
 }
 
@@ -849,7 +865,8 @@ void SessionLane::MaybeCompleteReadiness() {
   phase_ = LanePhase::Recording;
   attempt_.recording_published_at = Clock::now();
   if (deps_.event_sink != nullptr) {
-    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Recording, attempt_.ime);
+    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Recording, attempt_.ime,
+                                      attempt_.token);
   }
   if (!UsesBufferedDelivery(attempt_.backend)) {
     FlushStreamingChunks();
@@ -915,7 +932,7 @@ void SessionLane::FinishCaptureAndSubmitOrDiscard() {
     // Stream clients only see the status line; report the drop explicitly so they can
     // distinguish it from an empty recognition result.
     if (!attempt_.ime && deps_.event_sink != nullptr) {
-      deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Error, /*ime=*/false);
+      deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Error, /*ime=*/false, attempt_.token);
     }
     RetireSession(std::move(attempt_.asr_session));
     TransitionToIdle(true);
@@ -948,7 +965,8 @@ void SessionLane::SubmitInferenceOrder(std::size_t total_samples) {
   attempt_.cancel_flag = std::make_shared<std::atomic<bool>>(false);
   phase_ = LanePhase::Inferring;
   if (deps_.event_sink != nullptr) {
-    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Inferring, attempt_.ime);
+    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Inferring, attempt_.ime,
+                                      attempt_.token);
   }
 
   EnsureWorkerStarted();
@@ -977,7 +995,7 @@ void SessionLane::TransitionToIdle(bool emit_status) {
   attempt_ = ActiveAttempt{};
   phase_ = LanePhase::Idle;
   if (emit_status && deps_.event_sink != nullptr) {
-    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Idle, was_ime);
+    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Idle, was_ime, /*token=*/0);
   }
 }
 
@@ -996,7 +1014,7 @@ void SessionLane::FailActiveAttempt(const std::string& error_message, bool abort
       deps_.event_sink->OnNotification(
           vinput::daemon::notify::MakeDaemonErrorNotification(error_message));
     }
-    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Error, was_ime);
+    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Error, was_ime, attempt_.token);
   }
   TransitionToIdle(true);
 }

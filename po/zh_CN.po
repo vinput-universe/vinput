@@ -2151,3 +2151,7 @@ msgstr "%zu 条热词无法被当前 BPE 词表完整编码，将部分退化为
 #: src/daemon/runtime/session_lane.cpp:877
 msgid "No audio signal captured. Check your microphone or switch source via 'vinput device list' and 'vinput device use'."
 msgstr "未采集到音频信号，请检查麦克风或使用 'vinput device list' 与 'vinput device use' 切换录音源。"
+
+#: src/daemon/runtime/session_lane.cpp:296
+msgid "Recording session has changed."
+msgstr "录音会话已切换。"

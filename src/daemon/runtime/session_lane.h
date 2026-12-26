@@ -82,8 +82,10 @@ public:
   Start(bool ime, bool is_command, const std::string& selected_text = {},
         const std::string& capture_device = {}, const std::string& default_scene_id = {},
         std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override = nullptr);
-  DbusService::MethodResult Stop(bool ime, const std::string& scene_id);
-  DbusService::MethodResult Cancel(bool ime, bool commit_raw_text);
+  DbusService::MethodResult Stop(bool ime, const std::string& scene_id,
+                                 std::uint64_t expected_token = 0);
+  DbusService::MethodResult Cancel(bool ime, bool commit_raw_text,
+                                   std::uint64_t expected_token = 0);
   DbusService::MethodResult InjectText(bool ime, vinput::client::InjectStage stage,
                                        const std::string& text, const std::string& scene_id = {});
   [[nodiscard]] static bool IsImmediateInject(vinput::client::InjectStage stage,

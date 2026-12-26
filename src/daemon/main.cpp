@@ -1,12 +1,14 @@
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <signal.h>
 #include <span>
 #include <string>
 #include <string_view>
 #include <sys/poll.h>
+#include <utility>
 #include <vector>
 
 #include "common/client/client_manager.h"
@@ -63,14 +65,18 @@ void WireDbusHandlers(DbusService& dbus, vinput::daemon::runtime::LaneSupervisor
     return supervisor.StartCommandRecording(selected_text);
   });
 
-  dbus.SetStopHandler([&](const std::string& scene_id) -> DbusService::MethodResult {
-    return supervisor.StopRecording(scene_id);
+  dbus.SetStopHandler(
+      [&](const std::string& scene_id, std::uint64_t expected_token) -> DbusService::MethodResult {
+        return supervisor.StopRecording(scene_id, expected_token);
+      });
+
+  dbus.SetCancelOperationHandler([&](bool commit_raw_text, std::uint64_t expected_token) {
+    return supervisor.CancelOperation(commit_raw_text, expected_token);
   });
 
-  dbus.SetCancelOperationHandler(
-      [&](bool commit_raw_text) { return supervisor.CancelOperation(commit_raw_text); });
-
-  dbus.SetStatusHandler([&]() -> std::string { return supervisor.GetStatus(); });
+  dbus.SetStatusHandler([&]() -> std::pair<std::string, std::uint64_t> {
+    return {supervisor.GetStatus(), supervisor.CurrentToken()};
+  });
   dbus.SetAsrBackendStateHandler(
       [&]() -> vinput::dbus::AsrBackendState { return supervisor.GetAsrBackendState(); });
   dbus.SetReloadAsrBackendHandler([&]() { return supervisor.ReloadAsrBackend(); });
