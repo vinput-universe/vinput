@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -8,8 +9,9 @@
 namespace vinput::client {
 
 // Serializes a daemon status change into a single-line JSON object for stdin broadcast.
-// Example: {"type":"status","status":"recording","ime":true}
-std::string SerializeStatusEvent(std::string_view status, bool ime);
+// Example: {"type":"status","status":"recording","ime":true,"session_token":1}
+std::string SerializeStatusEvent(std::string_view status, bool ime,
+                                 std::uint64_t session_token = 0);
 
 // Serializes an interim partial transcription into a single-line JSON object for stdin broadcast.
 // Example: {"type":"partial","text":"recognizing audio","ime":true}

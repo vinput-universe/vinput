@@ -260,6 +260,8 @@ private:
   [[nodiscard]] vinput::daemon::audio::AudioInputSource* ActiveAudioSource() const noexcept;
   bool BeginAudioCapture(vinput::daemon::audio::AudioInputSource* source, std::uint64_t token,
                          const std::string& target, bool is_command, std::string* error_out);
+  [[nodiscard]] bool MatchesExpectedToken(std::uint64_t expected_token,
+                                          std::string_view action) const;
   std::size_t DrainTailOnStop();
   void CheckReadinessTimeout();
   void MaybeCompleteReadiness();

@@ -291,11 +291,19 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
   return DbusService::MethodResult::SuccessWithToken(token);
 }
 
+bool SessionLane::MatchesExpectedToken(std::uint64_t expected_token,
+                                       std::string_view action) const {
+  if (expected_token == 0 || expected_token == attempt_.token) {
+    return true;
+  }
+  VLOG_DEBUG("{} rejected (expected token: {}, current token: {})", action, expected_token,
+             attempt_.token);
+  return false;
+}
+
 DbusService::MethodResult SessionLane::Stop(bool ime, const std::string& scene_id,
                                             std::uint64_t expected_token) {
-  if (expected_token != 0 && expected_token != attempt_.token) {
-    VLOG_DEBUG("stop rejected (expected token: {}, current token: {})", expected_token,
-               attempt_.token);
+  if (!MatchesExpectedToken(expected_token, "stop")) {
     return DbusService::MethodResult::Failure(_("Recording session has changed."));
   }
 
@@ -327,9 +335,7 @@ DbusService::MethodResult SessionLane::Stop(bool ime, const std::string& scene_i
 
 DbusService::MethodResult SessionLane::Cancel(bool ime, bool commit_raw_text,
                                               std::uint64_t expected_token) {
-  if (expected_token != 0 && expected_token != attempt_.token) {
-    VLOG_DEBUG("cancel rejected (expected token: {}, current token: {})", expected_token,
-               attempt_.token);
+  if (!MatchesExpectedToken(expected_token, "cancel")) {
     return DbusService::MethodResult::Failure(_("Recording session has changed."));
   }
 

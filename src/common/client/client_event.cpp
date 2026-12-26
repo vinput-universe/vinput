@@ -35,6 +35,7 @@ struct StatusWire {
   std::string type = "status";
   std::string status;
   bool ime = true;
+  std::uint64_t session_token = 0;
 };
 
 struct PartialWire {
@@ -61,7 +62,8 @@ struct CommittedWire {
 
 template <> struct glz::meta<vinput::client::StatusWire> {
   using T = vinput::client::StatusWire;
-  static constexpr auto value = object("type", &T::type, "status", &T::status, "ime", &T::ime);
+  static constexpr auto value = object("type", &T::type, "status", &T::status, "ime", &T::ime,
+                                       "session_token", &T::session_token);
 };
 
 template <> struct glz::meta<vinput::client::PartialWire> {
@@ -82,10 +84,11 @@ template <> struct glz::meta<vinput::client::CommittedWire> {
 
 namespace vinput::client {
 
-std::string SerializeStatusEvent(std::string_view status, bool ime) {
+std::string SerializeStatusEvent(std::string_view status, bool ime, std::uint64_t session_token) {
   StatusWire wire;
   wire.status = SanitizeText(status);
   wire.ime = ime;
+  wire.session_token = session_token;
   std::string out;
   if (bool(glz::write_json(wire, out))) {
     return {};

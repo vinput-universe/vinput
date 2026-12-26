@@ -666,13 +666,20 @@ void TestCrossSessionStaleStopAndCancelProtection() {
   TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusStarting);
   TEST_ASSERT(supervisor.CurrentToken() == fd_b.token);
 
-  // 2. FD stream (B) -> mic (C): stale stop/cancel for B must not affect C.
+  // 2. FD stream (B) -> mic (C) in kStatusRecording: stale stop/cancel for B must not affect C.
   TEST_ASSERT(supervisor.CancelOperation(false, fd_b.token).ok);
   const auto mic_c = supervisor.StartRecording();
   TEST_ASSERT(mic_c.ok && mic_c.token != fd_b.token);
+  microphone.PushSamples(std::vector<int16_t>(8500, 0));
+  for (int i = 0; i < 50 && supervisor.GetStatus() != vinput::dbus::kStatusRecording; ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusRecording);
   TEST_ASSERT(!supervisor.StopRecording("", fd_b.token).ok);
   TEST_ASSERT(!supervisor.CancelOperation(false, fd_b.token).ok);
   TEST_ASSERT(microphone.IsRecording());
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusRecording);
   TEST_ASSERT(supervisor.CurrentToken() == mic_c.token);
 
   // 3. mic (C) -> mic (D): stale stop/cancel for C must not affect D.

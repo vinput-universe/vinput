@@ -16,11 +16,12 @@ void ExpectEq(const std::string& actual, const std::string& expected, const std:
 }
 
 void TestSerializeStatusEvent() {
-  const std::string json = vinput::client::SerializeStatusEvent("recording", true);
-  ExpectEq(json, R"({"type":"status","status":"recording","ime":true})", "Status true mismatch");
+  const std::string json = vinput::client::SerializeStatusEvent("recording", true, 7);
+  ExpectEq(json, R"({"type":"status","status":"recording","ime":true,"session_token":7})",
+           "Status true mismatch");
 
   const std::string json_silent = vinput::client::SerializeStatusEvent("idle", false);
-  ExpectEq(json_silent, R"({"type":"status","status":"idle","ime":false})",
+  ExpectEq(json_silent, R"({"type":"status","status":"idle","ime":false,"session_token":0})",
            "Status false mismatch");
 }
 

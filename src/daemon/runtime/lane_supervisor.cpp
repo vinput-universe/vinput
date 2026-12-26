@@ -73,10 +73,10 @@ public:
                      LaneSupervisorOptions::ClientSendToFn send_to)
       : DbusLaneSinkBase(dbus), client_id_(std::move(client_id)), send_to_(std::move(send_to)) {}
 
-  void OnStatusChanged(vinput::dbus::Status status, bool ime, std::uint64_t /*token*/) override {
+  void OnStatusChanged(vinput::dbus::Status status, bool ime, std::uint64_t token) override {
     if (send_to_) {
-      send_to_(client_id_,
-               vinput::client::SerializeStatusEvent(vinput::dbus::StatusToString(status), ime));
+      send_to_(client_id_, vinput::client::SerializeStatusEvent(
+                               vinput::dbus::StatusToString(status), ime, token));
     }
   }
 
@@ -113,10 +113,10 @@ public:
                  LaneSupervisorOptions::ClientSendToFn send_to)
       : DbusLaneSinkBase(dbus), client_id_(std::move(client_id)), send_to_(std::move(send_to)) {}
 
-  void OnStatusChanged(vinput::dbus::Status status, bool ime, std::uint64_t /*token*/) override {
+  void OnStatusChanged(vinput::dbus::Status status, bool ime, std::uint64_t token) override {
     EmitStreamLineToCaller(
         Dbus(), send_to_, client_id_,
-        vinput::client::SerializeStatusEvent(vinput::dbus::StatusToString(status), ime));
+        vinput::client::SerializeStatusEvent(vinput::dbus::StatusToString(status), ime, token));
   }
 
   void OnPartialText(std::string_view text, bool ime) override {
@@ -198,25 +198,34 @@ int MinPositiveTimeout(int current_min, int candidate) noexcept {
 
 struct StreamEofBinding {
   SessionLane* lane = nullptr;
-  std::atomic<std::uint64_t> token{0};
-  std::atomic<bool> eof_pending{false};
+  std::mutex mutex;
+  std::uint64_t token = 0;
+  bool eof_pending = false;
 
   void Notify() {
-    const std::uint64_t current = token.load(std::memory_order_acquire);
-    if (current != 0 && lane != nullptr) {
-      lane->NotifySourceEof(current);
-      return;
+    std::uint64_t notify_token = 0;
+    {
+      const std::scoped_lock lock(mutex);
+      if (token == 0) {
+        eof_pending = true;
+        return;
+      }
+      notify_token = token;
     }
-    eof_pending.store(true, std::memory_order_release);
-    if (const std::uint64_t bound = token.load(std::memory_order_acquire);
-        bound != 0 && lane != nullptr && eof_pending.exchange(false, std::memory_order_acq_rel)) {
-      lane->NotifySourceEof(bound);
+    if (lane != nullptr) {
+      lane->NotifySourceEof(notify_token);
     }
   }
 
   void Bind(std::uint64_t bound_token) {
-    token.store(bound_token, std::memory_order_release);
-    if (eof_pending.exchange(false, std::memory_order_acq_rel) && lane != nullptr) {
+    bool should_notify = false;
+    {
+      const std::scoped_lock lock(mutex);
+      token = bound_token;
+      should_notify = eof_pending;
+      eof_pending = false;
+    }
+    if (should_notify && lane != nullptr) {
       lane->NotifySourceEof(bound_token);
     }
   }
@@ -257,7 +266,7 @@ public:
       dbus_->EmitStatusChanged(vinput::dbus::StatusToString(status), token);
     }
     const std::string line =
-        vinput::client::SerializeStatusEvent(vinput::dbus::StatusToString(status), ime);
+        vinput::client::SerializeStatusEvent(vinput::dbus::StatusToString(status), ime, token);
     if (broadcast_) {
       broadcast_(line);
     }
