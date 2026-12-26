@@ -98,6 +98,16 @@ void TestPreeditFormatting() {
   const auto unwrapped = WrapPreviewLines(cjk, 0);
   Expect(unwrapped.size() == 1 && unwrapped.front() == cjk, "Zero width disables wrapping");
 
+  const auto explicit_lf = WrapPreviewLines("hello\nworld", 60);
+  Expect(explicit_lf.size() == 2 && explicit_lf[0] == "hello" && explicit_lf[1] == "world",
+         "Explicit newline forces line break even within width");
+  const auto blank_lf = WrapPreviewLines("a\n\nb", 60);
+  Expect(blank_lf.size() == 3 && blank_lf[0] == "a" && blank_lf[1].empty() && blank_lf[2] == "b",
+         "Consecutive newlines preserve empty line");
+  const auto zero_lf = WrapPreviewLines("x\ny", 0);
+  Expect(zero_lf.size() == 2 && zero_lf[0] == "x" && zero_lf[1] == "y",
+         "Zero width still splits explicit newlines");
+
   const std::string mixed = "你好世界，这是一个很长的测试！And some ASCII words to wrap around.";
   const auto wrapped = WrapPreviewLines(mixed, 20);
   Expect(wrapped.size() >= 3, "Long mixed text wraps across multiple lines");

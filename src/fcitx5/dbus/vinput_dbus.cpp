@@ -805,8 +805,11 @@ void VinputEngine::handleRecognitionPartial(const std::string& transcript_text) 
 
   const bool dictating = session.phase == Session::Phase::Recording && !session.command_mode &&
                          !transcript_text.empty();
-  updateLiveTranscript(ic, transcript_text,
-                       session.command_mode ? CommandingPreeditText() : RecordingPreeditText(),
+  const std::string fallback =
+      (session.phase == Session::Phase::Inferring)
+          ? InferringPreeditText()
+          : (session.command_mode ? CommandingPreeditText() : RecordingPreeditText());
+  updateLiveTranscript(ic, transcript_text, fallback,
                        dictating ? PreeditTarget::InlineIfSupported : PreeditTarget::Panel);
 }
 
@@ -876,6 +879,12 @@ void VinputEngine::updateLiveTranscript(fcitx::InputContext* ic, const std::stri
       return;
     }
   }
+  if (!config_.multilinePreview.value()) {
+    updateVoicePresentation(ic,
+                            ComposeLivePreedit(transcript, fallback, max_streaming_display_width_),
+                            {}, PreeditTarget::Panel);
+    return;
+  }
   const auto lines = vinput::frontend::WrapPreviewLines(transcript, max_streaming_display_width_);
   if (lines.size() > 1) {
     updateVoicePresentation(ic, fallback, {}, PreeditTarget::Panel, lines);
@@ -937,8 +946,12 @@ void VinputEngine::clearPreviewCandidateList(fcitx::InputContext* ic) {
   if (owner == nullptr || (ic != nullptr && owner != ic)) {
     return;
   }
-  owner->inputPanel().setCandidateList({});
-  owner->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+  const auto owned = preview_list_.lock();
+  if (owned && owner->inputPanel().candidateList() == owned) {
+    owner->inputPanel().setCandidateList({});
+    owner->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+  }
+  preview_list_.reset();
   preview_list_ic_.unwatch();
 }
 
@@ -973,6 +986,7 @@ void VinputEngine::updateVoicePresentation(fcitx::InputContext* ic, const std::s
     list->setCursorIndex(-1);
     list->setContent(preview_lines);
     ic->inputPanel().setCandidateList(std::move(list));
+    preview_list_ = ic->inputPanel().candidateList();
     preview_list_ic_ = ic->watch();
   } else {
     clearPreviewCandidateList();
