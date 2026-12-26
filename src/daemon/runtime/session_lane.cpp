@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <sys/eventfd.h>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -259,6 +260,14 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
       audio_source_override != nullptr ? audio_source_override.get() : deps_.audio_source;
   const std::string target =
       capture_device.empty() ? settings.global.captureDevice : capture_device;
+  // A worker creation failure must leave the lane idle and the input unopened.
+  try {
+    EnsureWorkerStarted();
+  } catch (const std::system_error& e) {
+    VLOG_ERROR("failed to start recording worker: {}", e.what());
+    return DbusService::MethodResult::Failure(_("Failed to start recording."));
+  }
+
   std::string capture_error;
   if (!BeginAudioCapture(active_source, session_id, target, is_command, &capture_error)) {
     return DbusService::MethodResult::Failure(capture_error);
@@ -286,7 +295,6 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
     deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Starting, ime);
   }
 
-  EnsureWorkerStarted();
   SubmitWorkerTask(CreateAsrSessionTask{.session_id = session_id, .settings = std::move(settings)});
   return DbusService::MethodResult::Success();
 }
@@ -1043,8 +1051,8 @@ void SessionLane::EnsureWorkerStarted() {
   if (worker_state_ != WorkerState::Stopped) {
     return;
   }
-  worker_state_ = WorkerState::Idle;
   worker_ = std::thread([this] { WorkerMain(); });
+  worker_state_ = WorkerState::Idle;
 }
 
 void SessionLane::SubmitWorkerTask(WorkerTask task) {

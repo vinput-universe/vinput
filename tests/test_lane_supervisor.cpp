@@ -216,9 +216,10 @@ void TestTranscribeStreamAndAutoReclaim() {
 
   std::mutex events_mutex;
   std::vector<std::string> stream_events;
+  bool duck = true;
 
   LaneSupervisorOptions opts{
-      .load_config = [] { return MakeConfig(/*duck=*/true); },
+      .load_config = [&duck] { return MakeConfig(duck); },
       .create_asr_session =
           [](const CoreConfig&, BackendDescriptor* desc, std::string*,
              const std::function<void()>&) {
@@ -253,6 +254,13 @@ void TestTranscribeStreamAndAutoReclaim() {
   TEST_ASSERT(res.ok);
   TEST_ASSERT(res.payload == "__stream-1__");
   TEST_ASSERT(supervisor.StreamLaneCount() == 1);
+
+  // Keep the background stream's ducking check independent of microphone activity.
+  duck = false;
+  TEST_ASSERT(supervisor.ToggleRecording("").ok);
+  TEST_ASSERT(supervisor.ToggleRecording("").ok);
+  TEST_ASSERT(supervisor.CancelOperation(false).ok);
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
 
   // Pipe capacity is not guaranteed; write from a helper thread after the reader started.
   std::thread writer([&] {

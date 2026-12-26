@@ -361,7 +361,11 @@ int DbusService::handleToggleRecording(sd_bus_message* m, void* userdata, sd_bus
   if (!self->toggle_handler_) {
     return -ENOSYS;
   }
-  return ReplyWithMethodResult(m, error, self->toggle_handler_(scene_id), "s");
+  try {
+    return ReplyWithMethodResult(m, error, self->toggle_handler_(scene_id), "s");
+  } catch (...) {
+    return -EIO;
+  }
 }
 
 int DbusService::handleCancelOperation(sd_bus_message* m, void* userdata, sd_bus_error* error) {

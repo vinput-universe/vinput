@@ -351,18 +351,23 @@ DbusService::MethodResult LaneSupervisor::StopRecording(const std::string& scene
 }
 
 DbusService::MethodResult LaneSupervisor::ToggleRecording(const std::string& scene_id) {
-  const auto phase = primary_lane_->CurrentPhase();
-  const bool start = phase == LanePhase::Idle;
-  if (!start && phase != LanePhase::Starting && phase != LanePhase::Recording) {
-    return DbusService::MethodResult::Failure(
-        ::fmt::sprintf(_("Daemon is busy (status: %s)."), primary_lane_->GetStatus().c_str()));
+  switch (primary_lane_->CurrentPhase()) {
+  case LanePhase::Idle: {
+    const auto result = StartRecording();
+    return result.ok ? DbusService::MethodResult::Success("start") : result;
   }
-
-  auto result = start ? StartRecording() : StopRecording(scene_id);
-  if (result.ok) {
-    result.payload = start ? "start" : "stop";
+  case LanePhase::Starting:
+  case LanePhase::Recording: {
+    const auto result = StopRecording(scene_id);
+    return result.ok ? DbusService::MethodResult::Success("stop") : result;
   }
-  return result;
+  case LanePhase::Stopping:
+  case LanePhase::Inferring:
+  case LanePhase::Postprocessing:
+    break;
+  }
+  return DbusService::MethodResult::Failure(
+      ::fmt::sprintf(_("Daemon is busy (status: %s)."), GetStatus().c_str()));
 }
 
 DbusService::MethodResult LaneSupervisor::CancelOperation(bool commit_raw_text) {
