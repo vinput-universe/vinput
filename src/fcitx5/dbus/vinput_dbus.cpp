@@ -229,6 +229,11 @@ bool VinputEngine::beginRecordingCall(const char* method, const std::string* sel
                                                return true;
                                              }
                                              clearDaemonSyncFailure();
+                                             std::uint64_t session_token = 0;
+                                             reply >> session_token;
+                                             if (session_token != 0) {
+                                               last_known_session_token_ = session_token;
+                                             }
                                              return true;
                                            });
   if (!pending_start_call_slot_) {
@@ -259,7 +264,7 @@ bool VinputEngine::callStopRecording(const std::string& scene_id) {
     return false;
   }
   auto msg = bus_->createMethodCall(kBusName, kObjectPath, kInterface, kMethodStopRecording);
-  msg << scene_id;
+  msg << scene_id << last_known_session_token_;
   const std::weak_ptr<bool> token = lifetime_token_;
   pending_stop_call_slot_ = msg.callAsync(
       vinput::runtime::kDbusCallTimeoutUsec, [this, token](fcitx::dbus::Message& reply) {
@@ -296,7 +301,7 @@ void VinputEngine::callCancelOperation(bool commit_raw_text) {
   }
 
   auto msg = bus_->createMethodCall(kBusName, kObjectPath, kInterface, kMethodCancelOperation);
-  msg << commit_raw_text;
+  msg << commit_raw_text << last_known_session_token_;
   msg.send();
 }
 
@@ -455,6 +460,7 @@ void VinputEngine::finishFrontendSession(fcitx::InputContext* fallback_ic) {
   }
   yieldInlinePreview(ic);
   session_.reset();
+  last_known_session_token_ = 0;
   polled_idle_since_.reset();
   command_selected_text_.clear();
   if (status_ic_ == ic) {
@@ -482,8 +488,10 @@ std::string VinputEngine::queryDaemonStatus() const {
   clearDaemonSyncFailure();
 
   std::string status;
-  reply >> status;
+  std::uint64_t session_token = 0;
+  reply >> status >> session_token;
   last_known_daemon_status_ = status;
+  last_known_session_token_ = session_token;
   return status;
 }
 
@@ -571,8 +579,10 @@ void VinputEngine::handleDaemonStatusReply(fcitx::dbus::Message& reply) {
   clearDaemonSyncFailure();
 
   std::string status;
-  reply >> status;
+  std::uint64_t session_token = 0;
+  reply >> status >> session_token;
   last_known_daemon_status_ = status;
+  last_known_session_token_ = session_token;
   if (status.empty() || (!session_ && status_ic_ == nullptr)) {
     return;
   }
@@ -811,8 +821,10 @@ void VinputEngine::onStatusChanged(fcitx::dbus::Message& msg) {
   // StatusChanged is more current than any previously scheduled GetStatus.
   status_poll_gate_.Invalidate();
   std::string status;
-  msg >> status;
+  std::uint64_t session_token = 0;
+  msg >> status >> session_token;
   last_known_daemon_status_ = status;
+  last_known_session_token_ = session_token;
   polled_idle_since_.reset();
 
   auto* ic = resolveFrontendInputContext();

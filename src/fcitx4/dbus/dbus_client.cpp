@@ -1,6 +1,7 @@
 #include "fcitx4/dbus/dbus_client.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <ctime>
 #include <limits>
@@ -46,6 +47,15 @@ std::string ReadSingleString(sd_bus_message* m) {
     return {};
   }
   return std::string(text);
+}
+
+std::pair<std::string, std::uint64_t> ReadStatusAndToken(sd_bus_message* m) {
+  const char* text = nullptr;
+  uint64_t token = 0;
+  if (!m || sd_bus_message_read(m, "st", &text, &token) < 0 || !text) {
+    return {};
+  }
+  return {std::string(text), token};
 }
 
 std::string ExtractBusError(sd_bus_message* m) {
@@ -309,14 +319,16 @@ void DbusClient::StartCommandRecording(const std::string& selected_text) {
 }
 
 void DbusClient::StopRecording(const std::string& scene_id) {
-  SendActionCall(vinput::dbus::kMethodStopRecording, [&](sd_bus_message* msg) {
-    return sd_bus_message_append(msg, "s", scene_id.c_str());
+  const std::uint64_t expected_token = current_session_token_;
+  SendActionCall(vinput::dbus::kMethodStopRecording, [&, expected_token](sd_bus_message* msg) {
+    return sd_bus_message_append(msg, "st", scene_id.c_str(), expected_token);
   });
 }
 
 void DbusClient::CancelOperation(bool commit_raw_text) {
-  SendActionCall(vinput::dbus::kMethodCancelOperation, [&](sd_bus_message* msg) {
-    return sd_bus_message_append(msg, "b", commit_raw_text ? 1 : 0);
+  const std::uint64_t expected_token = current_session_token_;
+  SendActionCall(vinput::dbus::kMethodCancelOperation, [&, expected_token](sd_bus_message* msg) {
+    return sd_bus_message_append(msg, "bt", commit_raw_text ? 1 : 0, expected_token);
   });
 }
 
@@ -352,8 +364,10 @@ int DbusClient::OnStatusChangedSignal(sd_bus_message* m, void* userdata,
     return 0;
   }
   ++self->status_epoch_;
+  const auto [status_str, token] = ReadStatusAndToken(m);
+  self->current_session_token_ = token;
   if (self->callbacks_.on_status_changed) {
-    self->callbacks_.on_status_changed(vinput::dbus::StringToStatus(ReadSingleString(m)));
+    self->callbacks_.on_status_changed(vinput::dbus::StringToStatus(status_str));
   }
   return 0;
 }
@@ -384,6 +398,12 @@ int DbusClient::OnAsyncCallReply(sd_bus_message* m, void* userdata, sd_bus_error
   self->action_call_slot_.reset();
   if (sd_bus_message_is_method_error(m, nullptr) > 0) {
     self->ReportError(ExtractBusError(m));
+    return 0;
+  }
+  uint64_t token = 0;
+  if (sd_bus_message_has_signature(m, "t") > 0 && sd_bus_message_read(m, "t", &token) >= 0 &&
+      token != 0) {
+    self->current_session_token_ = token;
   }
   return 0;
 }
@@ -401,8 +421,10 @@ int DbusClient::OnGetStatusReply(sd_bus_message* m, void* userdata, sd_bus_error
     self->ReportError(ExtractBusError(m));
     return 0;
   }
+  const auto [status_str, token] = ReadStatusAndToken(m);
+  self->current_session_token_ = token;
   if (self->callbacks_.on_status_changed) {
-    self->callbacks_.on_status_changed(vinput::dbus::StringToStatus(ReadSingleString(m)));
+    self->callbacks_.on_status_changed(vinput::dbus::StringToStatus(status_str));
   }
   return 0;
 }

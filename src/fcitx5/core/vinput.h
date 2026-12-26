@@ -308,6 +308,7 @@ private:
   std::chrono::steady_clock::time_point last_trigger_time_;
   mutable std::chrono::steady_clock::time_point daemon_sync_blocked_until_;
   mutable std::string last_known_daemon_status_;
+  mutable std::uint64_t last_known_session_token_ = 0;
   std::optional<std::chrono::steady_clock::time_point> polled_idle_since_;
   std::optional<fcitx::Key> pending_postprocessing_release_;
   vinput::dbus::AsrBackendState cached_asr_backend_state_;

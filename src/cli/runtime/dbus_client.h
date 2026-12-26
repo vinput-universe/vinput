@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <sys/types.h>
@@ -26,14 +27,17 @@ public:
   DbusClient& operator=(DbusClient&&) = delete;
 
   bool IsDaemonRunning(std::string* error = nullptr);
-  bool GetDaemonStatus(std::string* status, std::string* error = nullptr);
+  bool GetDaemonStatus(std::string* status, std::string* error = nullptr,
+                       std::uint64_t* out_session_token = nullptr);
   bool GetAsrBackendState(vinput::dbus::AsrBackendState* state, std::string* error = nullptr);
 
-  bool StartRecording(std::string* error = nullptr);
-  bool StopRecording(const std::string& scene_id, std::string* error = nullptr);
+  bool StartRecording(std::string* error = nullptr, std::uint64_t* out_session_token = nullptr);
+  bool StopRecording(const std::string& scene_id, std::string* error = nullptr,
+                     std::uint64_t expected_token = 0);
   bool ReloadAsrBackend(std::string* error = nullptr);
   bool TranscribeStream(int fd, const std::string& scene_id, bool ime,
-                        std::string* out_client_id = nullptr, std::string* error = nullptr);
+                        std::string* out_client_id = nullptr, std::string* error = nullptr,
+                        std::uint64_t* out_session_token = nullptr);
   bool StartClient(const std::string& client_id, std::string* error = nullptr);
   bool StopClient(const std::string& client_id, std::string* error = nullptr);
   bool GetClientStatuses(std::vector<vinput::dbus::ClientStatus>* statuses,

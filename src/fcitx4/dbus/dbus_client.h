@@ -90,6 +90,7 @@ private:
   SlotPtr client_statuses_call_slot_;
   std::uint64_t status_epoch_ = 0;
   std::uint64_t pending_status_query_epoch_ = 0;
+  std::uint64_t current_session_token_ = 0;
 };
 
 } // namespace vinput::fcitx4

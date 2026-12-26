@@ -164,6 +164,24 @@ bool ReadClientStatusArray(sd_bus_message* msg, std::vector<vinput::dbus::Client
   return true;
 }
 
+void ReadStreamReply(sd_bus_message* msg, std::string* out_client_id,
+                     std::uint64_t* out_session_token) {
+  if (msg == nullptr) {
+    return;
+  }
+  const char* cid = nullptr;
+  uint64_t token = 0;
+  if (sd_bus_message_read(msg, "st", &cid, &token) < 0) {
+    return;
+  }
+  if (out_client_id != nullptr && cid != nullptr) {
+    *out_client_id = cid;
+  }
+  if (out_session_token != nullptr) {
+    *out_session_token = token;
+  }
+}
+
 } // namespace
 
 DbusClient::DbusClient() {
@@ -194,16 +212,21 @@ bool DbusClient::IsDaemonRunning(std::string* error) {
   return result != 0;
 }
 
-bool DbusClient::GetDaemonStatus(std::string* status, std::string* error) {
+bool DbusClient::GetDaemonStatus(std::string* status, std::string* error,
+                                 std::uint64_t* out_session_token) {
   ScopedMessage reply;
   if (!CallDaemonMethod(bus_, vinput::dbus::kMethodGetStatus, &reply, error, "")) {
     return false;
   }
 
   const char* str = nullptr;
-  sd_bus_message_read(reply.get(), "s", &str);
+  uint64_t token = 0;
+  sd_bus_message_read(reply.get(), "st", &str, &token);
   if ((status != nullptr) && (str != nullptr)) {
     *status = str;
+  }
+  if (out_session_token != nullptr) {
+    *out_session_token = token;
   }
   return true;
 }
@@ -243,12 +266,25 @@ bool DbusClient::GetAsrBackendState(vinput::dbus::AsrBackendState* state, std::s
   return true;
 }
 
-bool DbusClient::StartRecording(std::string* error) {
-  return CallDaemonVoid(bus_, vinput::dbus::kMethodStartRecording, error);
+bool DbusClient::StartRecording(std::string* error, std::uint64_t* out_session_token) {
+  ScopedMessage reply;
+  if (!CallDaemonMethod(bus_, vinput::dbus::kMethodStartRecording,
+                        out_session_token != nullptr ? &reply : nullptr, error, "")) {
+    return false;
+  }
+  if (out_session_token != nullptr && reply.get() != nullptr) {
+    uint64_t token = 0;
+    if (sd_bus_message_read(reply.get(), "t", &token) >= 0) {
+      *out_session_token = token;
+    }
+  }
+  return true;
 }
 
-bool DbusClient::StopRecording(const std::string& scene_id, std::string* error) {
-  return CallDaemonStringArg(bus_, vinput::dbus::kMethodStopRecording, scene_id, error);
+bool DbusClient::StopRecording(const std::string& scene_id, std::string* error,
+                               std::uint64_t expected_token) {
+  return CallDaemonMethod(bus_, vinput::dbus::kMethodStopRecording, nullptr, error, "st",
+                          scene_id.c_str(), expected_token);
 }
 
 bool DbusClient::ReloadAsrBackend(std::string* error) {
@@ -256,19 +292,16 @@ bool DbusClient::ReloadAsrBackend(std::string* error) {
 }
 
 bool DbusClient::TranscribeStream(int fd, const std::string& scene_id, bool ime,
-                                  std::string* out_client_id, std::string* error) {
+                                  std::string* out_client_id, std::string* error,
+                                  std::uint64_t* out_session_token) {
   ScopedMessage reply;
-  const bool ok = CallDaemonMethod(bus_, vinput::dbus::kMethodTranscribeStream,
-                                   out_client_id != nullptr ? &reply : nullptr, error, "hsb", fd,
-                                   scene_id.c_str(), ime ? 1 : 0);
-  if (!ok) {
+  const bool need_reply = (out_client_id != nullptr || out_session_token != nullptr);
+  if (!CallDaemonMethod(bus_, vinput::dbus::kMethodTranscribeStream, need_reply ? &reply : nullptr,
+                        error, "hsb", fd, scene_id.c_str(), ime ? 1 : 0)) {
     return false;
   }
-  if (out_client_id != nullptr && reply.get() != nullptr) {
-    const char* cid = nullptr;
-    if (sd_bus_message_read(reply.get(), "s", &cid) >= 0 && cid != nullptr) {
-      *out_client_id = cid;
-    }
+  if (need_reply) {
+    ReadStreamReply(reply.get(), out_client_id, out_session_token);
   }
   return true;
 }

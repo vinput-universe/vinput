@@ -1,5 +1,6 @@
 #include "cli/control/recording_actions.h"
 
+#include <cstdint>
 #include <fmt/printf.h>
 #include <glaze/json/json_t.hpp>
 #include <string>
@@ -48,11 +49,11 @@ int DoStartRecording(vinput::cli::DbusClient& dbus, Formatter& fmt, const CliCon
 }
 
 int DoStopRecording(vinput::cli::DbusClient& dbus, const std::string& scene_id, Formatter& fmt,
-                    const CliContext& ctx) {
+                    const CliContext& ctx, std::uint64_t expected_token = 0) {
   const std::string resolved = ResolveSceneId(scene_id);
 
   std::string err;
-  if (!dbus.StopRecording(resolved, &err)) {
+  if (!dbus.StopRecording(resolved, &err, expected_token)) {
     if (ctx.json_output) {
       fmt.PrintJson({{"ok", false}, {"error", err}});
     } else {
@@ -112,14 +113,15 @@ int RunRecordingControlToggle(const std::string& scene_id, Formatter& fmt, const
 
   std::string status;
   std::string status_err;
-  if (!dbus.GetDaemonStatus(&status, &status_err)) {
+  std::uint64_t session_token = 0;
+  if (!dbus.GetDaemonStatus(&status, &status_err, &session_token)) {
     return ReportToggleError(fmt, ctx, status_err);
   }
 
   switch (vinput::dbus::StringToStatus(status)) {
   case vinput::dbus::Status::Starting:
   case vinput::dbus::Status::Recording:
-    return DoStopRecording(dbus, scene_id, fmt, ctx);
+    return DoStopRecording(dbus, scene_id, fmt, ctx, session_token);
   case vinput::dbus::Status::Stopping:
   case vinput::dbus::Status::Inferring:
   case vinput::dbus::Status::Postprocessing:

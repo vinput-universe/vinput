@@ -26,6 +26,16 @@ std::string ExtractSingleString(GVariant* parameters) {
   return text != nullptr ? std::string(text) : std::string();
 }
 
+std::pair<std::string, std::uint64_t> ExtractStatusAndToken(GVariant* parameters) {
+  if (parameters == nullptr || g_variant_is_of_type(parameters, G_VARIANT_TYPE("(st)")) == FALSE) {
+    return {};
+  }
+  const gchar* text = nullptr;
+  guint64 token = 0;
+  g_variant_get(parameters, "(&st)", &text, &token);
+  return {text != nullptr ? std::string(text) : std::string(), static_cast<std::uint64_t>(token)};
+}
+
 bool ParseClientStatusesVariant(GVariant* result,
                                 std::vector<vinput::dbus::ClientStatus>* statuses) {
   if (result == nullptr || statuses == nullptr ||
@@ -139,14 +149,17 @@ void DbusClient::StartCommandRecording(const std::string& selected_text) {
 
 void DbusClient::StopRecording(const std::string& scene_id) {
   ++status_epoch_;
-  CallAsync(vinput::dbus::kMethodStopRecording, g_variant_new("(s)", scene_id.c_str()),
+  CallAsync(vinput::dbus::kMethodStopRecording,
+            g_variant_new("(st)", scene_id.c_str(), static_cast<guint64>(current_session_token_)),
             &DbusClient::OnAsyncCallFinished);
 }
 
 void DbusClient::CancelOperation(bool commit_raw_text) {
   ++status_epoch_;
   CallAsync(vinput::dbus::kMethodCancelOperation,
-            g_variant_new("(b)", commit_raw_text ? TRUE : FALSE), &DbusClient::OnAsyncCallFinished);
+            g_variant_new("(bt)", commit_raw_text ? TRUE : FALSE,
+                          static_cast<guint64>(current_session_token_)),
+            &DbusClient::OnAsyncCallFinished);
 }
 
 void DbusClient::QueryStatus() {
@@ -249,8 +262,10 @@ void DbusClient::OnSignalReceived(GDBusConnection* /*connection*/, const gchar* 
 void DbusClient::HandleSignal(const char* signal_name, GVariant* parameters) {
   if (std::strcmp(signal_name, vinput::dbus::kSignalStatusChanged) == 0) {
     ++status_epoch_;
+    const auto [status_str, token] = ExtractStatusAndToken(parameters);
+    current_session_token_ = token;
     if (callbacks_.on_status_changed) {
-      callbacks_.on_status_changed(vinput::dbus::StringToStatus(ExtractSingleString(parameters)));
+      callbacks_.on_status_changed(vinput::dbus::StringToStatus(status_str));
     }
     return;
   }
@@ -274,6 +289,13 @@ void DbusClient::OnAsyncCallFinished(GObject* source_object, GAsyncResult* res,
   GError* error = nullptr;
   GVariant* result = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source_object), res, &error);
   if (result != nullptr) {
+    if (self != nullptr && g_variant_is_of_type(result, G_VARIANT_TYPE("(t)")) != FALSE) {
+      guint64 token = 0;
+      g_variant_get(result, "(t)", &token);
+      if (token != 0) {
+        self->current_session_token_ = static_cast<std::uint64_t>(token);
+      }
+    }
     g_variant_unref(result);
     return;
   }
@@ -305,11 +327,13 @@ void DbusClient::OnGetStatusFinished(GObject* source_object, GAsyncResult* res,
     return;
   }
 
-  const std::string status_str = ExtractSingleString(result);
+  const auto [status_str, token] = ExtractStatusAndToken(result);
   g_variant_unref(result);
-  if (self != nullptr && self->pending_status_query_epoch_ == self->status_epoch_ &&
-      self->callbacks_.on_status_changed) {
-    self->callbacks_.on_status_changed(vinput::dbus::StringToStatus(status_str));
+  if (self != nullptr && self->pending_status_query_epoch_ == self->status_epoch_) {
+    self->current_session_token_ = token;
+    if (self->callbacks_.on_status_changed) {
+      self->callbacks_.on_status_changed(vinput::dbus::StringToStatus(status_str));
+    }
   }
 }
 
