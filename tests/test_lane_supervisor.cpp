@@ -621,7 +621,7 @@ void TestCrossSessionStaleStopAndCancelProtection() {
           [](const CoreConfig&, BackendDescriptor* desc, std::string*,
              const std::function<void()>&) {
             desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
-            return std::make_unique<MockAsrSession>();
+            return std::make_unique<FakeSession>("stale-guard");
           },
       .run_postprocess =
           [](const PostprocessRequest& req, const CoreConfig&, const std::function<void()>&,
