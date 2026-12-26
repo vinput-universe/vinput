@@ -1,5 +1,6 @@
 #include "common/client/client_command.h"
 
+#include <cstdint>
 #include <glaze/core/common.hpp>
 #include <glaze/core/meta.hpp>
 #include <glaze/json/read.hpp>
@@ -22,6 +23,7 @@ struct WireEnvelope {
   std::optional<bool> commit_raw;
   std::optional<std::string> stage;
   std::optional<std::string> text;
+  std::optional<std::uint64_t> session_token;
 };
 
 } // namespace
@@ -33,7 +35,7 @@ template <> struct glz::meta<vinput::client::WireEnvelope> {
   static constexpr auto value =
       object("type", &T::type, "ime", &T::ime, "mode", &T::mode, "selected_text", &T::selected_text,
              "capture_device", &T::capture_device, "scene", &T::scene, "commit_raw", &T::commit_raw,
-             "stage", &T::stage, "text", &T::text);
+             "stage", &T::stage, "text", &T::text, "session_token", &T::session_token);
 };
 
 namespace vinput::client {
@@ -70,6 +72,7 @@ std::optional<ClientCommand> ParseStop(WireEnvelope& wire, std::string* error) {
   StopCommand cmd;
   cmd.ime = wire.ime.value_or(true);
   cmd.scene = wire.scene.value_or(std::string{});
+  cmd.session_token = wire.session_token.value_or(0);
   ClearError(error);
   return cmd;
 }
@@ -78,6 +81,7 @@ std::optional<ClientCommand> ParseCancel(WireEnvelope& wire, std::string* error)
   CancelCommand cmd;
   cmd.ime = wire.ime.value_or(true);
   cmd.commit_raw = wire.commit_raw.value_or(false);
+  cmd.session_token = wire.session_token.value_or(0);
   ClearError(error);
   return cmd;
 }

@@ -18,11 +18,13 @@ struct StartCommand {
 struct StopCommand {
   bool ime = true;
   std::string scene;
+  std::uint64_t session_token = 0;
 };
 
 struct CancelCommand {
   bool ime = true;
   bool commit_raw = false;
+  std::uint64_t session_token = 0;
 };
 
 enum class InjectStage : std::uint8_t {

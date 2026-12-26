@@ -7,6 +7,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <sys/eventfd.h>
 #include <systemd/sd-bus-vtable.h>
 #include <systemd/sd-bus.h>
@@ -48,6 +49,13 @@ int ReplyWithMethodResult(sd_bus_message* m, sd_bus_error* error,
   if (reply_signature == nullptr || reply_signature[0] == '\0') {
     return sd_bus_reply_method_return(m, "");
   }
+  const std::string_view sig{reply_signature};
+  if (sig == "t") {
+    return sd_bus_reply_method_return(m, "t", result.token);
+  }
+  if (sig == "st") {
+    return sd_bus_reply_method_return(m, "st", result.payload.c_str(), result.token);
+  }
   return sd_bus_reply_method_return(m, reply_signature, result.payload.c_str());
 }
 
@@ -55,15 +63,15 @@ int ReplyWithMethodResult(sd_bus_message* m, sd_bus_error* error,
 
 static const sd_bus_vtable vtable[] = {
     SD_BUS_VTABLE_START(0),
-    SD_BUS_METHOD(kMethodStartRecording, "", "", &DbusService::handleStartRecording,
+    SD_BUS_METHOD(kMethodStartRecording, "", "t", &DbusService::handleStartRecording,
                   SD_BUS_VTABLE_UNPRIVILEGED),
-    SD_BUS_METHOD(kMethodStartCommandRecording, "s", "", &DbusService::handleStartCommandRecording,
+    SD_BUS_METHOD(kMethodStartCommandRecording, "s", "t", &DbusService::handleStartCommandRecording,
                   SD_BUS_VTABLE_UNPRIVILEGED),
-    SD_BUS_METHOD(kMethodStopRecording, "s", "s", &DbusService::handleStopRecording,
+    SD_BUS_METHOD(kMethodStopRecording, "st", "s", &DbusService::handleStopRecording,
                   SD_BUS_VTABLE_UNPRIVILEGED),
-    SD_BUS_METHOD(kMethodCancelOperation, "b", "", &DbusService::handleCancelOperation,
+    SD_BUS_METHOD(kMethodCancelOperation, "bt", "", &DbusService::handleCancelOperation,
                   SD_BUS_VTABLE_UNPRIVILEGED),
-    SD_BUS_METHOD(kMethodGetStatus, "", "s", &DbusService::handleGetStatus,
+    SD_BUS_METHOD(kMethodGetStatus, "", "st", &DbusService::handleGetStatus,
                   SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD(kMethodGetAsrBackendState, "", "sssssbbas",
                   &DbusService::handleGetAsrBackendState, SD_BUS_VTABLE_UNPRIVILEGED),
@@ -75,11 +83,11 @@ static const sd_bus_vtable vtable[] = {
                   SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD(kMethodGetClientStatuses, "", "a(sbx)", &DbusService::handleGetClientStatuses,
                   SD_BUS_VTABLE_UNPRIVILEGED),
-    SD_BUS_METHOD(kMethodTranscribeStream, "hsb", "s", &DbusService::handleTranscribeStream,
+    SD_BUS_METHOD(kMethodTranscribeStream, "hsb", "st", &DbusService::handleTranscribeStream,
                   SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_SIGNAL(kSignalRecognitionResult, "s", 0),
     SD_BUS_SIGNAL(kSignalRecognitionPartial, "s", 0),
-    SD_BUS_SIGNAL(kSignalStatusChanged, "s", 0),
+    SD_BUS_SIGNAL(kSignalStatusChanged, "st", 0),
     SD_BUS_SIGNAL(kSignalStreamEvent, "ss", 0),
     SD_BUS_VTABLE_END,
 };
@@ -165,8 +173,8 @@ void DbusService::FlushEmitQueue() {
                          item.payload.c_str());
       break;
     case PendingEmit::Type::Status:
-      sd_bus_emit_signal(bus_, kObjectPath, kInterface, kSignalStatusChanged, "s",
-                         item.payload.c_str());
+      sd_bus_emit_signal(bus_, kObjectPath, kInterface, kSignalStatusChanged, "st",
+                         item.payload.c_str(), item.token);
       break;
     case PendingEmit::Type::DesktopNotification:
       if (!vinput::daemon::notify::SendDesktopNotification(bus_, item.desktop_notification)) {
@@ -209,10 +217,11 @@ void DbusService::EmitRecognitionPartial(const std::string& text) {
   EnqueueEmit(std::move(item));
 }
 
-void DbusService::EmitStatusChanged(const std::string& status) {
+void DbusService::EmitStatusChanged(const std::string& status, std::uint64_t token) {
   PendingEmit item;
   item.type = PendingEmit::Type::Status;
   item.payload = status;
+  item.token = token;
   EnqueueEmit(std::move(item));
 }
 
@@ -239,16 +248,18 @@ void DbusService::SetStartCommandHandler(std::function<MethodResult(const std::s
   start_command_handler_ = std::move(handler);
 }
 
-void DbusService::SetStopHandler(std::function<MethodResult(const std::string& scene_id)> handler) {
+void DbusService::SetStopHandler(
+    std::function<MethodResult(const std::string& scene_id, std::uint64_t expected_token)>
+        handler) {
   stop_handler_ = std::move(handler);
 }
 
 void DbusService::SetCancelOperationHandler(
-    std::function<MethodResult(bool commit_raw_text)> handler) {
+    std::function<MethodResult(bool commit_raw_text, std::uint64_t expected_token)> handler) {
   cancel_operation_handler_ = std::move(handler);
 }
 
-void DbusService::SetStatusHandler(std::function<std::string()> handler) {
+void DbusService::SetStatusHandler(std::function<std::pair<std::string, std::uint64_t>()> handler) {
   status_handler_ = std::move(handler);
 }
 
@@ -299,7 +310,7 @@ int DbusService::handleTranscribeStream(sd_bus_message* m, void* userdata, sd_bu
   }
   const auto result =
       self->transcribe_stream_handler_(dup_fd, (scene_id != nullptr) ? scene_id : "", ime != 0);
-  return ReplyWithMethodResult(m, error, result, "s");
+  return ReplyWithMethodResult(m, error, result, "st");
 }
 
 int DbusService::handleStartRecording(sd_bus_message* m, void* userdata, sd_bus_error* error) {
@@ -308,7 +319,7 @@ int DbusService::handleStartRecording(sd_bus_message* m, void* userdata, sd_bus_
   if (self->start_handler_) {
     result = self->start_handler_();
   }
-  return ReplyWithMethodResult(m, error, result, "");
+  return ReplyWithMethodResult(m, error, result, "t");
 }
 
 int DbusService::handleStartCommandRecording(sd_bus_message* m, void* userdata,
@@ -325,21 +336,22 @@ int DbusService::handleStartCommandRecording(sd_bus_message* m, void* userdata,
   if (self->start_command_handler_) {
     result = self->start_command_handler_(selected_text != nullptr ? selected_text : "");
   }
-  return ReplyWithMethodResult(m, error, result, "");
+  return ReplyWithMethodResult(m, error, result, "t");
 }
 
 int DbusService::handleStopRecording(sd_bus_message* m, void* userdata, sd_bus_error* error) {
   auto* self = static_cast<DbusService*>(userdata);
   const char* scene_id = "";
-  const int ret = sd_bus_message_read(m, "s", &scene_id);
+  uint64_t expected_token = 0;
+  const int ret = sd_bus_message_read(m, "st", &scene_id, &expected_token);
   if (ret < 0) {
-    VLOG_ERROR("failed to read StopRecording scene id: {}", strerror(-ret));
+    VLOG_ERROR("failed to read StopRecording arguments: {}", strerror(-ret));
     return ret;
   }
 
   MethodResult result;
   if (self->stop_handler_) {
-    result = self->stop_handler_(scene_id != nullptr ? scene_id : "");
+    result = self->stop_handler_(scene_id != nullptr ? scene_id : "", expected_token);
   }
   return ReplyWithMethodResult(m, error, result, "s");
 }
@@ -347,15 +359,16 @@ int DbusService::handleStopRecording(sd_bus_message* m, void* userdata, sd_bus_e
 int DbusService::handleCancelOperation(sd_bus_message* m, void* userdata, sd_bus_error* error) {
   auto* self = static_cast<DbusService*>(userdata);
   int commit_raw_text = 0;
-  const int ret = sd_bus_message_read(m, "b", &commit_raw_text);
+  uint64_t expected_token = 0;
+  const int ret = sd_bus_message_read(m, "bt", &commit_raw_text, &expected_token);
   if (ret < 0) {
-    VLOG_ERROR("failed to read CancelOperation action: {}", strerror(-ret));
+    VLOG_ERROR("failed to read CancelOperation arguments: {}", strerror(-ret));
     return ret;
   }
 
   MethodResult result;
   if (self->cancel_operation_handler_) {
-    result = self->cancel_operation_handler_(commit_raw_text != 0);
+    result = self->cancel_operation_handler_(commit_raw_text != 0, expected_token);
   }
   return ReplyWithMethodResult(m, error, result, "");
 }
@@ -363,11 +376,11 @@ int DbusService::handleCancelOperation(sd_bus_message* m, void* userdata, sd_bus
 int DbusService::handleGetStatus(sd_bus_message* m, void* userdata, sd_bus_error* error) {
   (void)error;
   auto* self = static_cast<DbusService*>(userdata);
-  std::string status = kStatusIdle;
+  std::pair<std::string, std::uint64_t> status{kStatusIdle, 0};
   if (self->status_handler_) {
     status = self->status_handler_();
   }
-  return sd_bus_reply_method_return(m, "s", status.c_str());
+  return sd_bus_reply_method_return(m, "st", status.first.c_str(), status.second);
 }
 
 int DbusService::handleGetAsrBackendState(sd_bus_message* m, void* userdata, sd_bus_error* error) {

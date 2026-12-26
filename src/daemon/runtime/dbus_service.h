@@ -17,10 +17,18 @@ public:
     bool ok = true;
     std::string message;
     std::string payload;
+    std::uint64_t token = 0;
 
     static MethodResult Success(std::string payload = {}) {
       MethodResult result;
       result.payload = std::move(payload);
+      return result;
+    }
+
+    static MethodResult SuccessWithToken(std::uint64_t token, std::string payload = {}) {
+      MethodResult result;
+      result.payload = std::move(payload);
+      result.token = token;
       return result;
     }
 
@@ -46,7 +54,7 @@ public:
   void FlushEmitQueue(); // main thread only
   void EmitRecognitionResult(const std::string& text);
   void EmitRecognitionPartial(const std::string& text);
-  void EmitStatusChanged(const std::string& status);
+  void EmitStatusChanged(const std::string& status, std::uint64_t token);
   void EmitDesktopNotification(const vinput::notify::Notification& notification);
   void EmitStreamEvent(const std::string& client_id, const std::string& json_line);
 
@@ -55,9 +63,12 @@ public:
 
   void SetStartHandler(std::function<MethodResult()> handler);
   void SetStartCommandHandler(std::function<MethodResult(const std::string&)> handler);
-  void SetStopHandler(std::function<MethodResult(const std::string& scene_id)> handler);
-  void SetCancelOperationHandler(std::function<MethodResult(bool commit_raw_text)> handler);
-  void SetStatusHandler(std::function<std::string()> handler);
+  void SetStopHandler(
+      std::function<MethodResult(const std::string& scene_id, std::uint64_t expected_token)>
+          handler);
+  void SetCancelOperationHandler(
+      std::function<MethodResult(bool commit_raw_text, std::uint64_t expected_token)> handler);
+  void SetStatusHandler(std::function<std::pair<std::string, std::uint64_t>()> handler);
   void SetAsrBackendStateHandler(std::function<vinput::dbus::AsrBackendState()> handler);
   void SetReloadAsrBackendHandler(std::function<MethodResult()> handler);
   void SetStartClientHandler(std::function<MethodResult(const std::string& client_id)> handler);
@@ -88,6 +99,7 @@ private:
     Type type = Type::Result;
     std::string client_id;
     std::string payload;
+    std::uint64_t token = 0;
     vinput::notify::Notification desktop_notification;
   };
 
@@ -98,9 +110,11 @@ private:
 
   std::function<MethodResult()> start_handler_;
   std::function<MethodResult(const std::string&)> start_command_handler_;
-  std::function<MethodResult(const std::string& scene_id)> stop_handler_;
-  std::function<MethodResult(bool commit_raw_text)> cancel_operation_handler_;
-  std::function<std::string()> status_handler_;
+  std::function<MethodResult(const std::string& scene_id, std::uint64_t expected_token)>
+      stop_handler_;
+  std::function<MethodResult(bool commit_raw_text, std::uint64_t expected_token)>
+      cancel_operation_handler_;
+  std::function<std::pair<std::string, std::uint64_t>()> status_handler_;
   std::function<vinput::dbus::AsrBackendState()> asr_backend_state_handler_;
   std::function<MethodResult()> reload_asr_backend_handler_;
   std::function<MethodResult(const std::string& client_id)> start_client_handler_;

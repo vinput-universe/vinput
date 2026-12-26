@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string_view>
 
 #include "common/asr/recognition_result.h"
@@ -21,7 +22,7 @@ public:
   LaneEventSink(LaneEventSink&&) = delete;
   LaneEventSink& operator=(LaneEventSink&&) = delete;
 
-  virtual void OnStatusChanged(vinput::dbus::Status status, bool ime) = 0;
+  virtual void OnStatusChanged(vinput::dbus::Status status, bool ime, std::uint64_t token) = 0;
   virtual void OnPartialText(std::string_view text, bool ime) = 0;
   virtual void OnRecognitionResult(const vinput::result::Payload& payload, bool ime) = 0;
   virtual void OnNotification(const vinput::notify::Notification& notification) = 0;
