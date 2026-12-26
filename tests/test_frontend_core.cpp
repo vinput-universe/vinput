@@ -116,7 +116,7 @@ void TestPreeditFormatting() {
   }
   const std::string capped = TruncateUtf8TailBytes(huge, 50);
   Expect(capped.size() <= 50, "Truncated output respects byte limit");
-  Expect(capped.rfind("...", 0) == 0, "Truncated output starts with ellipsis");
+  Expect(capped.starts_with("..."), "Truncated output starts with ellipsis");
   Expect((static_cast<unsigned char>(capped[3]) & 0xC0U) != 0x80U,
          "Truncated tail starts on a UTF-8 codepoint boundary");
 }
