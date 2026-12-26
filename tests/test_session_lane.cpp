@@ -1108,7 +1108,7 @@ void TestShutdownTerminalStateAndEofBeforeFirstBuffer() {
   }
 
   // EOF arriving before the first PCM buffer disarms the readiness timer and advances to Stopping.
-  lane.NotifySourceEof(lane.CurrentToken());
+  lane.NotifySourceEof(lane.CurrentSessionId());
   lane.ProcessPendingEvents();
   TEST_ASSERT(lane.CurrentPhase() == LanePhase::Stopping);
   TEST_ASSERT(lane.NextTimeoutMs() == -1);

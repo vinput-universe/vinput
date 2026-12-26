@@ -363,7 +363,7 @@ DbusService::MethodResult LaneSupervisor::StartPrimaryStream(vinput::file::Uniqu
   const std::string client_id = "__stream-" + std::to_string(++stream_seq_) + "__";
   auto* lane_ptr = primary_lane_.get();
   auto stream_source = std::make_unique<vinput::daemon::audio::FdStreamAudioSource>(
-      fd.Release(), [lane_ptr] { lane_ptr->NotifySourceEof(lane_ptr->CurrentToken()); });
+      fd.Release(), [lane_ptr] { lane_ptr->NotifySourceEof(lane_ptr->CurrentSessionId()); });
 
   primary_sink_->BindStream(client_id);
   auto start_result = primary_lane_->Start(/*ime=*/true, /*is_command=*/false,
@@ -392,7 +392,7 @@ DbusService::MethodResult LaneSupervisor::StartHeadlessStream(vinput::file::Uniq
 
   auto* lane_ptr = managed->lane.get();
   stream_source_ptr->SetEofCallback(
-      [lane_ptr] { lane_ptr->NotifySourceEof(lane_ptr->CurrentToken()); });
+      [lane_ptr] { lane_ptr->NotifySourceEof(lane_ptr->CurrentSessionId()); });
 
   auto start_result = managed->lane->Start(/*ime=*/false, /*is_command=*/false,
                                            /*selected_text=*/"", /*capture_device=*/"",
