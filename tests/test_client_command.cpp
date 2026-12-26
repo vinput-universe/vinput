@@ -67,6 +67,17 @@ void TestParseStopCommand() {
     ExpectTrue(stop != nullptr, "Command should be StopCommand");
     ExpectTrue(stop->ime, "ime should be true");
     ExpectEq(stop->scene, "polish", "scene should match");
+    ExpectTrue(stop->session_token == 0, "Default session_token should be 0");
+  }
+  {
+    auto cmd = vinput::client::ParseClientCommand(R"({"type":"stop","session_token":42})");
+    ExpectTrue(cmd.has_value(), "Stop with session_token should parse");
+    if (!cmd) {
+      std::abort();
+    }
+    const auto* stop = std::get_if<vinput::client::StopCommand>(&cmd.value());
+    ExpectTrue(stop != nullptr, "Command should be StopCommand");
+    ExpectTrue(stop->session_token == 42, "session_token should match");
   }
 }
 
@@ -82,6 +93,17 @@ void TestParseCancelCommand() {
     ExpectTrue(cancel != nullptr, "Command should be CancelCommand");
     ExpectTrue(!cancel->ime, "ime should be false");
     ExpectTrue(cancel->commit_raw, "commit_raw should be true");
+    ExpectTrue(cancel->session_token == 0, "Default session_token should be 0");
+  }
+  {
+    auto cmd = vinput::client::ParseClientCommand(R"({"type":"cancel","session_token":99})");
+    ExpectTrue(cmd.has_value(), "Cancel with session_token should parse");
+    if (!cmd) {
+      std::abort();
+    }
+    const auto* cancel = std::get_if<vinput::client::CancelCommand>(&cmd.value());
+    ExpectTrue(cancel != nullptr, "Command should be CancelCommand");
+    ExpectTrue(cancel->session_token == 99, "session_token should match");
   }
 }
 

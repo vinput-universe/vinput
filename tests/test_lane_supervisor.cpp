@@ -610,6 +610,105 @@ void TestPrimaryImeStatusAndClientBroadcastSequence() {
   }
 }
 
+void TestCrossSessionStaleStopAndCancelProtection() {
+  using vinput::file::UniqueFd;
+  MockAudioInputSource microphone(15, 16000);
+  auto volume_adapter = std::make_shared<FakeVolumeAdapter>(1.0);
+
+  LaneSupervisorOptions opts{
+      .load_config = [] { return MakeConfig(/*duck=*/false); },
+      .create_asr_session =
+          [](const CoreConfig&, BackendDescriptor* desc, std::string*,
+             const std::function<void()>&) {
+            desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+            return std::make_unique<MockAsrSession>();
+          },
+      .run_postprocess =
+          [](const PostprocessRequest& req, const CoreConfig&, const std::function<void()>&,
+             const std::atomic<bool>*) {
+            RecognitionPipelineResult res;
+            res.payload.commitText = req.text;
+            return res;
+          },
+      .create_headless_capture = nullptr,
+      .client_broadcast = nullptr,
+      .client_send_to = nullptr,
+      .volume_adapter = volume_adapter,
+  };
+
+  LaneSupervisor supervisor(&microphone, nullptr, nullptr, nullptr, std::move(opts));
+  auto start_stream = [&](UniqueFd& writer_out, bool ime) {
+    int fds[2] = {-1, -1};
+    TEST_ASSERT(::pipe(fds) == 0);
+    writer_out.Reset(fds[1]);
+    return supervisor.TranscribeStream(fds[0], "", ime);
+  };
+
+  // Keep a background ime=false stream alive throughout all transitions.
+  UniqueFd background;
+  TEST_ASSERT(start_stream(background, false).ok);
+  TEST_ASSERT(supervisor.StreamLaneCount() == 1);
+
+  // 1. mic (A) -> FD stream (B): stale stop/cancel for A must not affect B.
+  const auto mic_a = supervisor.StartRecording();
+  TEST_ASSERT(mic_a.ok && mic_a.token != 0);
+  TEST_ASSERT(supervisor.CancelOperation(false, mic_a.token).ok);
+  UniqueFd writer_b;
+  const auto fd_b = start_stream(writer_b, true);
+  TEST_ASSERT(fd_b.ok && fd_b.token != mic_a.token);
+  TEST_ASSERT(!supervisor.StopRecording("", mic_a.token).ok);
+  TEST_ASSERT(!supervisor.CancelOperation(false, mic_a.token).ok);
+  supervisor.EnqueueClientLine("trigger", std::string{R"({"type":"stop","session_token":)"} +
+                                              std::to_string(mic_a.token) + "}");
+  supervisor.EnqueueClientLine("trigger", std::string{R"({"type":"cancel","session_token":)"} +
+                                              std::to_string(mic_a.token) + "}");
+  supervisor.FlushDeferredActions();
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusStarting);
+  TEST_ASSERT(supervisor.CurrentToken() == fd_b.token);
+
+  // 2. FD stream (B) -> mic (C): stale stop/cancel for B must not affect C.
+  TEST_ASSERT(supervisor.CancelOperation(false, fd_b.token).ok);
+  const auto mic_c = supervisor.StartRecording();
+  TEST_ASSERT(mic_c.ok && mic_c.token != fd_b.token);
+  TEST_ASSERT(!supervisor.StopRecording("", fd_b.token).ok);
+  TEST_ASSERT(!supervisor.CancelOperation(false, fd_b.token).ok);
+  TEST_ASSERT(microphone.IsRecording());
+  TEST_ASSERT(supervisor.CurrentToken() == mic_c.token);
+
+  // 3. mic (C) -> mic (D): stale stop/cancel for C must not affect D.
+  TEST_ASSERT(supervisor.CancelOperation(false, mic_c.token).ok);
+  const auto mic_d = supervisor.StartRecording();
+  TEST_ASSERT(mic_d.ok && mic_d.token != mic_c.token);
+  TEST_ASSERT(!supervisor.StopRecording("", mic_c.token).ok);
+  TEST_ASSERT(!supervisor.CancelOperation(false, mic_c.token).ok);
+  TEST_ASSERT(microphone.IsRecording());
+
+  // 4. Explicit expected_token == 0 still cancels current IME recording D.
+  TEST_ASSERT(supervisor.CancelOperation(false, 0).ok);
+  TEST_ASSERT(!microphone.IsRecording());
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
+
+  // 5. FD (E) -> FD (F): closing E must not terminate F; background stream remains untouched.
+  UniqueFd writer_e;
+  const auto fd_e = start_stream(writer_e, true);
+  TEST_ASSERT(fd_e.ok && fd_e.token != 0);
+  TEST_ASSERT(supervisor.CancelOperation(false, fd_e.token).ok);
+  UniqueFd writer_f;
+  const auto fd_f = start_stream(writer_f, true);
+  TEST_ASSERT(fd_f.ok && fd_f.token != fd_e.token);
+  writer_e.Reset();
+  for (int i = 0; i < 10; ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusStarting);
+  TEST_ASSERT(supervisor.CurrentToken() == fd_f.token);
+  TEST_ASSERT(!supervisor.CancelOperation(false, fd_e.token).ok);
+  TEST_ASSERT(supervisor.CancelOperation(false, 0).ok);
+  TEST_ASSERT(supervisor.GetStatus() == vinput::dbus::kStatusIdle);
+  TEST_ASSERT(supervisor.StreamLaneCount() >= 1);
+}
+
 } // namespace
 
 int main() {
@@ -620,6 +719,7 @@ int main() {
   TestImeStreamReceiverBroadcastAndConcurrentHeadless();
   TestReloadAsrBackendDelegation();
   TestPrimaryImeStatusAndClientBroadcastSequence();
+  TestCrossSessionStaleStopAndCancelProtection();
   std::printf("All test_lane_supervisor passed!\n");
   return 0;
 }

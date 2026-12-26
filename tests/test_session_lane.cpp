@@ -60,7 +60,7 @@ using vinput::daemon::runtime::SessionLaneDependencies;
 
 class RecordingSink final : public LaneEventSink {
 public:
-  void OnStatusChanged(vinput::dbus::Status status, bool ime) override {
+  void OnStatusChanged(vinput::dbus::Status status, bool ime, std::uint64_t /*token*/) override {
     const std::scoped_lock lock(mutex_);
     statuses_.emplace_back(status, ime);
   }
@@ -1411,6 +1411,25 @@ int main() {
   TestBufferedPreviewSingleInFlightAndSlowDecode();
   TestBufferedPreviewLateResultDroppedOnStopAndCancel();
   TestBufferedPreviewExceptionRecoversAndFinishes();
+  {
+    MockAudioInputSource source(15, 16000);
+    RecordingSink sink;
+    auto session_state = std::make_shared<ScriptedSession::SharedState>();
+    SessionLane lane(MakeBufferedPreviewDeps(&source, &sink, session_state));
+    const auto first = lane.Start(true, false);
+    TEST_ASSERT(first.ok && first.token != 0);
+    TEST_ASSERT(lane.CurrentToken() == first.token);
+    TEST_ASSERT(lane.Cancel(true, false, first.token).ok);
+    TEST_ASSERT(lane.IsIdle() && lane.CurrentToken() == 0);
+    TEST_ASSERT(!lane.Cancel(true, false, first.token).ok);
+    const auto second = lane.Start(true, false);
+    TEST_ASSERT(second.ok && second.token != first.token);
+    TEST_ASSERT(!lane.Stop(true, "", first.token).ok);
+    TEST_ASSERT(!lane.Cancel(true, false, first.token).ok);
+    TEST_ASSERT(lane.CurrentToken() == second.token);
+    TEST_ASSERT(lane.Cancel(true, false, 0).ok);
+    TEST_ASSERT(lane.IsIdle());
+  }
   std::printf("All test_session_lane passed!\n");
   return 0;
 }
