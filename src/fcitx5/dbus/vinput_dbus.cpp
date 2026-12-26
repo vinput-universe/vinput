@@ -436,16 +436,28 @@ void VinputEngine::enterBusyState(fcitx::InputContext* ic, bool command_mode,
   if (!session_->raw_prev) {
     updateVoicePresentation(ic, preedit_text);
   } else if (postprocessing && !session_->transcript_text.empty()) {
-    const auto transcript =
-        LimitPreviewText(command_mode ? CommandTranscriptPreeditText(session_->transcript_text)
-                                      : session_->transcript_text,
-                         max_streaming_display_width_);
-    updateVoicePresentation(ic, command_mode ? ApplyingCommandPreeditText() : preedit_text,
-                            transcript);
+    updatePostprocessingPreview(ic, command_mode, preedit_text);
   } else {
     updateLiveTranscript(ic, session_->transcript_text, preedit_text);
   }
   ensureStatusSync();
+}
+
+void VinputEngine::updatePostprocessingPreview(fcitx::InputContext* ic, bool command_mode,
+                                               const std::string& preedit_text) {
+  const std::string status_text = command_mode ? ApplyingCommandPreeditText() : preedit_text;
+  const std::string raw_text = command_mode
+                                   ? CommandTranscriptPreeditText(session_->transcript_text)
+                                   : session_->transcript_text;
+  if (config_.multilinePreview.value()) {
+    const auto lines = vinput::frontend::WrapPreviewLines(raw_text, max_streaming_display_width_);
+    if (lines.size() > 1) {
+      updateVoicePresentation(ic, status_text, {}, PreeditTarget::Panel, lines);
+      return;
+    }
+  }
+  const auto transcript = LimitPreviewText(raw_text, max_streaming_display_width_);
+  updateVoicePresentation(ic, status_text, transcript);
 }
 
 void VinputEngine::finishFrontendSession(fcitx::InputContext* fallback_ic) {
@@ -868,8 +880,9 @@ void VinputEngine::updateLiveTranscript(fcitx::InputContext* ic, const std::stri
   }
   if (target == PreeditTarget::InlineIfSupported) {
     dismissMenusForVoiceActivity();
-    const std::string inline_text =
-        vinput::frontend::TruncateUtf8TailBytes(transcript, kWaylandSafePreeditBytes);
+    const std::string inline_text = vinput::frontend::TruncateUtf8TailBytes(
+        ComposeLivePreedit(transcript, fallback, max_streaming_display_width_),
+        kWaylandSafePreeditBytes);
     if (updateInlinePreview(ic, inline_text)) {
       clearPreviewCandidateList();
       ic->inputPanel().setPreedit({});
