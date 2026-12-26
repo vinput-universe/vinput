@@ -196,7 +196,8 @@ private:
                             const std::string& fallback,
                             PreeditTarget target = PreeditTarget::Panel);
   void updatePostprocessingPreview(fcitx::InputContext* ic, bool command_mode,
-                                   const std::string& preedit_text);
+                                   const std::string& preedit_text,
+                                   const std::string& transcript_text);
   void updateVoicePresentation(fcitx::InputContext* ic, const std::string& preedit_text,
                                const std::string& aux_down_text = {},
                                PreeditTarget target = PreeditTarget::Panel,
