@@ -60,7 +60,6 @@ private:
   };
 
   [[nodiscard]] static SectionDiff computeDiff(const CoreConfig& prev, const CoreConfig& next);
-  void ensureLoadedLocked();
   void emitDiff(const SectionDiff& diff);
 
   QMutex mutex_;

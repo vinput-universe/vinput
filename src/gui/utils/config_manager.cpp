@@ -135,13 +135,6 @@ ConfigManager::SectionDiff ConfigManager::computeDiff(const CoreConfig& prev,
   };
 }
 
-void ConfigManager::ensureLoadedLocked() {
-  if (!loaded_) {
-    state_ = LoadCoreConfig();
-    loaded_ = true;
-  }
-}
-
 void ConfigManager::emitDiff(const SectionDiff& diff) {
   if (diff.audio) {
     emit audioChanged();
@@ -173,19 +166,14 @@ void ConfigManager::emitDiff(const SectionDiff& diff) {
 }
 
 CoreConfig ConfigManager::Load() {
-  SectionDiff diff;
-  CoreConfig current;
-  {
-    const QMutexLocker locker(&mutex_);
-    // LoadCoreConfig() already performs (mtime, size) stat caching.
-    current = LoadCoreConfig();
-    if (loaded_) {
-      diff = computeDiff(state_, current);
-    }
+  const QMutexLocker locker(&mutex_);
+  // Pure read backed by LoadCoreConfig()'s (mtime, size) stat cache.
+  // Never emit UI refresh signals here so Save flows cannot clobber drafts.
+  CoreConfig current = LoadCoreConfig();
+  if (!loaded_) {
     state_ = current;
     loaded_ = true;
   }
-  emitDiff(diff);
   return current;
 }
 
@@ -241,14 +229,15 @@ bool ConfigManager::Save(const CoreConfig& config) {
   SectionDiff diff;
   {
     const QMutexLocker locker(&mutex_);
-    ensureLoadedLocked();
+    const CoreConfig prev = LoadCoreConfig();
     if (!SaveCoreConfig(config)) {
       return false;
     }
     // Reuse the normalized snapshot cached by SaveCoreConfigImpl().
     CoreConfig saved = LoadCoreConfig();
-    diff = computeDiff(state_, saved);
+    diff = computeDiff(prev, saved);
     state_ = std::move(saved);
+    loaded_ = true;
   }
   emitDiff(diff);
   return true;

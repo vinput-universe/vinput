@@ -417,6 +417,7 @@ void RecognitionPage::applyAsrConfigChange() {
                            tr("Config saved, but failed to reload ASR backend: %1")
                                .arg(QString::fromStdString(err)));
     }
+    refreshAsrList();
   });
 }
 
