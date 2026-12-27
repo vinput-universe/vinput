@@ -496,13 +496,11 @@ PreviewWire ToWire(const CoreConfig::Preview& preview) {
   PreviewWire wire;
   wire.multiline = preview.multiline;
   wire.max_width = preview.maxWidth;
-  if (preview.nonStreaming != CoreConfig::Preview::NonStreaming{}) {
-    wire.non_streaming = NonStreamingPreviewWire{
-        .enabled = preview.nonStreaming.enabled,
-        .interval_ms = preview.nonStreaming.intervalMs,
-        .window_secs = preview.nonStreaming.windowSecs,
-    };
-  }
+  wire.non_streaming = NonStreamingPreviewWire{
+      .enabled = preview.nonStreaming.enabled,
+      .interval_ms = preview.nonStreaming.intervalMs,
+      .window_secs = preview.nonStreaming.windowSecs,
+  };
   return wire;
 }
 
@@ -511,9 +509,7 @@ CoreConfigWire ToWire(const CoreConfig& config) {
   wire.version = glz::json_t(config.version);
   wire.registry = ToWire(config.registry);
   wire.global = ToWire(config.global);
-  if (config.preview != CoreConfig::Preview{}) {
-    wire.preview = ToWire(config.preview);
-  }
+  wire.preview = ToWire(config.preview);
   wire.asr = ToWire(config.asr);
   wire.llm = ToWire(config.llm);
   wire.scenes = ToWire(config.scenes);

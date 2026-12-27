@@ -347,7 +347,8 @@ void TestSceneValidation() {
 }
 
 void TestTopLevelPreviewConfig() {
-  // Default omission keeps preview at defaults and omitted on serialization.
+  // Default omission on input loads defaults and serializes full preview section
+  // so CLI path-based updates (e.g. /preview/non_streaming/enabled) can find nodes.
   {
     const std::string json = R"({
   "version": ">=3.0.0",
@@ -375,8 +376,10 @@ void TestTopLevelPreviewConfig() {
            "Default windowSecs mismatch");
 
     const std::string serialized = CoreConfigToJson(parsed);
-    Expect(serialized.find("\"preview\"") == std::string::npos,
-           "Default preview settings must be omitted on write");
+    Expect(serialized.find("\"preview\"") != std::string::npos,
+           "Default preview section must be emitted for CLI path updates");
+    Expect(serialized.find("\"non_streaming\"") != std::string::npos,
+           "Default non_streaming section must be emitted for CLI path updates");
   }
 
   // Explicit settings round-trip and normalize clamps out-of-range values.
@@ -431,15 +434,15 @@ void TestTopLevelPreviewConfig() {
     Expect(round_tripped.preview == parsed.preview, "Round-tripped preview config must match");
   }
 
-  // Display-only changes omit default non_streaming block on write.
+  // Display-only changes still emit the full preview section with default non_streaming.
   {
     CoreConfig config;
     config.preview.multiline = true;
     const std::string serialized = CoreConfigToJson(config);
     Expect(serialized.find("\"preview\"") != std::string::npos,
            "Display preview settings must be written");
-    Expect(serialized.find("\"non_streaming\"") == std::string::npos,
-           "Default non_streaming block must be omitted when only display changes");
+    Expect(serialized.find("\"non_streaming\"") != std::string::npos,
+           "Default non_streaming block must stay present for CLI path updates");
   }
 }
 
