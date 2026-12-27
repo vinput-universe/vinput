@@ -101,6 +101,7 @@ public:
 private:
   void applySettings();
   void applyHotkeys(const CoreConfig::Hotkeys& hotkeys);
+  void refreshPreviewConfig();
   void refreshCoreSettings();
   void reloadSceneConfig();
   [[nodiscard]] vinput::frontend::PaletteBackendOps makePaletteBackendOps();

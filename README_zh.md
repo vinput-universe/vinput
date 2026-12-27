@@ -247,7 +247,7 @@ Fcitx4 会自动加载全局模块 `fcitx-vinput`，在任意 Fcitx4 输入法�
 
 ## 按键说明
 
-所有前端（Fcitx5、Fcitx4 与 IBus）共享 `~/.config/vinput/config.json` 中的顶层 `hotkeys` 配置，可在 `vinput-gui`（**通用 → 快捷键**）中统一修改和录制。
+所有前端（Fcitx5、Fcitx4 与 IBus）共享 `~/.config/vinput/config.json` 中的顶层 `hotkeys` 配置，可在 `vinput-gui`（**常规 → 快捷键**）中统一修改和录制。
 
 | 按键 | 默认 | 功能 |
 |------|------|------|

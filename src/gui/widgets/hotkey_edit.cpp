@@ -129,6 +129,7 @@ void HotkeyEdit::setRecording(bool active) {
   recording_ = active;
   hasPendingMod_ = false;
   pendingModSym_ = 0;
+  pendingModMask_ = 0;
 
   const QSignalBlocker blocker(recordBtn_);
   recordBtn_->setChecked(active);
@@ -149,9 +150,9 @@ bool HotkeyEdit::handleKeyPress(QKeyEvent* event) {
   const std::uint8_t mods = QtModifiersToHotkeyMask(event->modifiers());
   if (vinput::frontend::IsModifierKeysym(sym)) {
     pendingModSym_ = sym;
+    pendingModMask_ = mods;
     hasPendingMod_ = true;
-    const std::string name =
-        vinput::frontend::FormatHotkey(sym, vinput::frontend::HotkeyModifier::kNone);
+    const std::string name = vinput::frontend::FormatHotkey(sym, pendingModMask_);
     if (!name.empty()) {
       recordBtn_->setText(QString::fromStdString(name) + QStringLiteral("..."));
     }
@@ -175,8 +176,7 @@ bool HotkeyEdit::handleKeyRelease(QKeyEvent* event) {
   }
   const auto sym = static_cast<std::uint32_t>(event->nativeVirtualKey());
   if (hasPendingMod_ && sym == pendingModSym_) {
-    const std::string formatted =
-        vinput::frontend::FormatHotkey(sym, vinput::frontend::HotkeyModifier::kNone);
+    const std::string formatted = vinput::frontend::FormatHotkey(sym, pendingModMask_);
     if (!formatted.empty()) {
       edit_->setText(QString::fromStdString(formatted));
     }

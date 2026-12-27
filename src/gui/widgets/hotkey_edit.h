@@ -38,6 +38,7 @@ private:
   bool recording_{false};
   bool hasPendingMod_{false};
   std::uint32_t pendingModSym_{0};
+  std::uint8_t pendingModMask_{0};
 };
 
 } // namespace vinput::gui

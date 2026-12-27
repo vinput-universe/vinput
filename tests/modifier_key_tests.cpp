@@ -25,7 +25,6 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -67,24 +66,6 @@ protected:
   void deleteSurroundingTextImpl(int, unsigned int) override {}
   void forwardKeyImpl(const fcitx::ForwardKeyEvent&) override {}
   void updatePreeditImpl() override { last_preedit = inputPanel().clientPreedit().toString(); }
-};
-
-struct ScopedConfigDir {
-  std::filesystem::path dir;
-  ScopedConfigDir() {
-    std::error_code ec;
-    dir = std::filesystem::temp_directory_path() /
-          ("vinput_cfg_test_" + std::to_string(static_cast<long>(getpid())));
-    std::filesystem::create_directories(dir, ec);
-  }
-  ~ScopedConfigDir() {
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-  }
-  ScopedConfigDir(const ScopedConfigDir&) = delete;
-  ScopedConfigDir& operator=(const ScopedConfigDir&) = delete;
-  ScopedConfigDir(ScopedConfigDir&&) = delete;
-  ScopedConfigDir& operator=(ScopedConfigDir&&) = delete;
 };
 
 void WriteHotkeysConfig(std::string_view trigger_mode, const std::vector<std::string>& trigger_keys,
@@ -750,7 +731,7 @@ void TestContextJournalAppField(fcitx::Instance& instance) {
 }
 
 void runAllTests() {
-  const ScopedConfigDir sandbox;
+  const vinput::test::ScopedXdgConfigDir sandbox("vinput_cfg_test");
 
   char arg0[] = "vinput-modifier-test";
   char arg1[] = "--disable=all";

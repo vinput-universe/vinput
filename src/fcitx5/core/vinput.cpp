@@ -404,6 +404,10 @@ void VinputEngine::applySettings() {
   }
 }
 
+void VinputEngine::refreshPreviewConfig() {
+  preview_config_ = LoadCoreConfig().preview;
+}
+
 void VinputEngine::refreshCoreSettings() {
   auto core_config = LoadCoreConfig();
   preview_config_ = core_config.preview;

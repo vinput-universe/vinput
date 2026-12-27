@@ -88,14 +88,21 @@ void HandleStatusChanged(VinputModule* mod, Status status) {
   }
 }
 
-void ReloadCoreSettings(VinputModule* mod) {
+void ReloadPreviewSettings(VinputModule* mod) {
   if (!mod) {
     return;
   }
   const CoreConfig core = LoadCoreConfig();
   mod->active_scene = core.scenes.activeScene;
   mod->max_preview_width = core.preview.maxWidth;
-  ApplyHotkeys(&mod->config, core.hotkeys);
+}
+
+void ReloadCoreSettings(VinputModule* mod) {
+  if (!mod) {
+    return;
+  }
+  ReloadPreviewSettings(mod);
+  ApplyHotkeys(&mod->config, LoadCoreConfig().hotkeys);
 }
 
 void HandleRecognitionPartial(VinputModule* mod, const std::string& text) {
@@ -311,7 +318,7 @@ void StartNewRecording(VinputModule* mod, ActiveHotkey hotkey) {
   mod->expecting_result = true;
   mod->owns_session = true;
   mod->status = Status::Starting;
-  ReloadCoreSettings(mod);
+  ReloadPreviewSettings(mod);
   UpdatePreedit(mod->instance, StatusPreeditText(Status::Starting, mod->command_mode));
   if (mod->command_mode) {
     mod->dbus_client->StartCommandRecording(ExtractSelectedText(mod->instance));

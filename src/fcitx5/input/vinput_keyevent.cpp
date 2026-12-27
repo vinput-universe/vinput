@@ -183,7 +183,7 @@ void VinputEngine::startVoiceRecording(fcitx::InputContext* ic, const fcitx::Key
   if (ic == nullptr) {
     return;
   }
-  refreshCoreSettings();
+  refreshPreviewConfig();
   dismissMenusForVoiceActivity();
   cancelPendingStop();
 

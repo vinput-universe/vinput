@@ -767,7 +767,7 @@ void VinputEngine::handleInjectedRecognitionPartial(fcitx::InputContext* ic,
     if (status_ic_ != nullptr) {
       clearVoicePresentation(status_ic_);
     }
-    refreshCoreSettings();
+    refreshPreviewConfig();
   }
   status_ic_ = ic;
   updateLiveTranscript(ic, transcript_text, "");

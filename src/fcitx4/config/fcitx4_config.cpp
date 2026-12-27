@@ -34,6 +34,35 @@ std::uint8_t ToHotkeyModifiers(unsigned int state) noexcept {
   return mods;
 }
 
+unsigned int ToFcitxState(std::uint8_t mods) noexcept {
+  unsigned int state = 0;
+  if ((mods & HotkeyModifier::kControl) != 0) {
+    state |= FcitxKeyState_Ctrl;
+  }
+  if ((mods & HotkeyModifier::kAlt) != 0) {
+    state |= FcitxKeyState_Alt;
+  }
+  if ((mods & HotkeyModifier::kShift) != 0) {
+    state |= FcitxKeyState_Shift;
+  }
+  if ((mods & HotkeyModifier::kSuper) != 0) {
+    state |= FcitxKeyState_Super;
+  }
+  return state;
+}
+
+std::vector<ParsedHotkey> NormalizeForFcitx4(std::vector<ParsedHotkey> keys) {
+  for (auto& hk : keys) {
+    FcitxKeySym norm_sym = FcitxKey_None;
+    unsigned int norm_state = 0;
+    FcitxHotkeyGetKey(static_cast<FcitxKeySym>(hk.keysym), ToFcitxState(hk.modifiers), &norm_sym,
+                      &norm_state);
+    hk.keysym = static_cast<std::uint32_t>(norm_sym);
+    hk.modifiers = ToHotkeyModifiers(norm_state);
+  }
+  return keys;
+}
+
 bool MatchesSingleHotkey(FcitxKeySym sym, unsigned int state, const ParsedHotkey& hk,
                          bool is_release) noexcept {
   if (hk.keysym == 0 || static_cast<std::uint32_t>(sym) != hk.keysym) {
@@ -53,11 +82,11 @@ void ApplyHotkeys(VinputConfig* cfg, const CoreConfig::Hotkeys& hotkeys) {
     return;
   }
   cfg->trigger_mode = vinput::frontend::ParseTriggerMode(hotkeys.triggerMode);
-  cfg->trigger_key = vinput::frontend::ParseHotkeyList(hotkeys.triggerKeys);
-  cfg->command_key = vinput::frontend::ParseHotkeyList(hotkeys.commandKeys);
-  cfg->menu_key = vinput::frontend::ParseHotkeyList(hotkeys.menuKeys);
-  cfg->page_prev_key = vinput::frontend::ParseHotkeyList(hotkeys.pagePrevKeys);
-  cfg->page_next_key = vinput::frontend::ParseHotkeyList(hotkeys.pageNextKeys);
+  cfg->trigger_key = NormalizeForFcitx4(vinput::frontend::ParseHotkeyList(hotkeys.triggerKeys));
+  cfg->command_key = NormalizeForFcitx4(vinput::frontend::ParseHotkeyList(hotkeys.commandKeys));
+  cfg->menu_key = NormalizeForFcitx4(vinput::frontend::ParseHotkeyList(hotkeys.menuKeys));
+  cfg->page_prev_key = NormalizeForFcitx4(vinput::frontend::ParseHotkeyList(hotkeys.pagePrevKeys));
+  cfg->page_next_key = NormalizeForFcitx4(vinput::frontend::ParseHotkeyList(hotkeys.pageNextKeys));
 }
 
 bool IsModifierKeySym(FcitxKeySym sym) noexcept {

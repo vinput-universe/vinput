@@ -65,6 +65,27 @@ std::string_view FriendlyKeysymName(std::string_view xkb_name) noexcept {
   return xkb_name;
 }
 
+std::uint8_t ModifierBitForKeysym(std::uint32_t keysym) noexcept {
+  switch (keysym) {
+  case XKB_KEY_Shift_L:
+  case XKB_KEY_Shift_R:
+    return HotkeyModifier::kShift;
+  case XKB_KEY_Control_L:
+  case XKB_KEY_Control_R:
+    return HotkeyModifier::kControl;
+  case XKB_KEY_Alt_L:
+  case XKB_KEY_Alt_R:
+  case XKB_KEY_Meta_L:
+  case XKB_KEY_Meta_R:
+    return HotkeyModifier::kAlt;
+  case XKB_KEY_Super_L:
+  case XKB_KEY_Super_R:
+    return HotkeyModifier::kSuper;
+  default:
+    return HotkeyModifier::kNone;
+  }
+}
+
 } // namespace
 
 bool IsModifierKeysym(std::uint32_t keysym) noexcept {
@@ -132,20 +153,19 @@ std::string FormatHotkey(std::uint32_t keysym, std::uint8_t modifiers) {
     return {};
   }
 
+  const auto effective_mods = static_cast<std::uint8_t>(modifiers & ~ModifierBitForKeysym(keysym));
   std::string out;
-  if (!IsModifierKeysym(keysym)) {
-    if ((modifiers & HotkeyModifier::kControl) != 0) {
-      out += "Control+";
-    }
-    if ((modifiers & HotkeyModifier::kAlt) != 0) {
-      out += "Alt+";
-    }
-    if ((modifiers & HotkeyModifier::kShift) != 0) {
-      out += "Shift+";
-    }
-    if ((modifiers & HotkeyModifier::kSuper) != 0) {
-      out += "Super+";
-    }
+  if ((effective_mods & HotkeyModifier::kControl) != 0) {
+    out += "Control+";
+  }
+  if ((effective_mods & HotkeyModifier::kAlt) != 0) {
+    out += "Alt+";
+  }
+  if ((effective_mods & HotkeyModifier::kShift) != 0) {
+    out += "Shift+";
+  }
+  if ((effective_mods & HotkeyModifier::kSuper) != 0) {
+    out += "Super+";
   }
   out.append(FriendlyKeysymName(name_buf));
   return out;

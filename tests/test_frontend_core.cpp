@@ -75,8 +75,10 @@ void TestHotkeyParsing() {
              IsModifierKeysym(alt_r->keysym),
          "Alt_R parses as standalone modifier");
   if (alt_r.has_value()) {
-    Expect(FormatHotkey(alt_r->keysym, HotkeyModifier::kControl) == "Alt_R",
-           "Standalone modifier formatting omits self/prefix modifiers");
+    Expect(FormatHotkey(alt_r->keysym, HotkeyModifier::kAlt) == "Alt_R",
+           "Standalone modifier formatting omits its own modifier bit");
+    Expect(FormatHotkey(alt_r->keysym, HotkeyModifier::kControl) == "Control+Alt_R",
+           "Modifier formatting preserves other modifier prefixes");
   }
 
   const auto combo = ParseHotkey("Ctrl+space");

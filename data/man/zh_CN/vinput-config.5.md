@@ -163,7 +163,7 @@ vinput-config - fcitx5-vinput 配置文件格式与选项说明
 **page_next_keys** (*字符串数组*)
 :   在命令面板与候选菜单中翻到下一页的按键（默认：`["Page_Down", "KP_Page_Down"]`）。
 
-旧版各前端独立 INI 文件（*vinput.conf*、*fcitx-vinput.config*、*ibus.conf*）不再用于读取快捷键。请在 **vinput-gui**（**通用 → 快捷键**）中图形化编辑与录制；Fcitx5 附加组件设置按钮和 IBus 引擎设置按钮均会直接打开 **vinput-gui**。
+旧版各前端独立 INI 文件（*vinput.conf*、*fcitx-vinput.config*、*ibus.conf*）不再用于读取快捷键。请在 **vinput-gui**（**常规 → 快捷键**）中图形化编辑与录制；Fcitx5 附加组件设置按钮和 IBus 引擎设置按钮均会直接打开 **vinput-gui**。
 
 # 文件
 *~/.config/vinput/config.json*
