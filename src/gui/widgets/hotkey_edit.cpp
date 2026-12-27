@@ -42,16 +42,15 @@ std::uint8_t QtModifiersToHotkeyMask(Qt::KeyboardModifiers mods) noexcept {
 
 } // namespace
 
-HotkeyEdit::HotkeyEdit(QWidget* parent) : QWidget(parent) {
+HotkeyEdit::HotkeyEdit(QWidget* parent)
+    : QWidget(parent), edit_(new QLineEdit(this)), recordBtn_(new QPushButton(tr("Record"), this)) {
   auto* layout = new QHBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(6);
 
-  edit_ = new QLineEdit(this);
   edit_->setPlaceholderText(QStringLiteral("Alt_R, F8"));
   edit_->setToolTip(tr("Comma-separated X11/XKB key names (e.g. Alt_R, F8, Control+space)."));
 
-  recordBtn_ = new QPushButton(tr("Record"), this);
   recordBtn_->setCheckable(true);
   recordBtn_->setToolTip(
       tr("Click, then press a key, standalone modifier, or combination. Press Escape to cancel."));
@@ -109,9 +108,15 @@ bool HotkeyEdit::eventFilter(QObject* watched, QEvent* event) {
     event->accept();
     return true;
   case QEvent::KeyPress:
-    return handleKeyPress(static_cast<QKeyEvent*>(event));
+    if (auto* key_event = dynamic_cast<QKeyEvent*>(event)) {
+      return handleKeyPress(key_event);
+    }
+    return false;
   case QEvent::KeyRelease:
-    return handleKeyRelease(static_cast<QKeyEvent*>(event));
+    if (auto* key_event = dynamic_cast<QKeyEvent*>(event)) {
+      return handleKeyRelease(key_event);
+    }
+    return false;
   case QEvent::FocusOut:
     setRecording(false);
     return false;

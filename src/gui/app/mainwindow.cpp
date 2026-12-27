@@ -20,6 +20,7 @@
 #include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>

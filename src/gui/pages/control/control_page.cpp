@@ -20,6 +20,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -399,24 +400,21 @@ bool ControlPage::parseHotkeys(CoreConfig::Hotkeys* out, std::string* bad_token,
     std::vector<std::string>* target;
   };
   const std::array<Field, 5> fields = {{
-      {tr("Trigger key"), editTriggerKeys_, &out->triggerKeys},
-      {tr("Command key"), editCommandKeys_, &out->commandKeys},
-      {tr("Palette key"), editMenuKeys_, &out->menuKeys},
-      {tr("Previous page"), editPagePrevKeys_, &out->pagePrevKeys},
-      {tr("Next page"), editPageNextKeys_, &out->pageNextKeys},
+      {.label = tr("Trigger key"), .edit = editTriggerKeys_, .target = &out->triggerKeys},
+      {.label = tr("Command key"), .edit = editCommandKeys_, .target = &out->commandKeys},
+      {.label = tr("Palette key"), .edit = editMenuKeys_, .target = &out->menuKeys},
+      {.label = tr("Previous page"), .edit = editPagePrevKeys_, .target = &out->pagePrevKeys},
+      {.label = tr("Next page"), .edit = editPageNextKeys_, .target = &out->pageNextKeys},
   }};
-  for (const auto& field : fields) {
-    if (field.edit == nullptr) {
-      continue;
+  return std::ranges::all_of(fields, [&](const Field& field) {
+    if (field.edit == nullptr || field.edit->parseKeys(field.target, bad_token)) {
+      return true;
     }
-    if (!field.edit->parseKeys(field.target, bad_token)) {
-      if (bad_label != nullptr) {
-        *bad_label = field.label;
-      }
-      return false;
+    if (bad_label != nullptr) {
+      *bad_label = field.label;
     }
-  }
-  return true;
+    return false;
+  });
 }
 
 void ControlPage::refreshDaemonStatus() {
