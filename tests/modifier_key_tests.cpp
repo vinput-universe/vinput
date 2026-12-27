@@ -105,10 +105,10 @@ void WriteHotkeysConfig(std::string_view trigger_mode, const std::vector<std::st
   const glz::json_t root = {
       {"hotkeys",
        {
-           {"triggerMode", std::string(trigger_mode)},
-           {"triggerKeys", std::move(trigger_arr)},
-           {"commandKeys", std::move(command_arr)},
-           {"menuKeys", std::move(menu_arr)},
+           {"trigger_mode", std::string(trigger_mode)},
+           {"trigger_keys", std::move(trigger_arr)},
+           {"command_keys", std::move(command_arr)},
+           {"menu_keys", std::move(menu_arr)},
        }},
   };
   const auto path = vinput::path::CoreConfigPath();
