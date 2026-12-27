@@ -29,6 +29,7 @@ public:
   [[nodiscard]] bool vadEnabled() const;
   [[nodiscard]] QString hotwordsFilePath() const;
   [[nodiscard]] QString hotwordsContent() const;
+  [[nodiscard]] bool hasHotwordsLoadError() const;
 #endif
 
 private:

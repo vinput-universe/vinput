@@ -173,9 +173,20 @@ void ConfigManager::emitDiff(const SectionDiff& diff) {
 }
 
 CoreConfig ConfigManager::Load() {
-  const QMutexLocker locker(&mutex_);
-  ensureLoadedLocked();
-  return state_;
+  SectionDiff diff;
+  CoreConfig current;
+  {
+    const QMutexLocker locker(&mutex_);
+    // LoadCoreConfig() already performs (mtime, size) stat caching.
+    current = LoadCoreConfig();
+    if (loaded_) {
+      diff = computeDiff(state_, current);
+    }
+    state_ = current;
+    loaded_ = true;
+  }
+  emitDiff(diff);
+  return current;
 }
 
 void ConfigManager::ReloadFromDisk() {
@@ -234,8 +245,10 @@ bool ConfigManager::Save(const CoreConfig& config) {
     if (!SaveCoreConfig(config)) {
       return false;
     }
-    diff = computeDiff(state_, config);
-    state_ = config;
+    // Reuse the normalized snapshot cached by SaveCoreConfigImpl().
+    CoreConfig saved = LoadCoreConfig();
+    diff = computeDiff(state_, saved);
+    state_ = std::move(saved);
   }
   emitDiff(diff);
   return true;

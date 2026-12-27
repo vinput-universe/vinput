@@ -338,6 +338,10 @@ QString RecognitionPage::hotwordsFilePath() const {
 QString RecognitionPage::hotwordsContent() const {
   return hotwordPage_ != nullptr ? hotwordPage_->hotwordsContent() : QString{};
 }
+
+bool RecognitionPage::hasHotwordsLoadError() const {
+  return hotwordPage_ != nullptr && hotwordPage_->hasLoadError();
+}
 #endif
 
 void RecognitionPage::refreshAsrList() {

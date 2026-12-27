@@ -97,6 +97,32 @@ MainWindow::MainWindow(QWidget* parent)
 
 MainWindow::~MainWindow() = default;
 
+#if VINPUT_ENABLE_LOCAL_ASR
+bool MainWindow::saveHotwords(CoreConfig* config) {
+  const QString hotwordsFile = recognitionPage_->hotwordsFilePath();
+  for (auto& prov : config->asr.providers) {
+    if (auto* local = std::get_if<LocalAsrProvider>(&prov)) {
+      local->hotwordsFile = hotwordsFile.isEmpty() ? std::string{} : hotwordsFile.toStdString();
+    }
+  }
+  if (hotwordsFile.isEmpty()) {
+    return true;
+  }
+  if (recognitionPage_->hasHotwordsLoadError()) {
+    QMessageBox::critical(
+        this, tr("Error"),
+        tr("Cannot save hotwords file because it could not be read: %1").arg(hotwordsFile));
+    return false;
+  }
+  if (!vinput::file::AtomicWriteTextFile(hotwordsFile.toStdString(),
+                                         recognitionPage_->hotwordsContent().toStdString())) {
+    QMessageBox::critical(this, tr("Error"), tr("Failed to save hotwords file."));
+    return false;
+  }
+  return true;
+}
+#endif
+
 void MainWindow::onSaveClicked() {
   CoreConfig config = vinput::gui::ConfigManager::Get().Load();
 
@@ -125,24 +151,8 @@ void MainWindow::onSaveClicked() {
   config.preview.nonStreaming.windowSecs = controlPage_->previewWindowSecs();
 
 #if VINPUT_ENABLE_LOCAL_ASR
-  // Save hotwords
-  const QString hotwordsFile = recognitionPage_->hotwordsFilePath();
-  for (auto& prov : config.asr.providers) {
-    if (auto* local = std::get_if<LocalAsrProvider>(&prov)) {
-      if (!hotwordsFile.isEmpty()) {
-        local->hotwordsFile = hotwordsFile.toStdString();
-      } else {
-        local->hotwordsFile.clear();
-      }
-    }
-  }
-  if (!hotwordsFile.isEmpty()) {
-    // Write hotwords content to file
-    if (!vinput::file::AtomicWriteTextFile(hotwordsFile.toStdString(),
-                                           recognitionPage_->hotwordsContent().toStdString())) {
-      QMessageBox::critical(this, tr("Error"), tr("Failed to save hotwords file."));
-      return;
-    }
+  if (!saveHotwords(&config)) {
+    return;
   }
 #endif
 

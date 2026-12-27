@@ -1,6 +1,7 @@
 #include "pages/hotwords/hotword_page.h"
 
 #include <QFile>
+#include <QFileDevice>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -25,23 +26,13 @@ namespace vinput::gui {
 
 namespace {
 
-void LoadHotwordsContent(QWidget* parent, QTextEdit* editor, const QString& path) {
-  if (path.isEmpty()) {
-    editor->clear();
-    return;
+QString FirstLocalHotwordsPath(const CoreConfig& config) {
+  for (const auto& prov : config.asr.providers) {
+    if (const auto* local = std::get_if<LocalAsrProvider>(&prov)) {
+      return QString::fromStdString(local->hotwordsFile);
+    }
   }
-  const QFileInfo info(path);
-  if (!info.exists()) {
-    // Allow specifying a new path that will be created on Save.
-    return;
-  }
-  QFile f(path);
-  if (info.isFile() && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-    editor->setPlainText(QTextStream(&f).readAll());
-    return;
-  }
-  QMessageBox::warning(parent, HotwordPage::tr("Error"),
-                       HotwordPage::tr("Failed to read hotwords file: %1").arg(path));
+  return {};
 }
 
 } // namespace
@@ -65,23 +56,51 @@ HotwordPage::HotwordPage(QWidget* parent)
 
   connect(btnBrowse_, &QPushButton::clicked, this, &HotwordPage::onBrowseClicked);
   connect(editFile_, &QLineEdit::editingFinished, this,
-          [this]() { LoadHotwordsContent(this, textContent_, editFile_->text().trimmed()); });
-  connect(&ConfigManager::Get(), &ConfigManager::hotwordsChanged, this, &HotwordPage::reload);
+          [this]() { loadContent(editFile_->text().trimmed()); });
+  connect(&ConfigManager::Get(), &ConfigManager::hotwordsChanged, this,
+          &HotwordPage::onConfigHotwordsChanged);
 
   QTimer::singleShot(0, this, &HotwordPage::reload);
 }
 
-void HotwordPage::reload() {
-  const CoreConfig config = vinput::gui::ConfigManager::Get().Load();
-  QString path;
-  for (const auto& prov : config.asr.providers) {
-    if (const auto* local = std::get_if<LocalAsrProvider>(&prov)) {
-      path = QString::fromStdString(local->hotwordsFile);
-      break;
+void HotwordPage::loadContent(const QString& path) {
+  if (path.isEmpty()) {
+    load_failed_ = false;
+    textContent_->clear();
+    return;
+  }
+  const QFileInfo info(path);
+  if (!info.exists()) {
+    // Allow specifying a new path that will be created on Save.
+    load_failed_ = false;
+    return;
+  }
+  QFile f(path);
+  if (info.isFile() && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    QTextStream stream(&f);
+    const QString text = stream.readAll();
+    if (f.error() == QFileDevice::NoError && stream.status() == QTextStream::Ok) {
+      textContent_->setPlainText(text);
+      load_failed_ = false;
+      return;
     }
   }
+  load_failed_ = true;
+  QMessageBox::warning(this, tr("Error"), tr("Failed to read hotwords file: %1").arg(path));
+}
+
+void HotwordPage::onConfigHotwordsChanged() {
+  const QString path = FirstLocalHotwordsPath(ConfigManager::Get().Load());
+  if (path != last_config_path_) {
+    reload();
+  }
+}
+
+void HotwordPage::reload() {
+  const QString path = FirstLocalHotwordsPath(ConfigManager::Get().Load());
+  last_config_path_ = path;
   editFile_->setText(path);
-  LoadHotwordsContent(this, textContent_, path);
+  loadContent(path);
 }
 
 QString HotwordPage::hotwordsFilePath() const {
@@ -92,6 +111,10 @@ QString HotwordPage::hotwordsContent() const {
   return textContent_->toPlainText();
 }
 
+bool HotwordPage::hasLoadError() const {
+  return load_failed_;
+}
+
 void HotwordPage::onBrowseClicked() {
   const QString fileName = QFileDialog::getOpenFileName(this, tr("Select Hotwords File"), "",
                                                         tr("Text Files (*.txt);;All Files (*)"));
@@ -99,7 +122,7 @@ void HotwordPage::onBrowseClicked() {
     return;
   }
   editFile_->setText(fileName);
-  LoadHotwordsContent(this, textContent_, fileName);
+  loadContent(fileName);
 }
 
 } // namespace vinput::gui

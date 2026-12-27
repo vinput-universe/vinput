@@ -468,12 +468,6 @@ LlmPage::LlmPage(QWidget* parent)
   QTimer::singleShot(0, this, &LlmPage::refreshSceneList);
 }
 
-void LlmPage::reload() {
-  refreshLlmList();
-  refreshAdapterList();
-  refreshSceneList();
-}
-
 void LlmPage::refreshLlmList() {
   listProviders_->clear();
   const CoreConfig config = ConfigManager::Get().Load();

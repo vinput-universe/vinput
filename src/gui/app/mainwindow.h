@@ -7,6 +7,9 @@
 #include <cstdint>
 #include <optional>
 
+#include "config.h"
+
+struct CoreConfig;
 class QPushButton;
 
 namespace vinput::gui {
@@ -46,6 +49,9 @@ public:
 
 private:
   void onSaveClicked();
+#if VINPUT_ENABLE_LOCAL_ASR
+  bool saveHotwords(CoreConfig* config);
+#endif
   static void onOpenConfigClicked();
   void onCheckUpdateClicked();
   void resetCheckUpdateButton();
