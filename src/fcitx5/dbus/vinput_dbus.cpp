@@ -1,14 +1,11 @@
 #include <chrono>
-#include <cstddef>
 #include <cstdint>
 #include <ctime>
-#include <fcitx-utils/capabilityflags.h>
 #include <fcitx-utils/dbus/matchrule.h>
 #include <fcitx-utils/dbus/message.h>
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/i18n.h>
 #include <fcitx-utils/key.h>
-#include <fcitx-utils/textformatflags.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
@@ -456,7 +453,6 @@ void VinputEngine::finishFrontendSession(fcitx::InputContext* fallback_ic) {
   } else if (fallback_ic != nullptr) {
     ic = fallback_ic;
   }
-  yieldInlinePreview(ic);
   session_.reset();
   polled_idle_since_.reset();
   command_selected_text_.clear();

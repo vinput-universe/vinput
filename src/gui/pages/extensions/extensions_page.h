@@ -47,7 +47,6 @@ private:
   bool updatingClientSelection_{false};
   std::unordered_set<std::string> pendingClientIds_;
 
-private slots:
   void onClientStart();
   void onClientStop();
   void onClientEdit();

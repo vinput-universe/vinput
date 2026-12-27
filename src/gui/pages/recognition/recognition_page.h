@@ -47,7 +47,6 @@ private:
   QPushButton* btnAsrEdit_{nullptr};
   QPushButton* btnAsrSetActive_{nullptr};
 
-private slots:
   void refreshAsrList();
   void updateAsrButtons();
   void onAsrEdit();

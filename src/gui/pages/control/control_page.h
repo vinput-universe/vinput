@@ -65,7 +65,6 @@ private:
   bool updatingDaemonAutoStart_{false};
   uint64_t daemonAutoStartQuerySeq_{0};
 
-private slots:
   void refreshDaemonStatus();
   void refreshDaemonAutoStart();
   void onDaemonStart();
