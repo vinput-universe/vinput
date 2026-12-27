@@ -353,13 +353,7 @@ AsrProvider MakeAsrProvider(const AsrProviderData& data, std::string_view fallba
 
 } // namespace
 
-ControlPage::ControlPage(QWidget* parent)
-    : QWidget(parent), comboDevice_(new QComboBox()), spinInputGain_(new QDoubleSpinBox()),
-      spinDuckVolume_(new QSpinBox()), listAsrProviders_(new QListWidget()),
-      tableClients_(new QTableWidget(this)), daemonRefreshTimer_(new QTimer(this)) {
-  auto* layout = new QVBoxLayout(this);
-
-  // Audio section: capture device + audio processing knobs.
+QWidget* ControlPage::buildAudioSection() {
   auto* audioFrame = new QFrame();
   audioFrame->setFrameShape(QFrame::StyledPanel);
   auto* audioLayout = new QVBoxLayout(audioFrame);
@@ -371,40 +365,113 @@ ControlPage::ControlPage(QWidget* parent)
   comboDevice_->setEditable(false);
   formLayout->addRow(tr("Capture Device:"), comboDevice_);
 
-  chkNormalizeAudio_ = new QCheckBox(tr("Normalize audio"));
-  chkNormalizeAudio_->setToolTip(
-      tr("Apply peak normalization to captured audio before recognition."));
-  formLayout->addRow(QString(), chkNormalizeAudio_);
-
+  auto* gainRow = new QHBoxLayout();
   spinInputGain_->setRange(0.1, 10.0);
   spinInputGain_->setSingleStep(0.1);
   spinInputGain_->setDecimals(1);
   spinInputGain_->setToolTip(tr("Microphone gain multiplier applied to captured audio."));
-  formLayout->addRow(tr("Input gain:"), spinInputGain_);
+  chkNormalizeAudio_ = new QCheckBox(tr("Normalize audio"));
+  chkNormalizeAudio_->setToolTip(
+      tr("Apply peak normalization to captured audio before recognition."));
+  gainRow->addWidget(spinInputGain_);
+  gainRow->addSpacing(12);
+  gainRow->addWidget(chkNormalizeAudio_);
+  gainRow->addStretch();
+  formLayout->addRow(tr("Input gain:"), gainRow);
 
-#if VINPUT_ENABLE_LOCAL_ASR
-  chkVadEnabled_ = new QCheckBox(tr("Trim silence (VAD)"));
-  chkVadEnabled_->setToolTip(tr("Use voice activity detection to trim leading/trailing silence."));
-  formLayout->addRow(QString(), chkVadEnabled_);
-#endif
-
+  auto* duckRow = new QHBoxLayout();
   chkDuckOutput_ = new QCheckBox(tr("Reduce output volume while recording"));
   chkDuckOutput_->setToolTip(tr("Lower the system output volume while recording, then restore it. "
                                 "Useful when speaker sound leaks into the microphone."));
-  formLayout->addRow(QString(), chkDuckOutput_);
-
   spinDuckVolume_->setRange(0, 100);
   spinDuckVolume_->setSuffix(tr(" %"));
   spinDuckVolume_->setToolTip(tr("Fraction of the current output volume to keep while recording."));
-  formLayout->addRow(tr("Output volume while recording:"), spinDuckVolume_);
+  duckRow->addWidget(chkDuckOutput_);
+  duckRow->addSpacing(12);
+  duckRow->addWidget(spinDuckVolume_);
+  duckRow->addStretch();
+  formLayout->addRow(QString(), duckRow);
 
   connect(chkDuckOutput_, &QCheckBox::toggled, spinDuckVolume_, &QWidget::setEnabled);
   spinDuckVolume_->setEnabled(chkDuckOutput_->isChecked());
 
   audioLayout->addLayout(formLayout);
-  layout->addWidget(audioFrame);
+  return audioFrame;
+}
 
-  layout->addSpacing(20);
+QWidget* ControlPage::buildPreviewSection() {
+  using Preview = CoreConfig::Preview;
+  using NonStreaming = CoreConfig::Preview::NonStreaming;
+
+  auto* previewFrame = new QFrame();
+  previewFrame->setFrameShape(QFrame::StyledPanel);
+  auto* previewLayout = new QVBoxLayout(previewFrame);
+  previewLayout->addWidget(new QLabel(tr("<b>Live Preview</b>")));
+
+  auto* multilineRow = new QHBoxLayout();
+  chkMultilinePreview_ = new QCheckBox(tr("Multiline preview"));
+  chkMultilinePreview_->setToolTip(
+      tr("Wrap long live preview text across multiple lines in the candidate panel."));
+  spinPreviewMaxWidth_ = new QSpinBox();
+  spinPreviewMaxWidth_->setRange(Preview::kMinMaxWidth, Preview::kMaxMaxWidth);
+  spinPreviewMaxWidth_->setSuffix(tr(" cols"));
+  spinPreviewMaxWidth_->setToolTip(
+      tr("Maximum visual column width for live preview. Set to 0 to disable wrapping/folding."));
+  multilineRow->addWidget(chkMultilinePreview_);
+  multilineRow->addSpacing(12);
+  multilineRow->addWidget(new QLabel(tr("Display width:")));
+  multilineRow->addWidget(spinPreviewMaxWidth_);
+  multilineRow->addStretch();
+  previewLayout->addLayout(multilineRow);
+
+  auto* nonStreamingRow = new QHBoxLayout();
+  chkNonStreamingPreview_ = new QCheckBox(tr("Non-streaming preview"));
+  chkNonStreamingPreview_->setToolTip(
+      tr("Periodically decode a recent audio window for local offline models while recording."));
+  spinPreviewIntervalMs_ = new QSpinBox();
+  spinPreviewIntervalMs_->setRange(NonStreaming::kMinIntervalMs, NonStreaming::kMaxIntervalMs);
+  spinPreviewIntervalMs_->setSingleStep(100);
+  spinPreviewIntervalMs_->setSuffix(QStringLiteral(" ms"));
+  spinPreviewWindowSecs_ = new QSpinBox();
+  spinPreviewWindowSecs_->setRange(NonStreaming::kMinWindowSecs, NonStreaming::kMaxWindowSecs);
+  spinPreviewWindowSecs_->setSuffix(QStringLiteral(" s"));
+  nonStreamingRow->addWidget(chkNonStreamingPreview_);
+  nonStreamingRow->addSpacing(12);
+  nonStreamingRow->addWidget(new QLabel(tr("Interval:")));
+  nonStreamingRow->addWidget(spinPreviewIntervalMs_);
+  nonStreamingRow->addSpacing(12);
+  nonStreamingRow->addWidget(new QLabel(tr("Window:")));
+  nonStreamingRow->addWidget(spinPreviewWindowSecs_);
+  nonStreamingRow->addStretch();
+  previewLayout->addLayout(nonStreamingRow);
+
+  connect(chkNonStreamingPreview_, &QCheckBox::toggled, spinPreviewIntervalMs_,
+          &QWidget::setEnabled);
+  connect(chkNonStreamingPreview_, &QCheckBox::toggled, spinPreviewWindowSecs_,
+          &QWidget::setEnabled);
+  spinPreviewIntervalMs_->setEnabled(chkNonStreamingPreview_->isChecked());
+  spinPreviewWindowSecs_->setEnabled(chkNonStreamingPreview_->isChecked());
+
+  return previewFrame;
+}
+
+ControlPage::ControlPage(QWidget* parent)
+    : QWidget(parent), comboDevice_(new QComboBox()), spinInputGain_(new QDoubleSpinBox()),
+      spinDuckVolume_(new QSpinBox()), listAsrProviders_(new QListWidget()),
+      tableClients_(new QTableWidget(this)), daemonRefreshTimer_(new QTimer(this)) {
+  auto* layout = new QVBoxLayout(this);
+
+  layout->addWidget(buildAudioSection());
+  layout->addSpacing(12);
+  layout->addWidget(buildPreviewSection());
+  layout->addSpacing(12);
+
+#if VINPUT_ENABLE_LOCAL_ASR
+  chkVadEnabled_ = new QCheckBox(tr("Trim silence (VAD)"));
+  chkVadEnabled_->setToolTip(tr("Use voice activity detection to trim leading/trailing silence."));
+  layout->addWidget(chkVadEnabled_);
+  layout->addSpacing(12);
+#endif
 
   // ASR Providers section
   auto* asrFrame = new QFrame();
@@ -562,6 +629,14 @@ void ControlPage::reload() {
   spinDuckVolume_->setValue(static_cast<int>(std::lround(config.global.duckOutputVolume * 100.0)));
   spinDuckVolume_->setEnabled(chkDuckOutput_->isChecked());
 
+  chkMultilinePreview_->setChecked(config.preview.multiline);
+  spinPreviewMaxWidth_->setValue(config.preview.maxWidth);
+  chkNonStreamingPreview_->setChecked(config.preview.nonStreaming.enabled);
+  spinPreviewIntervalMs_->setValue(config.preview.nonStreaming.intervalMs);
+  spinPreviewWindowSecs_->setValue(config.preview.nonStreaming.windowSecs);
+  spinPreviewIntervalMs_->setEnabled(chkNonStreamingPreview_->isChecked());
+  spinPreviewWindowSecs_->setEnabled(chkNonStreamingPreview_->isChecked());
+
   for (const auto& dev : devices) {
     const QString name = QString::fromStdString(dev.name);
     const QString desc = QString::fromStdString(dev.description);
@@ -607,6 +682,29 @@ bool ControlPage::duckOutputEnabled() const {
 
 double ControlPage::duckOutputVolume() const {
   return spinDuckVolume_->value() / 100.0;
+}
+
+bool ControlPage::multilinePreview() const {
+  return chkMultilinePreview_ != nullptr && chkMultilinePreview_->isChecked();
+}
+
+int ControlPage::previewMaxWidth() const {
+  return spinPreviewMaxWidth_ != nullptr ? spinPreviewMaxWidth_->value()
+                                         : CoreConfig::Preview::kDefaultMaxWidth;
+}
+
+bool ControlPage::nonStreamingPreviewEnabled() const {
+  return chkNonStreamingPreview_ != nullptr && chkNonStreamingPreview_->isChecked();
+}
+
+int ControlPage::previewIntervalMs() const {
+  return spinPreviewIntervalMs_ != nullptr ? spinPreviewIntervalMs_->value()
+                                           : CoreConfig::Preview::NonStreaming::kDefaultIntervalMs;
+}
+
+int ControlPage::previewWindowSecs() const {
+  return spinPreviewWindowSecs_ != nullptr ? spinPreviewWindowSecs_->value()
+                                           : CoreConfig::Preview::NonStreaming::kDefaultWindowSecs;
 }
 
 void ControlPage::refreshAsrList() {

@@ -692,6 +692,46 @@
         <source>Configuration is corrupted or unreadable: %1</source>
         <translation>配置文件已损坏或不可读：%1</translation>
     </message>
+    <message>
+        <source>&lt;b&gt;Live Preview&lt;/b&gt;</source>
+        <translation>&lt;b&gt;实时预览&lt;/b&gt;</translation>
+    </message>
+    <message>
+        <source>Multiline preview</source>
+        <translation>多行预览</translation>
+    </message>
+    <message>
+        <source>Wrap long live preview text across multiple lines in the candidate panel.</source>
+        <translation>在候选面板中将较长的实时预览文本折行显示为多行。</translation>
+    </message>
+    <message>
+        <source> cols</source>
+        <translation> 列</translation>
+    </message>
+    <message>
+        <source>Maximum visual column width for live preview. Set to 0 to disable wrapping/folding.</source>
+        <translation>实时预览的最大视觉列宽。设为 0 可禁用折行/折叠。</translation>
+    </message>
+    <message>
+        <source>Display width:</source>
+        <translation>显示宽度：</translation>
+    </message>
+    <message>
+        <source>Non-streaming preview</source>
+        <translation>离线模型伪流式预览</translation>
+    </message>
+    <message>
+        <source>Periodically decode a recent audio window for local offline models while recording.</source>
+        <translation>录音时定期解码最近一段音频窗口，为本地离线模型提供实时预览。</translation>
+    </message>
+    <message>
+        <source>Interval:</source>
+        <translation>间隔：</translation>
+    </message>
+    <message>
+        <source>Window:</source>
+        <translation>窗口：</translation>
+    </message>
 </context>
 <context>
     <name>vinput::gui::HotwordPage</name>

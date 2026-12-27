@@ -43,9 +43,18 @@ public:
   [[nodiscard]] bool duckOutputEnabled() const;
   [[nodiscard]] double duckOutputVolume() const;
 
+  // Current live-preview values for saving.
+  [[nodiscard]] bool multilinePreview() const;
+  [[nodiscard]] int previewMaxWidth() const;
+  [[nodiscard]] bool nonStreamingPreviewEnabled() const;
+  [[nodiscard]] int previewIntervalMs() const;
+  [[nodiscard]] int previewWindowSecs() const;
+
 private:
   void executeDaemonAction(bool restart);
   void executeClientAction(bool start);
+  QWidget* buildAudioSection();
+  QWidget* buildPreviewSection();
 
   // Shared post-save tail of the ASR edits: refresh the list, notify listeners,
   // and reload the backend while surfacing a salvageable reload failure.
@@ -74,6 +83,11 @@ private:
 #endif
   QCheckBox* chkDuckOutput_;
   QSpinBox* spinDuckVolume_;
+  QCheckBox* chkMultilinePreview_{nullptr};
+  QSpinBox* spinPreviewMaxWidth_{nullptr};
+  QCheckBox* chkNonStreamingPreview_{nullptr};
+  QSpinBox* spinPreviewIntervalMs_{nullptr};
+  QSpinBox* spinPreviewWindowSecs_{nullptr};
   QListWidget* listAsrProviders_;
   QPushButton* btnAsrEdit_;
   QPushButton* btnAsrSetActive_;

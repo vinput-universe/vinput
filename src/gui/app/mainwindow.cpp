@@ -131,6 +131,13 @@ void MainWindow::onSaveClicked() {
   config.global.duckOutputWhileRecording = controlPage_->duckOutputEnabled();
   config.global.duckOutputVolume = controlPage_->duckOutputVolume();
 
+  // Save live preview settings
+  config.preview.multiline = controlPage_->multilinePreview();
+  config.preview.maxWidth = controlPage_->previewMaxWidth();
+  config.preview.nonStreaming.enabled = controlPage_->nonStreamingPreviewEnabled();
+  config.preview.nonStreaming.intervalMs = controlPage_->previewIntervalMs();
+  config.preview.nonStreaming.windowSecs = controlPage_->previewWindowSecs();
+
 #if VINPUT_ENABLE_LOCAL_ASR
   // Save hotwords
   const QString hotwordsFile = hotwordPage_->hotwordsFilePath();
