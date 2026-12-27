@@ -755,6 +755,14 @@
         <source>Text Files (*.txt);;All Files (*)</source>
         <translation>文本文件 (*.txt);;所有文件 (*)</translation>
     </message>
+    <message>
+        <source>Error</source>
+        <translation>错误</translation>
+    </message>
+    <message>
+        <source>Failed to read hotwords file: %1</source>
+        <translation>读取热词文件失败：%1</translation>
+    </message>
 </context>
 <context>
     <name>vinput::gui::LlmPage</name>

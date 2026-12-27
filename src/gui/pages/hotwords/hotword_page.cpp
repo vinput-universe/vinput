@@ -2,10 +2,12 @@
 
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QIODevice>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QString>
 #include <QTextEdit>
@@ -23,17 +25,23 @@ namespace vinput::gui {
 
 namespace {
 
-void LoadHotwordsContent(QTextEdit* editor, const QString& path) {
+void LoadHotwordsContent(QWidget* parent, QTextEdit* editor, const QString& path) {
   if (path.isEmpty()) {
     editor->clear();
     return;
   }
+  const QFileInfo info(path);
+  if (!info.exists()) {
+    // Allow specifying a new path that will be created on Save.
+    return;
+  }
   QFile f(path);
-  if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+  if (info.isFile() && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
     editor->setPlainText(QTextStream(&f).readAll());
     return;
   }
-  editor->clear();
+  QMessageBox::warning(parent, HotwordPage::tr("Error"),
+                       HotwordPage::tr("Failed to read hotwords file: %1").arg(path));
 }
 
 } // namespace
@@ -57,7 +65,7 @@ HotwordPage::HotwordPage(QWidget* parent)
 
   connect(btnBrowse_, &QPushButton::clicked, this, &HotwordPage::onBrowseClicked);
   connect(editFile_, &QLineEdit::editingFinished, this,
-          [this]() { LoadHotwordsContent(textContent_, editFile_->text().trimmed()); });
+          [this]() { LoadHotwordsContent(this, textContent_, editFile_->text().trimmed()); });
   connect(&ConfigManager::Get(), &ConfigManager::hotwordsChanged, this, &HotwordPage::reload);
 
   QTimer::singleShot(0, this, &HotwordPage::reload);
@@ -73,7 +81,7 @@ void HotwordPage::reload() {
     }
   }
   editFile_->setText(path);
-  LoadHotwordsContent(textContent_, path);
+  LoadHotwordsContent(this, textContent_, path);
 }
 
 QString HotwordPage::hotwordsFilePath() const {
@@ -91,7 +99,7 @@ void HotwordPage::onBrowseClicked() {
     return;
   }
   editFile_->setText(fileName);
-  LoadHotwordsContent(textContent_, fileName);
+  LoadHotwordsContent(this, textContent_, fileName);
 }
 
 } // namespace vinput::gui
