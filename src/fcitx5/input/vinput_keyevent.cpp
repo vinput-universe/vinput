@@ -22,6 +22,7 @@
 #include "common/config/core_config.h"
 #include "common/config/core_config_view.h"
 #include "common/dbus/dbus_interface.h"
+#include "common/frontend/tap_hold.h"
 #include "common/scene/postprocess_scene.h"
 #include "common/utils/debug_log.h"
 

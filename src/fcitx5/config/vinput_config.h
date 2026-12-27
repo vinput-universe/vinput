@@ -12,7 +12,7 @@ public:
   VinputConfig(VinputConfig&&) = delete;
   VinputConfig& operator=(VinputConfig&&) = delete;
 
-  const char* typeName() const override { return "VinputConfig"; }
+  [[nodiscard]] const char* typeName() const override { return "VinputConfig"; }
 
   fcitx::ExternalOption modelManager;
 };

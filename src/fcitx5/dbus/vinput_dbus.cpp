@@ -22,6 +22,7 @@
 #include "common/asr/recognition_result.h"
 #include "common/dbus/dbus_interface.h"
 #include "common/frontend/preedit_format.h"
+#include "common/frontend/tap_hold.h"
 #include "common/runtime/runtime_defaults.h"
 #include "common/scene/postprocess_scene.h"
 #include "common/utils/debug_log.h"

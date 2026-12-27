@@ -21,12 +21,12 @@
 
 namespace {
 
+namespace HotkeyModifier = vinput::frontend::HotkeyModifier;
 using std::chrono::milliseconds;
 using vinput::frontend::AppendCodepointUtf8;
 using vinput::frontend::ComposeLivePreedit;
 using vinput::frontend::EvaluateTapHoldTiming;
 using vinput::frontend::FormatHotkey;
-using vinput::frontend::HotkeyModifier;
 using vinput::frontend::IsModifierKeysym;
 using vinput::frontend::LimitPreviewText;
 using vinput::frontend::NormalizeHotkeySpec;
