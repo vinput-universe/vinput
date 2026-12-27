@@ -26,7 +26,6 @@
 #include "common/utils/debug_log.h"
 
 #include "clipboard_public.h"
-#include "config/vinput_config.h"
 #include "core/vinput.h"
 
 namespace {
@@ -183,7 +182,7 @@ void VinputEngine::startVoiceRecording(fcitx::InputContext* ic, const fcitx::Key
   if (ic == nullptr) {
     return;
   }
-  refreshPreviewConfig();
+  refreshCoreSettings();
   dismissMenusForVoiceActivity();
   cancelPendingStop();
 
@@ -348,8 +347,8 @@ void VinputEngine::handleHotkeyDown(fcitx::KeyEvent& keyEvent, fcitx::InputConte
   held_press_time_ = now;
 
   if (match.role == HotkeyRole::Trigger || match.role == HotkeyRole::Command) {
-    const auto trigger_mode = *config_.triggerMode;
-    if (trigger_mode == TriggerMode::Hold || trigger_mode == TriggerMode::Both) {
+    if (trigger_mode_ == vinput::frontend::TriggerMode::Hold ||
+        trigger_mode_ == vinput::frontend::TriggerMode::Both) {
       startVoiceRecording(ic, match.matched_key, match.is_command);
       if (session_) {
         session_->press_time = now;
@@ -381,7 +380,7 @@ void VinputEngine::handleTapReleaseMode(fcitx::InputContext* ic, const HotkeyMat
 void VinputEngine::handleTriggerReleaseMode(fcitx::InputContext* ic, const HotkeyMatch& match,
                                             std::chrono::steady_clock::duration duration,
                                             std::chrono::steady_clock::time_point now) {
-  const auto action = EvaluateTapHoldTiming(*config_.triggerMode, duration);
+  const auto action = EvaluateTapHoldTiming(trigger_mode_, duration);
   if (action == TapHoldAction::HoldStop) {
     if (session_ && session_->phase == Session::Phase::Recording) {
       scheduleStopRecording();

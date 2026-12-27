@@ -26,7 +26,6 @@
 #include "common/scene/postprocess_scene.h"
 #include "common/utils/debug_log.h"
 
-#include "config/vinput_config.h"
 #include "core/vinput.h"
 #include "notifications_public.h"
 
@@ -375,9 +374,10 @@ void VinputEngine::enterRecordingState(fcitx::InputContext* ic, const fcitx::Key
   if (status_ic_ != nullptr && status_ic_ != ic) {
     clearVoicePresentation(status_ic_);
   }
-  const bool stop_after_start =
-      (trigger_mode_ == TriggerMode::Hold || (session_ && session_->stop_on_release)) && session_ &&
-      session_->phase == Session::Phase::PendingStart && session_->trigger_released;
+  const bool stop_after_start = (trigger_mode_ == vinput::frontend::TriggerMode::Hold ||
+                                 (session_ && session_->stop_on_release)) &&
+                                session_ && session_->phase == Session::Phase::PendingStart &&
+                                session_->trigger_released;
   const bool raw_prev = session_ ? session_->raw_prev
                                  : vinput::scene::Resolve(scene_config_, active_scene_id_).raw_prev;
   Session& session = ensureFrontendSession(ic);
@@ -766,7 +766,7 @@ void VinputEngine::handleInjectedRecognitionPartial(fcitx::InputContext* ic,
     if (status_ic_ != nullptr) {
       clearVoicePresentation(status_ic_);
     }
-    refreshPreviewConfig();
+    refreshCoreSettings();
   }
   status_ic_ = ic;
   updateLiveTranscript(ic, transcript_text, "");
