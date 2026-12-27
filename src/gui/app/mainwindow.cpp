@@ -107,7 +107,7 @@ MainWindow::~MainWindow() = default;
 
 void MainWindow::reloadAll() {
   controlPage_->reload();
-  recognitionPage_->reload();
+  recognitionPage_->reload(/*include_hotwords=*/false);
   llmPage_->reload();
   extensionsPage_->reload();
 }

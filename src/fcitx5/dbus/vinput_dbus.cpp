@@ -762,8 +762,11 @@ void VinputEngine::handleInjectedRecognitionPartial(fcitx::InputContext* ic,
     }
     return;
   }
-  if (status_ic_ != nullptr && status_ic_ != ic) {
-    clearVoicePresentation(status_ic_);
+  if (status_ic_ != ic) {
+    if (status_ic_ != nullptr) {
+      clearVoicePresentation(status_ic_);
+    }
+    refreshPreviewConfig();
   }
   status_ic_ = ic;
   updateLiveTranscript(ic, transcript_text, "");

@@ -111,6 +111,7 @@ public:
 
 private:
   void applySettings();
+  void refreshPreviewConfig();
   void reloadSceneConfig();
   [[nodiscard]] vinput::frontend::PaletteBackendOps makePaletteBackendOps();
   void showPaletteMenu(fcitx::InputContext* ic, const std::string& initial_query = {});

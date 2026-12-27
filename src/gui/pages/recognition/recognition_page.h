@@ -23,7 +23,7 @@ class RecognitionPage : public QWidget {
 public:
   explicit RecognitionPage(QWidget* parent = nullptr);
 
-  void reload();
+  void reload(bool include_hotwords = true);
 
 #if VINPUT_ENABLE_LOCAL_ASR
   [[nodiscard]] bool vadEnabled() const;

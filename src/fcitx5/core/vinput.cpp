@@ -228,6 +228,7 @@ void VinputEngine::onInputContextDestroyed(fcitx::InputContext* ic) {
 
 void VinputEngine::onInputContextFocusIn(fcitx::InputContext* ic) {
   current_focused_ic_ = ic;
+  refreshPreviewConfig();
   rememberInputContext(ic);
 }
 
@@ -371,6 +372,10 @@ void VinputEngine::applySettings() {
   if (palette_menu_visible_ && palette_menu_ic_ != nullptr) {
     rebuildPaletteMenu(palette_menu_ic_);
   }
+}
+
+void VinputEngine::refreshPreviewConfig() {
+  preview_config_ = LoadCoreConfig().preview;
 }
 
 void VinputEngine::reloadSceneConfig() {

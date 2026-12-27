@@ -303,14 +303,15 @@ RecognitionPage::RecognitionPage(QWidget* parent)
 #endif
 }
 
-void RecognitionPage::reload() {
+void RecognitionPage::reload(bool include_hotwords) {
   const CoreConfig config = ConfigManager::Get().Load();
 #if VINPUT_ENABLE_LOCAL_ASR
   chkVadEnabled_->setChecked(config.asr.vad.enabled);
-  if (hotwordPage_ != nullptr) {
+  if (include_hotwords && hotwordPage_ != nullptr) {
     hotwordPage_->reload();
   }
 #else
+  (void)include_hotwords;
   (void)config;
 #endif
   refreshAsrList();
