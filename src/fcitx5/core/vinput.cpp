@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <dbus_public.h>
+#include <fcitx-config/configuration.h>
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
@@ -22,6 +23,7 @@
 #include <vector>
 
 #include "common/config/core_config.h"
+#include "common/config/core_config_types.h"
 #include "common/frontend/hotkey.h"
 #include "common/frontend/tap_hold.h"
 #include "common/i18n.h"
