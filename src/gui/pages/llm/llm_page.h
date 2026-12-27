@@ -53,10 +53,6 @@ private:
   QPushButton* btnSceneRemove_;
   QPushButton* btnSceneSetActive_;
 
-signals:
-  void configChanged();
-
-private slots:
   void refreshLlmList();
   void refreshAdapterList();
   void refreshSceneList();

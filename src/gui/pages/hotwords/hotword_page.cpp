@@ -58,6 +58,7 @@ HotwordPage::HotwordPage(QWidget* parent)
   connect(btnBrowse_, &QPushButton::clicked, this, &HotwordPage::onBrowseClicked);
   connect(editFile_, &QLineEdit::editingFinished, this,
           [this]() { LoadHotwordsContent(textContent_, editFile_->text().trimmed()); });
+  connect(&ConfigManager::Get(), &ConfigManager::hotwordsChanged, this, &HotwordPage::reload);
 
   QTimer::singleShot(0, this, &HotwordPage::reload);
 }

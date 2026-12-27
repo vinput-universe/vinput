@@ -53,7 +53,6 @@ private:
                                   bool fetch_ok);
   void onManualCheckCompleted(UpdateCheckResult result,
                               const std::optional<UpdatePayload>& payload = std::nullopt);
-  void reloadAll();
   void onNotificationReady(const QString& id, const QString& title, const QString& text,
                            const QString& url);
 

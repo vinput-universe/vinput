@@ -70,14 +70,6 @@ MainWindow::MainWindow(QWidget* parent)
   tabWidget_->addTab(extensionsPage_, tr("Extensions"));
   tabWidget_->addTab(resourcePage_, tr("Resources"));
 
-  // Cross-page refresh: any config change reloads affected pages.
-  connect(recognitionPage_, &vinput::gui::RecognitionPage::configChanged, this,
-          &MainWindow::reloadAll);
-  connect(llmPage_, &vinput::gui::LlmPage::configChanged, this, &MainWindow::reloadAll);
-  connect(extensionsPage_, &vinput::gui::ExtensionsPage::configChanged, this,
-          &MainWindow::reloadAll);
-  connect(resourcePage_, &vinput::gui::ResourcePage::configChanged, this, &MainWindow::reloadAll);
-
   // Bottom bar
   auto* bottomLayout = new QHBoxLayout();
   auto* btnOpenConfig = new QPushButton(tr("Open Config"), this);
@@ -104,13 +96,6 @@ MainWindow::MainWindow(QWidget* parent)
 }
 
 MainWindow::~MainWindow() = default;
-
-void MainWindow::reloadAll() {
-  controlPage_->reload();
-  recognitionPage_->reload(/*include_hotwords=*/false);
-  llmPage_->reload();
-  extensionsPage_->reload();
-}
 
 void MainWindow::onSaveClicked() {
   CoreConfig config = vinput::gui::ConfigManager::Get().Load();

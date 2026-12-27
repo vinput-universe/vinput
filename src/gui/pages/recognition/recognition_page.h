@@ -23,7 +23,7 @@ class RecognitionPage : public QWidget {
 public:
   explicit RecognitionPage(QWidget* parent = nullptr);
 
-  void reload(bool include_hotwords = true);
+  void reload();
 
 #if VINPUT_ENABLE_LOCAL_ASR
   [[nodiscard]] bool vadEnabled() const;
@@ -31,10 +31,8 @@ public:
   [[nodiscard]] QString hotwordsContent() const;
 #endif
 
-signals:
-  void configChanged();
-
 private:
+  void reloadVad();
   void populateAsrList(const CoreConfig& config,
                        const vinput::dbus::AsrBackendState* backend_state);
   void applyAsrConfigChange();

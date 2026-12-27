@@ -288,6 +288,11 @@ RecognitionPage::RecognitionPage(QWidget* parent)
   btnAsrSetActive_->setEnabled(false);
 
   connect(&I18nCache::Get(), &I18nCache::mapUpdated, this, &RecognitionPage::refreshAsrList);
+  connect(&ConfigManager::Get(), &ConfigManager::asrChanged, this,
+          &RecognitionPage::refreshAsrList);
+#if VINPUT_ENABLE_LOCAL_ASR
+  connect(&ConfigManager::Get(), &ConfigManager::vadChanged, this, &RecognitionPage::reloadVad);
+#endif
 
 #if VINPUT_ENABLE_LOCAL_ASR
   layout->addSpacing(12);
@@ -303,18 +308,22 @@ RecognitionPage::RecognitionPage(QWidget* parent)
 #endif
 }
 
-void RecognitionPage::reload(bool include_hotwords) {
-  const CoreConfig config = ConfigManager::Get().Load();
+void RecognitionPage::reload() {
+  reloadVad();
 #if VINPUT_ENABLE_LOCAL_ASR
-  chkVadEnabled_->setChecked(config.asr.vad.enabled);
-  if (include_hotwords && hotwordPage_ != nullptr) {
+  if (hotwordPage_ != nullptr) {
     hotwordPage_->reload();
   }
-#else
-  (void)include_hotwords;
-  (void)config;
 #endif
   refreshAsrList();
+}
+
+void RecognitionPage::reloadVad() {
+#if VINPUT_ENABLE_LOCAL_ASR
+  if (chkVadEnabled_ != nullptr) {
+    chkVadEnabled_->setChecked(ConfigManager::Get().Load().asr.vad.enabled);
+  }
+#endif
 }
 
 #if VINPUT_ENABLE_LOCAL_ASR
@@ -398,8 +407,6 @@ void RecognitionPage::updateAsrButtons() {
 }
 
 void RecognitionPage::applyAsrConfigChange() {
-  refreshAsrList();
-  emit configChanged();
   RunReloadAsrBackendAsync(this, [this](bool ok, const std::string& err) {
     if (!ok) {
       QMessageBox::warning(this, tr("Warning"),
