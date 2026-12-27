@@ -474,20 +474,32 @@
         <translation>&lt;b&gt;实时预览&lt;/b&gt;</translation>
     </message>
     <message>
-        <source>Multiline preview</source>
-        <translation>多行预览</translation>
+        <source>Preview mode:</source>
+        <translation>预览方式：</translation>
     </message>
     <message>
-        <source>Wrap long live preview text across multiple lines in the candidate panel.</source>
-        <translation>在候选面板中将较长的实时预览文本折行显示为多行。</translation>
+        <source>Single-line</source>
+        <translation>单行</translation>
+    </message>
+    <message>
+        <source>Keep live preview on one line in the candidate panel. Long text is abbreviated as 'head...tail'.</source>
+        <translation>在候选面板中以单行显示实时预览，过长文本会缩略为“句首...句尾”。</translation>
+    </message>
+    <message>
+        <source>Multiline</source>
+        <translation>多行</translation>
+    </message>
+    <message>
+        <source>Wrap long live preview text across multiple lines without abbreviating.</source>
+        <translation>在候选面板中将较长的实时预览文本自动折行显示，不会缩略。</translation>
     </message>
     <message>
         <source> cols</source>
         <translation> 列</translation>
     </message>
     <message>
-        <source>Maximum visual column width for live preview. Set to 0 to disable wrapping/folding.</source>
-        <translation>实时预览的最大视觉列宽。设为 0 可禁用折行/折叠。</translation>
+        <source>Maximum visual column width before abbreviating (single-line) or wrapping (multiline). Set to 0 to disable.</source>
+        <translation>单行缩略或自动折行的最大视觉列宽。设为 0 可禁用。</translation>
     </message>
     <message>
         <source>Display width:</source>

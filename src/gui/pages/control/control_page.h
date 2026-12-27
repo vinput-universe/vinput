@@ -5,6 +5,7 @@
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QSpinBox>
 #include <QString>
 #include <QTimer>
@@ -48,7 +49,8 @@ private:
   QDoubleSpinBox* spinInputGain_;
   QCheckBox* chkDuckOutput_{nullptr};
   QSpinBox* spinDuckVolume_;
-  QCheckBox* chkMultilinePreview_{nullptr};
+  QRadioButton* radioSingleLinePreview_{nullptr};
+  QRadioButton* radioMultilinePreview_{nullptr};
   QSpinBox* spinPreviewMaxWidth_{nullptr};
   QCheckBox* chkNonStreamingPreview_{nullptr};
   QSpinBox* spinPreviewIntervalMs_{nullptr};

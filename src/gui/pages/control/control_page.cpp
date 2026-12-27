@@ -1,5 +1,6 @@
 #include "pages/control/control_page.h"
 
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -11,6 +12,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QString>
@@ -90,21 +92,34 @@ QWidget* ControlPage::buildPreviewSection() {
   auto* previewLayout = new QVBoxLayout(previewFrame);
   previewLayout->addWidget(new QLabel(tr("<b>Live Preview</b>")));
 
-  auto* multilineRow = new QHBoxLayout();
-  chkMultilinePreview_ = new QCheckBox(tr("Multiline preview"));
-  chkMultilinePreview_->setToolTip(
-      tr("Wrap long live preview text across multiple lines in the candidate panel."));
+  auto* modeRow = new QHBoxLayout();
+  modeRow->addWidget(new QLabel(tr("Preview mode:")));
+
+  auto* modeGroup = new QButtonGroup(previewFrame);
+  radioSingleLinePreview_ = new QRadioButton(tr("Single-line"));
+  radioSingleLinePreview_->setToolTip(
+      tr("Keep live preview on one line in the candidate panel. Long text is abbreviated as "
+         "'head...tail'."));
+  radioMultilinePreview_ = new QRadioButton(tr("Multiline"));
+  radioMultilinePreview_->setToolTip(
+      tr("Wrap long live preview text across multiple lines without abbreviating."));
+  modeGroup->addButton(radioSingleLinePreview_);
+  modeGroup->addButton(radioMultilinePreview_);
+  radioSingleLinePreview_->setChecked(true);
+
   spinPreviewMaxWidth_ = new QSpinBox();
   spinPreviewMaxWidth_->setRange(Preview::kMinMaxWidth, Preview::kMaxMaxWidth);
   spinPreviewMaxWidth_->setSuffix(tr(" cols"));
   spinPreviewMaxWidth_->setToolTip(
-      tr("Maximum visual column width for live preview. Set to 0 to disable wrapping/folding."));
-  multilineRow->addWidget(chkMultilinePreview_);
-  multilineRow->addSpacing(12);
-  multilineRow->addWidget(new QLabel(tr("Display width:")));
-  multilineRow->addWidget(spinPreviewMaxWidth_);
-  multilineRow->addStretch();
-  previewLayout->addLayout(multilineRow);
+      tr("Maximum visual column width before abbreviating (single-line) or wrapping (multiline). "
+         "Set to 0 to disable."));
+  modeRow->addWidget(radioSingleLinePreview_);
+  modeRow->addWidget(radioMultilinePreview_);
+  modeRow->addSpacing(12);
+  modeRow->addWidget(new QLabel(tr("Display width:")));
+  modeRow->addWidget(spinPreviewMaxWidth_);
+  modeRow->addStretch();
+  previewLayout->addLayout(modeRow);
 
   auto* nonStreamingRow = new QHBoxLayout();
   chkNonStreamingPreview_ = new QCheckBox(tr("Non-streaming preview"));
@@ -207,7 +222,8 @@ void ControlPage::reload() {
   spinDuckVolume_->setValue(static_cast<int>(std::lround(config.global.duckOutputVolume * 100.0)));
   spinDuckVolume_->setEnabled(chkDuckOutput_->isChecked());
 
-  chkMultilinePreview_->setChecked(config.preview.multiline);
+  radioMultilinePreview_->setChecked(config.preview.multiline);
+  radioSingleLinePreview_->setChecked(!config.preview.multiline);
   spinPreviewMaxWidth_->setValue(config.preview.maxWidth);
   chkNonStreamingPreview_->setChecked(config.preview.nonStreaming.enabled);
   spinPreviewIntervalMs_->setValue(config.preview.nonStreaming.intervalMs);
@@ -254,7 +270,7 @@ double ControlPage::duckOutputVolume() const {
 }
 
 bool ControlPage::multilinePreview() const {
-  return chkMultilinePreview_ != nullptr && chkMultilinePreview_->isChecked();
+  return radioMultilinePreview_ != nullptr && radioMultilinePreview_->isChecked();
 }
 
 int ControlPage::previewMaxWidth() const {
