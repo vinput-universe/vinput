@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace vinput::frontend {
 
@@ -23,6 +24,8 @@ struct ParsedHotkey {
 };
 
 [[nodiscard]] std::optional<ParsedHotkey> ParseHotkey(std::string_view spec);
+
+[[nodiscard]] std::vector<ParsedHotkey> ParseHotkeyList(const std::vector<std::string>& specs);
 
 [[nodiscard]] std::string FormatHotkey(std::uint32_t keysym, std::uint8_t modifiers);
 

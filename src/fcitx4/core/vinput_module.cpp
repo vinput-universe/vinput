@@ -95,6 +95,7 @@ void ReloadCoreSettings(VinputModule* mod) {
   const CoreConfig core = LoadCoreConfig();
   mod->active_scene = core.scenes.activeScene;
   mod->max_preview_width = core.preview.maxWidth;
+  ApplyHotkeys(&mod->config, core.hotkeys);
 }
 
 void HandleRecognitionPartial(VinputModule* mod, const std::string& text) {
@@ -219,7 +220,6 @@ void VinputProcessEvent(void* arg) {
 void VinputReloadConfig(void* arg) {
   auto* mod = static_cast<VinputModule*>(arg);
   if (mod) {
-    LoadConfig(&mod->config);
     ReloadCoreSettings(mod);
   }
 }
@@ -228,7 +228,6 @@ void* VinputCreate(FcitxInstance* instance) {
   vinput::i18n::Init();
   auto* mod = new VinputModule();
   mod->instance = instance;
-  LoadConfig(&mod->config);
   ReloadCoreSettings(mod);
 
   DaemonCallbacks callbacks;

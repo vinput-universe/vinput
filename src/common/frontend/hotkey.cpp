@@ -149,6 +149,17 @@ std::string FormatHotkey(std::uint32_t keysym, std::uint8_t modifiers) {
   return out;
 }
 
+std::vector<ParsedHotkey> ParseHotkeyList(const std::vector<std::string>& specs) {
+  std::vector<ParsedHotkey> result;
+  result.reserve(specs.size());
+  for (const auto& spec : specs) {
+    if (const auto parsed = ParseHotkey(spec)) {
+      result.push_back(*parsed);
+    }
+  }
+  return result;
+}
+
 std::optional<std::string> NormalizeHotkeySpec(std::string_view spec) {
   const auto parsed = ParseHotkey(spec);
   if (!parsed.has_value()) {
