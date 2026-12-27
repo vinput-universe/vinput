@@ -64,28 +64,24 @@ std::string SanitizeUtf8(const std::string& text) {
 constexpr uint64_t kContextFlushDelayUsec = 5ULL * 1000ULL * 1000ULL; // 5 seconds
 
 fcitx::KeyList ParseFcitxKeyList(const std::vector<std::string>& specs) {
+  const auto parsed_list = vinput::frontend::ParseHotkeyList(specs);
   fcitx::KeyList list;
-  list.reserve(specs.size());
-  for (const auto& spec : specs) {
-    const auto parsed = vinput::frontend::ParseHotkey(spec);
-    if (!parsed) {
-      FCITX_LOG(Warn) << "vinput: ignoring invalid hotkey spec '" << spec << "'";
-      continue;
-    }
+  list.reserve(parsed_list.size());
+  for (const auto& parsed : parsed_list) {
     fcitx::KeyStates states;
-    if ((parsed->modifiers & vinput::frontend::HotkeyModifier::kControl) != 0) {
+    if ((parsed.modifiers & vinput::frontend::HotkeyModifier::kControl) != 0) {
       states |= fcitx::KeyState::Ctrl;
     }
-    if ((parsed->modifiers & vinput::frontend::HotkeyModifier::kAlt) != 0) {
+    if ((parsed.modifiers & vinput::frontend::HotkeyModifier::kAlt) != 0) {
       states |= fcitx::KeyState::Alt;
     }
-    if ((parsed->modifiers & vinput::frontend::HotkeyModifier::kShift) != 0) {
+    if ((parsed.modifiers & vinput::frontend::HotkeyModifier::kShift) != 0) {
       states |= fcitx::KeyState::Shift;
     }
-    if ((parsed->modifiers & vinput::frontend::HotkeyModifier::kSuper) != 0) {
+    if ((parsed.modifiers & vinput::frontend::HotkeyModifier::kSuper) != 0) {
       states |= fcitx::KeyState::Super;
     }
-    list.emplace_back(fcitx::Key(static_cast<fcitx::KeySym>(parsed->keysym), states).normalize());
+    list.emplace_back(fcitx::Key(static_cast<fcitx::KeySym>(parsed.keysym), states).normalize());
   }
   return list;
 }
