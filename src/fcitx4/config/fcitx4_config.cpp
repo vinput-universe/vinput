@@ -12,7 +12,7 @@ namespace vinput::fcitx4 {
 
 namespace {
 
-using vinput::frontend::HotkeyModifier;
+namespace HotkeyModifier = vinput::frontend::HotkeyModifier;
 using vinput::frontend::ParsedHotkey;
 
 constexpr unsigned int kRelevantModMask = FcitxKeyState_Ctrl_Alt_Shift | FcitxKeyState_Super;

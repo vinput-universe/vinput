@@ -13,7 +13,7 @@ namespace vinput::ibus {
 
 namespace {
 
-using vinput::frontend::HotkeyModifier;
+namespace HotkeyModifier = vinput::frontend::HotkeyModifier;
 using vinput::frontend::ParsedHotkey;
 
 constexpr guint kRelevantModMask =
