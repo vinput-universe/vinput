@@ -195,23 +195,23 @@ bool ValidateEditState(QWidget* parent, const CoreConfig& fresh_config,
   const auto fresh_data = FindAsrProviderData(fresh_config, current.id);
   if (!fresh_data.has_value()) {
     QMessageBox::warning(
-        parent, QObject::tr("Conflict"),
-        QObject::tr("The provider '%1' was removed or modified by another process.")
+        parent, RecognitionPage::tr("Conflict"),
+        RecognitionPage::tr("The provider '%1' was removed or modified by another process.")
             .arg(provider_title));
     return false;
   }
   if (!SameAsrProviderData(*fresh_data, current)) {
-    QMessageBox::warning(
-        parent, QObject::tr("Conflict"),
-        QObject::tr("The provider '%1' was modified by another process.").arg(provider_title));
+    QMessageBox::warning(parent, RecognitionPage::tr("Conflict"),
+                         RecognitionPage::tr("The provider '%1' was modified by another process.")
+                             .arg(provider_title));
     return false;
   }
   if (new_id != current.id) {
     const bool duplicate = std::ranges::any_of(
         fresh_config.asr.providers, [&](const auto& p) { return AsrProviderId(p) == new_id; });
     if (duplicate) {
-      QMessageBox::warning(parent, QObject::tr("Conflict"),
-                           QObject::tr("A provider with the ID '%1' already exists.")
+      QMessageBox::warning(parent, RecognitionPage::tr("Conflict"),
+                           RecognitionPage::tr("A provider with the ID '%1' already exists.")
                                .arg(QString::fromStdString(std::string(new_id))));
       return false;
     }

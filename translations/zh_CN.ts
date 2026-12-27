@@ -347,11 +347,6 @@
         <translation>停止</translation>
     </message>
     <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="124"/>
-        <source>Start with daemon</source>
-        <translation>随守护进程启动</translation>
-    </message>
-    <message>
         <source>Start with system</source>
         <translation>随系统自启</translation>
     </message>
@@ -390,16 +385,6 @@
         <translation>输入增益：</translation>
     </message>
     <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="152"/>
-        <source>Trim silence (VAD)</source>
-        <translation>裁剪静音（VAD）</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="153"/>
-        <source>Use voice activity detection to trim leading/trailing silence.</source>
-        <translation>使用语音活动检测裁剪首尾静音。</translation>
-    </message>
-    <message>
         <location filename="../src/gui/pages/control/control_page.cpp" line="157"/>
         <source>Reduce output volume while recording</source>
         <translation>录音时降低输出音量</translation>
@@ -420,36 +405,6 @@
         <translation>录音时保留的当前输出音量比例。</translation>
     </message>
     <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="166"/>
-        <source>Output volume while recording:</source>
-        <translation>录音时的输出音量：</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="181"/>
-        <source>&lt;b&gt;ASR Providers&lt;/b&gt;</source>
-        <translation>&lt;b&gt;ASR 提供商&lt;/b&gt;</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="189"/>
-        <source>Edit</source>
-        <translation>编辑</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="190"/>
-        <source>Activate</source>
-        <translation>激活</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="214"/>
-        <source>&lt;b&gt;LLM Adapters&lt;/b&gt;</source>
-        <translation>&lt;b&gt;LLM 适配器&lt;/b&gt;</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="222"/>
-        <source>Automatically start this adapter when vinput-daemon starts.</source>
-        <translation>当 vinput-daemon 启动时自动启动此适配器。</translation>
-    </message>
-    <message>
         <location filename="../src/gui/pages/control/control_page.cpp" line="248"/>
         <source>Daemon Status:</source>
         <translation>守护进程状态：</translation>
@@ -465,36 +420,6 @@
         <translation>重启</translation>
     </message>
     <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="395"/>
-        <source>(not set)</source>
-        <translation>（未设置）</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="402"/>
-        <source>configured</source>
-        <translation>已配置</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="405"/>
-        <source>effective</source>
-        <translation>已生效</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="408"/>
-        <source>loading</source>
-        <translation>加载中</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="411"/>
-        <source>reload failed</source>
-        <translation>重载失败</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="477"/>
-        <source>Edit ASR Provider</source>
-        <translation>编辑 ASR 提供商</translation>
-    </message>
-    <message>
         <location filename="../src/gui/pages/control/control_page.cpp" line="507"/>
         <location filename="../src/gui/pages/control/control_page.cpp" line="531"/>
         <location filename="../src/gui/pages/control/control_page.cpp" line="636"/>
@@ -504,60 +429,6 @@
         <location filename="../src/gui/pages/control/control_page.cpp" line="775"/>
         <source>Error</source>
         <translation>错误</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="507"/>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="531"/>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="685"/>
-        <source>Failed to save config.</source>
-        <translation>保存配置失败。</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="514"/>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="538"/>
-        <source>Warning</source>
-        <translation>警告</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="515"/>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="539"/>
-        <source>Config saved, but failed to reload ASR backend: %1</source>
-        <translation>配置已保存，但重新加载 ASR 后端失败：%1</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="561"/>
-        <source>running</source>
-        <translation>运行中</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="561"/>
-        <source>stopped</source>
-        <translation>已停止</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="562"/>
-        <source>autostart</source>
-        <translation>自启动</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="562"/>
-        <source>manual</source>
-        <translation>手动</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="576"/>
-        <source>Command: %1</source>
-        <translation>命令：%1</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="583"/>
-        <source>Args: %1</source>
-        <translation>参数：%1</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/pages/control/control_page.cpp" line="590"/>
-        <source>Env: %1</source>
-        <translation>环境变量：%1</translation>
     </message>
     <message>
         <location filename="../src/gui/pages/control/control_page.cpp" line="697"/>
@@ -597,102 +468,6 @@
         <translation>Vinput 需要额外的 Flatpak 权限。请运行以下命令，然后重启 Fcitx5：
 
 %1</translation>
-    </message>
-    <message>
-        <source>[Trigger]</source>
-        <translation>[触发器]</translation>
-    </message>
-    <message>
-        <source>[Receiver]</source>
-        <translation>[接收器]</translation>
-    </message>
-    <message>
-        <source>Enabled</source>
-        <translation>已启用</translation>
-    </message>
-    <message>
-        <source>Disabled</source>
-        <translation>已禁用</translation>
-    </message>
-    <message>
-        <source>Running</source>
-        <translation>运行中</translation>
-    </message>
-    <message>
-        <source>Running (%1)</source>
-        <translation>运行中 (%1)</translation>
-    </message>
-    <message>
-        <source>The provider '%1' was removed or modified by another process.</source>
-        <translation>提供商“%1”已被其他进程移除或修改。</translation>
-    </message>
-    <message>
-        <source>The provider '%1' was modified by another process.</source>
-        <translation>提供商“%1”已被其他进程修改。</translation>
-    </message>
-    <message>
-        <source>A provider with the ID '%1' already exists.</source>
-        <translation>ID 为“%1”的提供商已存在。</translation>
-    </message>
-    <message>
-        <source>Conflict</source>
-        <translation>冲突</translation>
-    </message>
-    <message>
-        <source>&lt;b&gt;Client Processes&lt;/b&gt;</source>
-        <translation>&lt;b&gt;客户端进程&lt;/b&gt;</translation>
-    </message>
-    <message>
-        <source>Type</source>
-        <translation>类型</translation>
-    </message>
-    <message>
-        <source>Name</source>
-        <translation>名称</translation>
-    </message>
-    <message>
-        <source>Status</source>
-        <translation>状态</translation>
-    </message>
-    <message>
-        <source>Autostart</source>
-        <translation>自动启动</translation>
-    </message>
-    <message>
-        <source>Edit Trigger</source>
-        <translation>编辑触发器</translation>
-    </message>
-    <message>
-        <source>Edit Receiver</source>
-        <translation>编辑接收器</translation>
-    </message>
-    <message>
-        <source>Automatically start this client when the daemon starts.</source>
-        <translation>守护进程启动时自动启动此客户端。</translation>
-    </message>
-    <message>
-        <source>Failed to start client: %1</source>
-        <translation>启动客户端失败：%1</translation>
-    </message>
-    <message>
-        <source>Failed to stop client: %1</source>
-        <translation>停止客户端失败：%1</translation>
-    </message>
-    <message>
-        <source>Failed to load configuration: %1</source>
-        <translation>加载配置失败：%1</translation>
-    </message>
-    <message>
-        <source>Client not found.</source>
-        <translation>未找到该客户端。</translation>
-    </message>
-    <message>
-        <source>Provider not found.</source>
-        <translation>未找到提供商。</translation>
-    </message>
-    <message>
-        <source>Configuration is corrupted or unreadable: %1</source>
-        <translation>配置文件已损坏或不可读：%1</translation>
     </message>
     <message>
         <source>&lt;b&gt;Live Preview&lt;/b&gt;</source>
@@ -812,6 +587,22 @@
     <message>
         <source>Failed to save config.</source>
         <translation>保存配置失败。</translation>
+    </message>
+    <message>
+        <source>The provider '%1' was removed or modified by another process.</source>
+        <translation>提供商“%1”已被其他进程移除或修改。</translation>
+    </message>
+    <message>
+        <source>The provider '%1' was modified by another process.</source>
+        <translation>提供商“%1”已被其他进程修改。</translation>
+    </message>
+    <message>
+        <source>A provider with the ID '%1' already exists.</source>
+        <translation>ID 为“%1”的提供商已存在。</translation>
+    </message>
+    <message>
+        <source>Conflict</source>
+        <translation>冲突</translation>
     </message>
 </context>
 <context>
