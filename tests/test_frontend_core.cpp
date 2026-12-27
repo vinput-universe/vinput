@@ -12,6 +12,7 @@
 
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
+#include "common/frontend/hotkey.h"
 #include "common/frontend/palette_core.h"
 #include "common/frontend/palette_session.h"
 #include "common/frontend/preedit_format.h"
@@ -24,16 +25,23 @@ using std::chrono::milliseconds;
 using vinput::frontend::AppendCodepointUtf8;
 using vinput::frontend::ComposeLivePreedit;
 using vinput::frontend::EvaluateTapHoldTiming;
+using vinput::frontend::FormatHotkey;
+using vinput::frontend::HotkeyModifier;
+using vinput::frontend::IsModifierKeysym;
 using vinput::frontend::LimitPreviewText;
+using vinput::frontend::NormalizeHotkeySpec;
 using vinput::frontend::PaletteBackendOps;
 using vinput::frontend::PaletteContinueQuery;
 using vinput::frontend::PaletteKind;
 using vinput::frontend::PaletteSession;
+using vinput::frontend::ParseHotkey;
+using vinput::frontend::ParseTriggerMode;
 using vinput::frontend::PopLastUtf8Char;
 using vinput::frontend::ResolveLocalAsrProviderId;
 using vinput::frontend::StatusPreeditText;
 using vinput::frontend::TapHoldAction;
 using vinput::frontend::TriggerMode;
+using vinput::frontend::TriggerModeToString;
 using vinput::frontend::TruncateUtf8TailBytes;
 using vinput::frontend::WrapPreviewLines;
 
@@ -53,6 +61,43 @@ void TestTapHold() {
          "Both mode locks on short tap");
   Expect(EvaluateTapHoldTiming(TriggerMode::Both, milliseconds(200)) == TapHoldAction::HoldStop,
          "Both mode stops at threshold");
+  Expect(ParseTriggerMode("tap") == TriggerMode::Tap, "ParseTriggerMode tap");
+  Expect(ParseTriggerMode("HOLD") == TriggerMode::Hold, "ParseTriggerMode HOLD");
+  Expect(ParseTriggerMode("unknown") == TriggerMode::Both, "ParseTriggerMode fallback");
+  Expect(TriggerModeToString(TriggerMode::Tap) == "tap", "TriggerModeToString tap");
+  Expect(TriggerModeToString(TriggerMode::Hold) == "hold", "TriggerModeToString hold");
+  Expect(TriggerModeToString(TriggerMode::Both) == "both", "TriggerModeToString both");
+}
+
+void TestHotkeyParsing() {
+  const auto alt_r = ParseHotkey("Alt_R");
+  Expect(alt_r.has_value() && alt_r->modifiers == HotkeyModifier::kNone &&
+             IsModifierKeysym(alt_r->keysym),
+         "Alt_R parses as standalone modifier");
+  Expect(FormatHotkey(alt_r->keysym, HotkeyModifier::kControl) == "Alt_R",
+         "Standalone modifier formatting omits self/prefix modifiers");
+
+  const auto combo = ParseHotkey("Ctrl+space");
+  Expect(combo.has_value() && combo->modifiers == HotkeyModifier::kControl &&
+             !IsModifierKeysym(combo->keysym),
+         "Ctrl+space parses with Control modifier");
+  Expect(NormalizeHotkeySpec("Ctrl+space") == std::optional<std::string>("Control+space"),
+         "Ctrl+space normalizes to Control+space");
+  Expect(!ParseHotkey("Ctrl+Space").has_value(), "Capitalized Space is rejected by XKB");
+  Expect(!ParseHotkey("BadMod+a").has_value(), "Unknown modifier is rejected");
+  Expect(!ParseHotkey("").has_value(), "Empty hotkey spec is rejected");
+
+  Expect(NormalizeHotkeySpec("Page_Up") == std::optional<std::string>("Page_Up"),
+         "Prior alias formats back as Page_Up");
+  Expect(NormalizeHotkeySpec("KP_Page_Down") == std::optional<std::string>("KP_Page_Down"),
+         "KP_Next alias formats back as KP_Page_Down");
+
+  const auto menu = ParseHotkey("Menu");
+  Expect(menu.has_value() && menu->keysym == 0xff67 && !IsModifierKeysym(menu->keysym),
+         "Menu key parses as non-modifier keysym 0xff67");
+  const auto xf86_menu = ParseHotkey("XF86MenuKB");
+  Expect(xf86_menu.has_value() && xf86_menu->keysym == 0x1008ff65,
+         "XF86MenuKB parses via xkbcommon");
 }
 
 void TestPaletteUtils() {
@@ -238,6 +283,7 @@ void TestPaletteSession() {
 
 int main() {
   TestTapHold();
+  TestHotkeyParsing();
   TestPaletteUtils();
   TestPreeditFormatting();
   TestPaletteSession();
