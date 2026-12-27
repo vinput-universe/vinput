@@ -240,23 +240,25 @@
     </message>
     <message>
         <location filename="../src/gui/app/mainwindow.cpp" line="56"/>
-        <source>Control</source>
-        <translation>控制</translation>
+        <source>General</source>
+        <translation>常规</translation>
+    </message>
+    <message>
+        <source>Recognition</source>
+        <translation>语音识别</translation>
+    </message>
+    <message>
+        <source>Post-processing</source>
+        <translation>后处理</translation>
+    </message>
+    <message>
+        <source>Extensions</source>
+        <translation>扩展</translation>
     </message>
     <message>
         <location filename="../src/gui/app/mainwindow.cpp" line="57"/>
         <source>Resources</source>
         <translation>资源</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/app/mainwindow.cpp" line="58"/>
-        <source>LLM</source>
-        <translation>LLM</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/app/mainwindow.cpp" line="60"/>
-        <source>Hotwords</source>
-        <translation>热词</translation>
     </message>
     <message>
         <location filename="../src/gui/app/mainwindow.cpp" line="70"/>
@@ -731,6 +733,196 @@
     <message>
         <source>Window:</source>
         <translation>窗口：</translation>
+    </message>
+</context>
+<context>
+    <name>vinput::gui::RecognitionPage</name>
+    <message>
+        <source>(not set)</source>
+        <translation>（未设置）</translation>
+    </message>
+    <message>
+        <source>configured</source>
+        <translation>已配置</translation>
+    </message>
+    <message>
+        <source>effective</source>
+        <translation>已生效</translation>
+    </message>
+    <message>
+        <source>loading</source>
+        <translation>加载中</translation>
+    </message>
+    <message>
+        <source>reload failed</source>
+        <translation>重载失败</translation>
+    </message>
+    <message>
+        <source>&lt;b&gt;ASR Providers&lt;/b&gt;</source>
+        <translation>&lt;b&gt;ASR 提供商&lt;/b&gt;</translation>
+    </message>
+    <message>
+        <source>Edit</source>
+        <translation>编辑</translation>
+    </message>
+    <message>
+        <source>Activate</source>
+        <translation>激活</translation>
+    </message>
+    <message>
+        <source>Trim silence (VAD)</source>
+        <translation>裁剪静音（VAD）</translation>
+    </message>
+    <message>
+        <source>Use voice activity detection to trim leading/trailing silence.</source>
+        <translation>使用语音活动检测裁剪首尾静音。</translation>
+    </message>
+    <message>
+        <source>&lt;b&gt;Hotwords&lt;/b&gt;</source>
+        <translation>&lt;b&gt;热词&lt;/b&gt;</translation>
+    </message>
+    <message>
+        <source>Warning</source>
+        <translation>警告</translation>
+    </message>
+    <message>
+        <source>Config saved, but failed to reload ASR backend: %1</source>
+        <translation>配置已保存，但重新加载 ASR 后端失败：%1</translation>
+    </message>
+    <message>
+        <source>Error</source>
+        <translation>错误</translation>
+    </message>
+    <message>
+        <source>Failed to load configuration: %1</source>
+        <translation>加载配置失败：%1</translation>
+    </message>
+    <message>
+        <source>Provider not found.</source>
+        <translation>未找到提供商。</translation>
+    </message>
+    <message>
+        <source>Edit ASR Provider</source>
+        <translation>编辑 ASR 提供商</translation>
+    </message>
+    <message>
+        <source>Configuration is corrupted or unreadable: %1</source>
+        <translation>配置文件已损坏或不可读：%1</translation>
+    </message>
+    <message>
+        <source>Failed to save config.</source>
+        <translation>保存配置失败。</translation>
+    </message>
+</context>
+<context>
+    <name>vinput::gui::ExtensionsPage</name>
+    <message>
+        <source>Stopped</source>
+        <translation>已停止</translation>
+    </message>
+    <message>
+        <source>Running (%1)</source>
+        <translation>运行中 (%1)</translation>
+    </message>
+    <message>
+        <source>Running</source>
+        <translation>运行中</translation>
+    </message>
+    <message>
+        <source>[Trigger]</source>
+        <translation>[触发器]</translation>
+    </message>
+    <message>
+        <source>[Receiver]</source>
+        <translation>[接收器]</translation>
+    </message>
+    <message>
+        <source>Enabled</source>
+        <translation>已启用</translation>
+    </message>
+    <message>
+        <source>Disabled</source>
+        <translation>已禁用</translation>
+    </message>
+    <message>
+        <source>&lt;b&gt;Client Processes&lt;/b&gt;</source>
+        <translation>&lt;b&gt;客户端进程&lt;/b&gt;</translation>
+    </message>
+    <message>
+        <source>Type</source>
+        <translation>类型</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>名称</translation>
+    </message>
+    <message>
+        <source>Status</source>
+        <translation>状态</translation>
+    </message>
+    <message>
+        <source>Autostart</source>
+        <translation>自动启动</translation>
+    </message>
+    <message>
+        <source>Start</source>
+        <translation>启动</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>停止</translation>
+    </message>
+    <message>
+        <source>Edit</source>
+        <translation>编辑</translation>
+    </message>
+    <message>
+        <source>Start with daemon</source>
+        <translation>随守护进程启动</translation>
+    </message>
+    <message>
+        <source>Automatically start this client when the daemon starts.</source>
+        <translation>守护进程启动时自动启动此客户端。</translation>
+    </message>
+    <message>
+        <source>Failed to start client: %1</source>
+        <translation>启动客户端失败：%1</translation>
+    </message>
+    <message>
+        <source>Failed to stop client: %1</source>
+        <translation>停止客户端失败：%1</translation>
+    </message>
+    <message>
+        <source>Warning</source>
+        <translation>警告</translation>
+    </message>
+    <message>
+        <source>Error</source>
+        <translation>错误</translation>
+    </message>
+    <message>
+        <source>Failed to load configuration: %1</source>
+        <translation>加载配置失败：%1</translation>
+    </message>
+    <message>
+        <source>Client not found.</source>
+        <translation>未找到该客户端。</translation>
+    </message>
+    <message>
+        <source>Edit Trigger</source>
+        <translation>编辑触发器</translation>
+    </message>
+    <message>
+        <source>Edit Receiver</source>
+        <translation>编辑接收器</translation>
+    </message>
+    <message>
+        <source>Configuration is corrupted or unreadable: %1</source>
+        <translation>配置文件已损坏或不可读：%1</translation>
+    </message>
+    <message>
+        <source>Failed to save config.</source>
+        <translation>保存配置失败。</translation>
     </message>
 </context>
 <context>
