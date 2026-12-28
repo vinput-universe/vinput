@@ -200,6 +200,9 @@ bool SessionLane::IsIdle() const noexcept {
 }
 
 vinput::daemon::audio::AudioInputSource* SessionLane::ActiveAudioSource() const noexcept {
+  if (attempt_.capture_readiness == CaptureReadiness::External) {
+    return nullptr;
+  }
   return attempt_.audio_source != nullptr ? attempt_.audio_source.get() : deps_.audio_source;
 }
 
@@ -240,7 +243,8 @@ bool SessionLane::BeginAudioCapture(vinput::daemon::audio::AudioInputSource* sou
 DbusService::MethodResult
 SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
                    const std::string& capture_device, const std::string& default_scene_id,
-                   std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override) {
+                   std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override,
+                   std::optional<int64_t> continuous_start_ms) {
   if (auto rejected = CheckWorkerAdmission()) {
     return std::move(*rejected);
   }
@@ -269,7 +273,8 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
   }
 
   std::string capture_error;
-  if (!BeginAudioCapture(active_source, session_id, target, is_command, &capture_error)) {
+  if (!continuous_start_ms &&
+      !BeginAudioCapture(active_source, session_id, target, is_command, &capture_error)) {
     return DbusService::MethodResult::Failure(capture_error);
   }
 
@@ -284,6 +289,11 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
   attempt_.audio_source = std::move(audio_source_override);
   attempt_.start_received_at = start_at;
   attempt_.connect_returned_at = Clock::now();
+  if (continuous_start_ms) {
+    attempt_.capture_readiness = CaptureReadiness::External;
+    attempt_.audio_time =
+        vinput::client::AudioTimeRange{*continuous_start_ms, *continuous_start_ms};
+  }
   phase_ = LanePhase::Starting;
 
   if (ime && settings.global.duckOutputWhileRecording && deps_.output_ducker != nullptr) {
@@ -683,12 +693,24 @@ void SessionLane::HandleWorkerCompleted(WorkerCompletedEvent& ev) {
   TransitionToIdle(true);
 }
 
-void SessionLane::DrainIncomingAudio() {
-  auto* source = ActiveAudioSource();
-  if (source == nullptr) {
-    return;
+bool SessionLane::PushContinuousAudio(const vinput::client::StartCommand& command, int64_t start_ms,
+                                      std::span<const int16_t> pcm) {
+  if (IsIdle() &&
+      !Start(false, command.mode == "command", command.selected_text, {}, {}, nullptr, start_ms)
+           .ok) {
+    return false;
   }
-  source->DrainAvailable([this](std::span<const int16_t> pcm) { HandleIncomingPcm(pcm); });
+  audio_buffer_.Append(pcm);
+  auto& range = *attempt_.audio_time;
+  range.end_ms = range.start_ms + static_cast<int64_t>(audio_buffer_.TotalSampleCount() / 16);
+  DrainIncomingAudio();
+  return !IsIdle();
+}
+
+void SessionLane::DrainIncomingAudio() {
+  if (auto* source = ActiveAudioSource()) {
+    source->DrainAvailable([this](std::span<const int16_t> pcm) { HandleIncomingPcm(pcm); });
+  }
   if (phase_ == LanePhase::Recording) {
     if (!UsesBufferedDelivery(attempt_.backend)) {
       FlushStreamingChunks();
@@ -910,15 +932,18 @@ std::size_t SessionLane::DrainTailOnStop() {
 }
 
 void SessionLane::FinishCaptureAndSubmitOrDiscard() {
-  // Translate both steady-clock stamps with one epoch anchor before any inference.
-  const auto now = Clock::now();
-  const auto end = attempt_.stop_at.value_or(now);
-  const auto start = attempt_.first_buffer_at.value_or(attempt_.connect_returned_at.value_or(end));
-  const auto end_ms =
-      vinput::time::CurrentUnixTimestampMs() - vinput::time::MillisecondsBetween(end, now);
-  attempt_.audio_time = vinput::client::AudioTimeRange{
-      .start_ms = end_ms - vinput::time::MillisecondsBetween(std::min(start, end), end),
-      .end_ms = end_ms};
+  if (!attempt_.audio_time) {
+    // Translate both steady-clock stamps with one epoch anchor before any inference.
+    const auto now = Clock::now();
+    const auto end = attempt_.stop_at.value_or(now);
+    const auto start =
+        attempt_.first_buffer_at.value_or(attempt_.connect_returned_at.value_or(end));
+    const auto end_ms =
+        vinput::time::CurrentUnixTimestampMs() - vinput::time::MillisecondsBetween(end, now);
+    attempt_.audio_time = vinput::client::AudioTimeRange{
+        .start_ms = end_ms - vinput::time::MillisecondsBetween(std::min(start, end), end),
+        .end_ms = end_ms};
+  }
   const std::size_t dropped_samples = DrainTailOnStop();
   RestoreDuckerIfNeeded();
 

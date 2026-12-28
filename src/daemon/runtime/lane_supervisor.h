@@ -40,6 +40,8 @@ struct LaneSupervisorOptions {
   ClientSendToFn client_send_to;
   std::shared_ptr<vinput::daemon::audio::VolumeControlAdapter> volume_adapter;
   std::chrono::milliseconds first_buffer_ready_timeout{1500};
+  std::string vad_model_path = VINPUT_VAD_MODEL_PATH;
+  std::function<bool(std::string_view)> client_is_running = {};
 };
 
 // Owns and coordinates the primary IME SessionLane, per-client headless SessionLanes,
@@ -92,11 +94,13 @@ private:
     vinput::client::ClientCommand command;
   };
 
+  struct ContinuousCapture;
   struct ManagedLane {
     std::string client_id;
     std::unique_ptr<vinput::daemon::audio::AudioInputSource> owned_capture;
     std::unique_ptr<LaneEventSink> sink;
     std::unique_ptr<SessionLane> lane;
+    std::shared_ptr<ContinuousCapture> continuous;
   };
 
   class PrimaryImeSink;
@@ -114,7 +118,11 @@ private:
                              const vinput::client::ClientCommand& command);
   static void DispatchCommandToLane(SessionLane& lane,
                                     const vinput::client::ClientCommand& command);
-  SessionLane* GetOrCreateHeadlessLane(std::string_view client_id);
+  ManagedLane* GetOrCreateHeadlessLane(std::string_view client_id);
+  void DispatchHeadless(ManagedLane& managed, const vinput::client::ClientCommand& command);
+  bool SyncContinuousCapture(ManagedLane& managed);
+  void PumpContinuous(ManagedLane& managed);
+  static void FailContinuous(ManagedLane& managed);
   void ReclaimIdleStreamLanes();
 
   DbusService* dbus_ = nullptr;

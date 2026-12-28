@@ -647,10 +647,112 @@ void TestPrimaryImeStatusAndClientBroadcastSequence() {
   }
 }
 
+void TestContinuousHeadless(AudioDeliveryMode delivery) {
+  MockAudioInputSource primary;
+  MockAudioInputSource* mic = nullptr;
+  std::atomic<int> sessions{0};
+  std::vector<std::string> commits;
+  LaneSupervisorOptions opts;
+  opts.load_config = [] { return MakeConfig(false); };
+  bool running = true;
+  opts.client_is_running = [&](std::string_view) { return running; };
+  opts.vad_model_path.clear(); // Use deterministic RMS input in both build variants.
+  opts.create_headless_capture = [&](std::string*) {
+    auto source = std::make_unique<MockAudioInputSource>();
+    mic = source.get();
+    return source;
+  };
+  opts.create_asr_session = [&](const CoreConfig&, BackendDescriptor* desc, std::string*,
+                                const std::function<void()>&) {
+    ++sessions;
+    desc->capabilities.audio_delivery_mode = delivery;
+    return std::make_unique<FakeSession>("caption");
+  };
+  opts.run_postprocess = [](const PostprocessRequest& req, const CoreConfig&,
+                            const std::function<void()>&, const std::atomic<bool>*) {
+    RecognitionPipelineResult result;
+    result.payload.commitText = req.text;
+    return result;
+  };
+  opts.client_broadcast = [](std::string_view) {};
+  opts.client_send_to = [&](std::string_view id, std::string_view line) {
+    TEST_ASSERT(id == "captions");
+    if (line.find(R"("type":"committed")") != std::string_view::npos) {
+      commits.emplace_back(line);
+    }
+    return true;
+  };
+  LaneSupervisor supervisor(&primary, nullptr, nullptr, nullptr, std::move(opts));
+  const auto send = [&](std::string_view line) {
+    supervisor.EnqueueClientLine("captions", line);
+    supervisor.FlushDeferredActions();
+  };
+  const auto wait_for = [&](std::size_t count) {
+    for (int i = 0; i < 200 && commits.size() < count; ++i) {
+      supervisor.FlushDeferredActions();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    TEST_ASSERT(commits.size() == count);
+  };
+
+  constexpr auto start =
+      R"({"type":"start","ime":false,"continuous":true,"capture_device":"test"})";
+  send(start);
+  TEST_ASSERT(mic && mic->IsRecording() && mic->LastTarget() == "test");
+  const std::vector<int16_t> silence(19200, 0);
+  const std::vector<int16_t> voice(16000, 2048);
+  mic->PushSamples(silence);
+  supervisor.FlushDeferredActions();
+  TEST_ASSERT(sessions == 0 && supervisor.GetHeadlessLaneStatus("captions") == "idle");
+
+  // One drain, two complete utterances. Neither result may depend on worker speed.
+  for (int i = 0; i < 2; ++i) {
+    mic->PushSamples(voice);
+    mic->PushSamples(silence);
+  }
+  wait_for(2);
+  TEST_ASSERT(sessions == 2 && mic->IsRecording());
+  const auto stamp = [](const std::string& line, const std::string& key) {
+    const auto at = line.find(key);
+    TEST_ASSERT(at != std::string::npos);
+    return std::stoll(line.substr(at + key.size()));
+  };
+  const auto end = stamp(commits[0], R"("end_ms":)");
+  TEST_ASSERT(end - stamp(commits[0], R"("start_ms":)") == 2500);
+  TEST_ASSERT(stamp(commits[1], R"("start_ms":)") == end);
+  TEST_ASSERT(stamp(commits[1], R"("end_ms":)") == end + 2200);
+
+  mic->PushSamples(voice);
+  supervisor.FlushDeferredActions();
+  TEST_ASSERT(supervisor.StartRecording().ok);
+  supervisor.FlushDeferredActions();
+  TEST_ASSERT(!mic->IsRecording() && mic->PushSamples(voice) == 0);
+  TEST_ASSERT(supervisor.CancelOperation(false).ok);
+  wait_for(3);
+  TEST_ASSERT(mic->IsRecording());
+
+  mic->PushSamples(voice);
+  send(R"({"type":"stop","ime":false})");
+  wait_for(4);
+  TEST_ASSERT(!mic->IsRecording());
+  send(start);
+  TEST_ASSERT(mic->IsRecording());
+  mic->PushSamples(voice);
+  supervisor.FlushDeferredActions();
+  send(R"({"type":"cancel","ime":false})");
+  TEST_ASSERT(!mic->IsRecording() && commits.size() == 4);
+  send(start);
+  running = false;
+  supervisor.FlushDeferredActions();
+  TEST_ASSERT(supervisor.HeadlessLaneCount() == 0);
+}
+
 } // namespace
 
 int main() {
   std::printf("Running test_lane_supervisor...\n");
+  TestContinuousHeadless(AudioDeliveryMode::Buffered);
+  TestContinuousHeadless(AudioDeliveryMode::Chunked);
   TestMultiLaneIsolationAndConcurrentEnqueue();
   TestTranscribeStreamAndAutoReclaim();
   TestImeStreamHandoff();

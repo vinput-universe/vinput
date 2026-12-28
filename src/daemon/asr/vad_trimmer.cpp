@@ -185,6 +185,20 @@ std::vector<std::vector<float>> VadTrimmer::Segment(const std::vector<float>& sa
   return final_segments;
 }
 
+bool VadTrimmer::AcceptWindow(std::span<const float> samples) {
+  const std::scoped_lock lock(mutex_);
+  vad_->AcceptWaveform(samples.data(), static_cast<int32_t>(samples.size()));
+  while (!vad_->Empty()) {
+    vad_->Pop();
+  }
+  return vad_->Detected();
+}
+
+void VadTrimmer::Reset() {
+  const std::scoped_lock lock(mutex_);
+  vad_->Reset();
+}
+
 bool VadTrimmer::Available() const {
   const std::scoped_lock lock(mutex_);
   return vad_.has_value() && vad_->Valid();

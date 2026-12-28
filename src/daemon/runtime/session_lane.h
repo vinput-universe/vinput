@@ -82,7 +82,10 @@ public:
   DbusService::MethodResult
   Start(bool ime, bool is_command, const std::string& selected_text = {},
         const std::string& capture_device = {}, const std::string& default_scene_id = {},
-        std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override = nullptr);
+        std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override = nullptr,
+        std::optional<int64_t> continuous_start_ms = std::nullopt);
+  bool PushContinuousAudio(const vinput::client::StartCommand& command, int64_t start_ms,
+                           std::span<const int16_t> pcm);
   DbusService::MethodResult Stop(bool ime, const std::string& scene_id);
   DbusService::MethodResult Cancel(bool ime, bool commit_raw_text);
   DbusService::MethodResult InjectText(bool ime, vinput::client::InjectStage stage,
@@ -126,6 +129,7 @@ private:
   enum class CaptureReadiness : std::uint8_t {
     Waiting,
     FirstBuffer,
+    External,
     TimedOut,
     Eof,
   };

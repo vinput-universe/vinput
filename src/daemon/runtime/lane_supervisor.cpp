@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <deque>
 #include <fmt/printf.h>
@@ -12,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <sys/eventfd.h>
@@ -29,6 +31,7 @@
 #include "common/i18n.h"
 #include "common/notify/notification_bridge.h"
 #include "common/utils/debug_log.h"
+#include "common/utils/time_utils.h"
 #include "common/utils/unique_fd.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
@@ -38,6 +41,7 @@
 #include "daemon/audio/fd_stream_audio_source.h"
 #include "daemon/audio/output_ducker.h"
 #include "daemon/notify/desktop_notification_sender.h"
+#include "daemon/runtime/continuous_caption_gate.h"
 #include "daemon/runtime/dbus_service.h"
 #include "daemon/runtime/lane_event_sink.h"
 #include "daemon/runtime/recognition_pipeline.h"
@@ -179,6 +183,9 @@ void PopulateDefaultOptions(LaneSupervisorOptions& options,
   }
   if (!options.create_headless_capture) {
     options.create_headless_capture = CreateDefaultAudioCapture;
+  }
+  if (!options.client_is_running) {
+    options.client_is_running = vinput::client::IsRunning;
   }
   if (!options.client_broadcast) {
     options.client_broadcast = [](std::string_view line) { vinput::client::Broadcast(line); };
@@ -564,6 +571,10 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
                                            const vinput::client::ClientCommand& command) {
   const bool is_ime = std::visit([](const auto& cmd) { return cmd.ime; }, command);
   if (is_ime || client_id.empty()) {
+    if (const auto* start = std::get_if<vinput::client::StartCommand>(&command);
+        start && start->continuous) {
+      return;
+    }
     // Stateless injections belong to the desktop, never to a pipe's private StreamEvent feed.
     const auto* inject = std::get_if<vinput::client::InjectCommand>(&command);
     if (inject != nullptr && SessionLane::IsImmediateInject(inject->stage, inject->scene)) {
@@ -575,18 +586,17 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
     return;
   }
 
-  SessionLane* lane = GetOrCreateHeadlessLane(client_id);
-  if (lane != nullptr) {
-    DispatchCommandToLane(*lane, command);
+  if (auto* managed = GetOrCreateHeadlessLane(client_id)) {
+    DispatchHeadless(*managed, command);
   }
 }
 
-SessionLane* LaneSupervisor::GetOrCreateHeadlessLane(std::string_view client_id) {
+LaneSupervisor::ManagedLane* LaneSupervisor::GetOrCreateHeadlessLane(std::string_view client_id) {
   if (shutting_down_.load(std::memory_order_acquire) || client_id.empty()) {
     return nullptr;
   }
   if (const auto it = headless_lanes_.find(client_id); it != headless_lanes_.end()) {
-    return it->second->lane.get();
+    return it->second.get();
   }
 
   const std::string key(client_id);
@@ -605,7 +615,146 @@ SessionLane* LaneSupervisor::GetOrCreateHeadlessLane(std::string_view client_id)
   managed->lane = std::make_unique<SessionLane>(
       MakeLaneDependencies(managed->owned_capture.get(), managed->sink.get(),
                            /*ducker=*/nullptr, /*warn_on_clipped_head=*/true));
-  return headless_lanes_.emplace(key, std::move(managed)).first->second->lane.get();
+  return headless_lanes_.emplace(key, std::move(managed)).first->second.get();
+}
+
+struct LaneSupervisor::ContinuousCapture {
+  ContinuousCapture(const vinput::client::StartCommand& start, const CoreConfig& settings)
+      : command(start), gate(static_cast<float>(settings.asr.inputGain)) {
+    if (command.capture_device.empty()) {
+      command.capture_device = settings.global.captureDevice;
+    }
+  }
+
+  vinput::client::StartCommand command;
+  ContinuousCaptionGate gate;
+  std::atomic<int64_t> epoch_ms{0};
+  std::atomic<bool> failed{false};
+  bool paused = true;
+  std::optional<std::string> stop_scene;
+};
+
+void LaneSupervisor::FailContinuous(ManagedLane& managed) {
+  managed.owned_capture->Abort();
+  managed.lane->AbortActiveAttempt();
+  managed.continuous.reset();
+  managed.sink->OnStatusChanged(vinput::dbus::Status::Error, false);
+}
+
+void LaneSupervisor::DispatchHeadless(ManagedLane& managed,
+                                      const vinput::client::ClientCommand& command) {
+  const auto* start = std::get_if<vinput::client::StartCommand>(&command);
+  if (!managed.continuous) {
+    if (!start || !start->continuous) {
+      DispatchCommandToLane(*managed.lane, command);
+      return;
+    }
+    if (!managed.lane->IsIdle()) {
+      return;
+    }
+    managed.continuous = std::make_shared<ContinuousCapture>(*start, options_.load_config());
+#if VINPUT_ENABLE_LOCAL_ASR
+    if (!options_.vad_model_path.empty() &&
+        !managed.continuous->gate.LoadSilero(options_.vad_model_path)) {
+      VLOG_ERROR("failed to initialize continuous VAD from {}", options_.vad_model_path);
+      FailContinuous(managed);
+    }
+#endif
+    return;
+  }
+
+  if (const auto* stop = std::get_if<vinput::client::StopCommand>(&command)) {
+    auto& capture = *managed.continuous;
+    if (!capture.paused && !capture.stop_scene) {
+      capture.gate.Append(managed.owned_capture->StopAndDrain());
+    }
+    capture.stop_scene = stop->scene;
+  } else if (std::holds_alternative<vinput::client::CancelCommand>(command)) {
+    managed.owned_capture->Abort();
+    managed.lane->AbortActiveAttempt();
+    managed.continuous.reset();
+  }
+}
+
+bool LaneSupervisor::SyncContinuousCapture(ManagedLane& managed) {
+  auto& lane = *managed.lane;
+  auto& source = *managed.owned_capture;
+  const auto capture = managed.continuous;
+  auto& gate = capture->gate;
+  const bool stopping = capture->stop_scene.has_value();
+  if (!primary_lane_->IsIdle() && !stopping) {
+    if (!capture->paused) {
+      source.Abort();
+      gate.Reset();
+      capture->paused = true;
+      if (lane.CurrentPhase() == LanePhase::Starting ||
+          lane.CurrentPhase() == LanePhase::Recording) {
+        lane.Stop(false, {});
+      }
+    }
+    return false;
+  }
+
+  if (capture->paused && !stopping) {
+    std::string error;
+    capture->epoch_ms = vinput::time::CurrentUnixTimestampMs();
+    const auto first = [capture](int64_t ns) {
+      capture->epoch_ms =
+          vinput::time::CurrentUnixTimestampMs() - (vinput::time::SteadyNowNs() - ns) / 1000000;
+    };
+    const auto fail = [capture](std::string_view message) {
+      VLOG_ERROR("continuous capture failed: {}", message);
+      capture->failed = true;
+    };
+    if (!source.Begin(capture->command.capture_device, first, fail, &error)) {
+      VLOG_ERROR("continuous capture failed: {}", error);
+      FailContinuous(managed);
+      return false;
+    }
+    capture->paused = false;
+  }
+
+  return true;
+}
+
+void LaneSupervisor::PumpContinuous(ManagedLane& managed) {
+  if (!SyncContinuousCapture(managed)) {
+    return;
+  }
+  auto& lane = *managed.lane;
+  auto& source = *managed.owned_capture;
+  const auto capture = managed.continuous;
+  auto& gate = capture->gate;
+  const bool stopping = capture->stop_scene.has_value();
+  // While Finish/postprocessing runs the existing capture ring holds new audio.
+  if (lane.CurrentPhase() != LanePhase::Idle && lane.CurrentPhase() != LanePhase::Starting &&
+      lane.CurrentPhase() != LanePhase::Recording) {
+    return;
+  }
+  if (gate.Speaking() && lane.IsIdle()) {
+    // The active session failed while the detector was still inside the utterance.
+    FailContinuous(managed);
+    return;
+  }
+  auto chunk = gate.Take(stopping);
+  if (!stopping && chunk.pcm.empty()) {
+    source.DrainAvailable([&gate](std::span<const int16_t> pcm) { gate.Append(pcm); });
+    chunk = gate.Take();
+  }
+  if (capture->failed || source.DroppedSamples() > 0) {
+    FailContinuous(managed);
+    return;
+  }
+  if (!chunk.pcm.empty() &&
+      !lane.PushContinuousAudio(capture->command, capture->epoch_ms + chunk.offset_ms, chunk.pcm)) {
+    FailContinuous(managed);
+    return;
+  }
+  if (chunk.finished) {
+    lane.Stop(false, capture->stop_scene.value_or(""));
+  } else if (stopping) {
+    managed.continuous.reset();
+  }
 }
 
 void LaneSupervisor::ReclaimIdleStreamLanes() {
@@ -625,10 +774,17 @@ void LaneSupervisor::FlushDeferredActions() {
   DrainClientCommands();
 
   primary_lane_->ProcessPendingEvents();
+  // A receiver can exit without StopClient. Release its microphone even in silence.
+  std::erase_if(headless_lanes_, [this](const auto& entry) {
+    return entry.second->continuous && !options_.client_is_running(entry.first);
+  });
   for (const auto& [id, managed] : headless_lanes_) {
     (void)id;
     if (managed && managed->lane) {
       managed->lane->ProcessPendingEvents();
+      if (managed->continuous) {
+        PumpContinuous(*managed);
+      }
     }
   }
   for (const auto& [id, managed] : stream_lanes_) {

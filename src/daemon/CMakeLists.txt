@@ -43,6 +43,7 @@ add_library(
   audio/fd_stream_audio_source.cpp
   audio/output_ducker.cpp
   notify/desktop_notification_sender.cpp
+  runtime/continuous_caption_gate.cpp
   runtime/dbus_service.cpp
   runtime/lane_supervisor.cpp
   runtime/recognition_pipeline.cpp

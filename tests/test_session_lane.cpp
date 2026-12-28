@@ -604,6 +604,7 @@ void TestInjectTextConcurrencyAndPostprocessCancel() {
   TEST_ASSERT(lane.IsIdle());
   TEST_ASSERT(sink.Results().size() == 1);
   TEST_ASSERT(sink.Results()[0].first.commitText == "raw text");
+  TEST_ASSERT(!sink.last_audio.has_value());
 }
 
 void TestStreamErrorAndShutdownInterrupt() {
