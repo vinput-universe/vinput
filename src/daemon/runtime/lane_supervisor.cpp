@@ -47,6 +47,8 @@
 #include "daemon/runtime/recognition_pipeline.h"
 #include "daemon/runtime/session_lane.h"
 
+#include "config.h"
+
 namespace vinput::daemon::runtime {
 
 namespace {
@@ -572,7 +574,7 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
   const bool is_ime = std::visit([](const auto& cmd) { return cmd.ime; }, command);
   if (is_ime || client_id.empty()) {
     if (const auto* start = std::get_if<vinput::client::StartCommand>(&command);
-        start && start->continuous) {
+        start != nullptr && start->continuous) {
       return;
     }
     // Stateless injections belong to the desktop, never to a pipe's private StreamEvent feed.
@@ -619,8 +621,8 @@ LaneSupervisor::ManagedLane* LaneSupervisor::GetOrCreateHeadlessLane(std::string
 }
 
 struct LaneSupervisor::ContinuousCapture {
-  ContinuousCapture(const vinput::client::StartCommand& start, const CoreConfig& settings)
-      : command(start), gate(static_cast<float>(settings.asr.inputGain)) {
+  ContinuousCapture(vinput::client::StartCommand start, const CoreConfig& settings)
+      : command(std::move(start)), gate(static_cast<float>(settings.asr.inputGain)) {
     if (command.capture_device.empty()) {
       command.capture_device = settings.global.captureDevice;
     }
@@ -650,7 +652,7 @@ struct LaneSupervisor::ContinuousCapture {
       current.pcm.insert(current.pcm.end(), chunk.pcm.begin(), chunk.pcm.end());
       current.finished = chunk.finished;
       queued_samples += chunk.pcm.size();
-      while (queued_samples > 30 * 16000) {
+      while (queued_samples > std::size_t{30} * 16000) {
         VLOG_WARN("continuous recognition backlog exceeded 30 seconds, dropping oldest utterance");
         queued_samples -= pending.front().pcm.size();
         pending.pop_front();
@@ -680,7 +682,7 @@ void LaneSupervisor::DispatchHeadless(ManagedLane& managed,
                                       const vinput::client::ClientCommand& command) {
   const auto* start = std::get_if<vinput::client::StartCommand>(&command);
   if (!managed.continuous) {
-    if (!start || !start->continuous) {
+    if (start == nullptr || !start->continuous) {
       DispatchCommandToLane(*managed.lane, command);
       return;
     }
@@ -727,8 +729,8 @@ bool LaneSupervisor::SyncContinuousCapture(ManagedLane& managed) {
     std::string error;
     capture->epoch_ms = vinput::time::CurrentUnixTimestampMs();
     const auto first = [capture](int64_t ns) {
-      capture->epoch_ms =
-          vinput::time::CurrentUnixTimestampMs() - (vinput::time::SteadyNowNs() - ns) / 1000000;
+      const auto delay_ms = (vinput::time::SteadyNowNs() - ns) / 1000000;
+      capture->epoch_ms = vinput::time::CurrentUnixTimestampMs() - delay_ms;
     };
     const auto fail = [capture](std::string_view message) {
       VLOG_ERROR("continuous capture failed: {}", message);

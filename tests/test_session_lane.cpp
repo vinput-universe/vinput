@@ -74,12 +74,15 @@ public:
 
   void OnRecognitionResult(const vinput::result::Payload& payload, bool ime,
                            std::optional<vinput::client::AudioTimeRange> audio) override {
-    last_audio = audio;
     const std::scoped_lock lock(mutex_);
+    last_audio_ = audio;
     results_.emplace_back(payload, ime);
   }
 
-  std::optional<vinput::client::AudioTimeRange> last_audio;
+  [[nodiscard]] std::optional<vinput::client::AudioTimeRange> LastAudio() const {
+    const std::scoped_lock lock(mutex_);
+    return last_audio_;
+  }
 
   void OnNotification(const vinput::notify::Notification& notification) override {
     const std::scoped_lock lock(mutex_);
@@ -117,6 +120,7 @@ private:
   std::vector<std::pair<vinput::dbus::Status, bool>> statuses_;
   std::vector<std::pair<std::string, bool>> partials_;
   std::vector<std::pair<vinput::result::Payload, bool>> results_;
+  std::optional<vinput::client::AudioTimeRange> last_audio_;
   std::vector<vinput::notify::Notification> notifications_;
 };
 
@@ -333,10 +337,9 @@ void TestReadinessGatingAndSampleOrdering() {
 
   const std::scoped_lock lock(session_state->mutex);
   TEST_ASSERT(session_state->finished);
-  TEST_ASSERT(sink.last_audio.has_value());
-  TEST_ASSERT(sink.last_audio->start_ms >= before_audio - 1);
-  TEST_ASSERT(sink.last_audio->end_ms >= sink.last_audio->start_ms);
-  TEST_ASSERT(sink.last_audio->end_ms - sink.last_audio->start_ms == 8650 / 16);
+  const auto audio = sink.LastAudio();
+  TEST_ASSERT(audio && audio->start_ms >= before_audio - 1);
+  TEST_ASSERT(audio && audio->end_ms - audio->start_ms == 8650 / 16);
   TEST_ASSERT(session_state->received_pcm.size() == 8650);
   for (std::size_t i = 0; i < 8650; ++i) {
     TEST_ASSERT(session_state->received_pcm[i] == static_cast<int16_t>(i + 1));
@@ -385,7 +388,8 @@ void TestFastReleaseBeforeFirstBuffer() {
   TEST_ASSERT(sink.HasStatus(vinput::dbus::Status::Stopping));
   TEST_ASSERT(sink.HasStatus(vinput::dbus::Status::Inferring));
   TEST_ASSERT(sink.Results().size() == 1);
-  TEST_ASSERT(sink.last_audio && sink.last_audio->end_ms - sink.last_audio->start_ms == 8500 / 16);
+  const auto audio = sink.LastAudio();
+  TEST_ASSERT(audio && audio->end_ms - audio->start_ms == 8500 / 16);
 }
 
 void TestReadinessTimeoutFallback() {
@@ -605,7 +609,7 @@ void TestInjectTextConcurrencyAndPostprocessCancel() {
   TEST_ASSERT(lane.IsIdle());
   TEST_ASSERT(sink.Results().size() == 1);
   TEST_ASSERT(sink.Results()[0].first.commitText == "raw text");
-  TEST_ASSERT(!sink.last_audio.has_value());
+  TEST_ASSERT(!sink.LastAudio().has_value());
 }
 
 void TestStreamErrorAndShutdownInterrupt() {

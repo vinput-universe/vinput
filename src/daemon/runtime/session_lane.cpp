@@ -292,8 +292,8 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
   attempt_.connect_returned_at = Clock::now();
   if (continuous_start_ms) {
     attempt_.capture_readiness = CaptureReadiness::External;
-    attempt_.audio_time =
-        vinput::client::AudioTimeRange{*continuous_start_ms, *continuous_start_ms};
+    attempt_.audio_time = vinput::client::AudioTimeRange{.start_ms = *continuous_start_ms,
+                                                         .end_ms = *continuous_start_ms};
   }
   phase_ = LanePhase::Starting;
 
@@ -701,6 +701,9 @@ bool SessionLane::PushContinuousAudio(const vinput::client::StartCommand& comman
            .ok) {
     return false;
   }
+  if (!attempt_.audio_time) {
+    return false;
+  }
   audio_buffer_.Append(pcm);
   auto& range = *attempt_.audio_time;
   range.end_ms = range.start_ms + static_cast<int64_t>(audio_buffer_.TotalSampleCount() / 16);
@@ -954,7 +957,8 @@ void SessionLane::FinishCaptureAndSubmitOrDiscard() {
     const auto start_ms =
         vinput::time::CurrentUnixTimestampMs() - vinput::time::MillisecondsBetween(start, now);
     attempt_.audio_time = vinput::client::AudioTimeRange{
-        start_ms, start_ms + static_cast<int64_t>((total_samples + dropped_samples) / 16)};
+        .start_ms = start_ms,
+        .end_ms = start_ms + static_cast<int64_t>((total_samples + dropped_samples) / 16)};
   }
   LogHeadGapMetrics(total_samples, dropped_samples);
 

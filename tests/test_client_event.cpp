@@ -49,7 +49,8 @@ void TestSerializeCommittedEvent() {
       "Committed true mismatch");
 
   const auto timed = vinput::client::SerializeCommittedEvent(
-      payload, true, vinput::client::AudioTimeRange{1700000000000, 1700000001250});
+      payload, true,
+      vinput::client::AudioTimeRange{.start_ms = 1700000000000, .end_ms = 1700000001250});
   ExpectEq(timed, json.substr(0, json.size() - 1) +
                       R"(,"start_ms":1700000000000,"end_ms":1700000001250})");
 

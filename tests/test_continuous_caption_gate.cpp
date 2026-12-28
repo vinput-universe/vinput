@@ -6,6 +6,8 @@
 
 #include "daemon/runtime/continuous_caption_gate.h"
 
+#include "config.h"
+
 namespace {
 using vinput::daemon::runtime::ContinuousCaptionGate;
 

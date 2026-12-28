@@ -65,7 +65,7 @@ public:
   }
 
   bool Finish(std::string*) override {
-    if (finished_samples_) {
+    if (finished_samples_ != nullptr) {
       *finished_samples_ = sample_count_;
     }
     events_.push_back({RecognitionEventKind::FinalText, text_, {}});

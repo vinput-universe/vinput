@@ -9,6 +9,11 @@
 #include <string>
 #include <utility>
 
+#include "config.h"
+#if VINPUT_ENABLE_LOCAL_ASR
+#include "daemon/asr/vad_trimmer.h"
+#endif
+
 namespace vinput::daemon::runtime {
 namespace {
 constexpr std::size_t kSamplesPerMs = 16;
@@ -37,7 +42,9 @@ bool ContinuousCaptionGate::LoadSilero(const std::string& path) {
 #endif
 
 bool ContinuousCaptionGate::Detect(std::span<const int16_t> window) {
-  const auto scale = [this](int16_t s) { return std::clamp(s * gain_ / 32768.0F, -1.0F, 1.0F); };
+  const auto scale = [this](int16_t s) {
+    return std::clamp(static_cast<float>(s) * gain_ / 32768.0F, -1.0F, 1.0F);
+  };
 #if VINPUT_ENABLE_LOCAL_ASR
   if (silero_) {
     std::array<float, kSileroWindow> samples{};

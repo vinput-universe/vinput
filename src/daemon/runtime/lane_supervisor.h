@@ -41,7 +41,7 @@ struct LaneSupervisorOptions {
   std::shared_ptr<vinput::daemon::audio::VolumeControlAdapter> volume_adapter;
   std::chrono::milliseconds first_buffer_ready_timeout{1500};
   std::string vad_model_path = VINPUT_VAD_MODEL_PATH;
-  std::function<bool(std::string_view)> client_is_running = {};
+  std::function<bool(std::string_view)> client_is_running = nullptr;
 };
 
 // Owns and coordinates the primary IME SessionLane, per-client headless SessionLanes,
