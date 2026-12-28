@@ -21,7 +21,6 @@
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 #include "common/i18n.h"
-#include "common/notify/notification_bridge.h"
 #include "common/utils/debug_log.h"
 #include "common/utils/time_utils.h"
 
@@ -174,7 +173,7 @@ void ContinuousCaptionRunner::RequestCancel() {
 }
 
 void ContinuousCaptionRunner::Poll() {
-  if (capture_failed_.load(std::memory_order_acquire) && !failed_ && !stopped_) {
+  if (capture_failed_->load(std::memory_order_acquire) && !failed_ && !stopped_) {
     Fail("continuous audio capture failed");
   }
   if (capturing_) {

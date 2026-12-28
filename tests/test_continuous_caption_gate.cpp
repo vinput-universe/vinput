@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "daemon/runtime/continuous_caption_gate.h"
@@ -40,7 +41,7 @@ void TestPreRollAndRemainder() {
   Check(segs[0].start_sample == 11200 && segs[0].end_sample == 51200, __LINE__);
   Check(segs[0].pcm.size() == 40000, __LINE__);
   Check(segs[1].start_sample >= segs[0].end_sample, __LINE__);
-  Check(segs[1].end_sample == static_cast<int64_t>(pcm.size()), __LINE__);
+  Check(std::cmp_equal(segs[1].end_sample, pcm.size()), __LINE__);
   Check(!segs[0].discontinuous_before && !segs[1].discontinuous_before, __LINE__);
   Check(gate.Flush().empty(), __LINE__);
 }

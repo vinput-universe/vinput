@@ -4,7 +4,6 @@
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
-#include <cstdint>
 #include <cstring>
 #include <deque>
 #include <fmt/printf.h>
@@ -14,7 +13,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <sys/eventfd.h>
@@ -32,7 +30,6 @@
 #include "common/i18n.h"
 #include "common/notify/notification_bridge.h"
 #include "common/utils/debug_log.h"
-#include "common/utils/time_utils.h"
 #include "common/utils/unique_fd.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"

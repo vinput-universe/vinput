@@ -93,14 +93,14 @@ private:
   };
 
   struct ResultEvent {
-    vinput::result::Payload payload;
-    vinput::client::AudioTimeRange audio;
+    vinput::result::Payload payload{};
+    vinput::client::AudioTimeRange audio{};
   };
   struct StatusEvent {
     vinput::dbus::Status status = vinput::dbus::Status::Idle;
   };
   struct NotificationEvent {
-    vinput::notify::Notification notification;
+    vinput::notify::Notification notification{};
   };
   using OutboxEvent = std::variant<ResultEvent, StatusEvent, NotificationEvent>;
 

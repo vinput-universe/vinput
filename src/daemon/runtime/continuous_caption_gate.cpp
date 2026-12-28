@@ -93,9 +93,7 @@ ContinuousCaptionGate::Segment ContinuousCaptionGate::CloseUtterance(int64_t end
     buf_.erase(buf_.begin(), buf_.begin() + drop);
     buf_base_ = drop_to;
   }
-  if (scan_ < buf_base_) {
-    scan_ = buf_base_;
-  }
+  scan_ = std::max(scan_, buf_base_);
   utt_start_.reset();
   discontinuity_pending_ = false;
   ResetDetector();
