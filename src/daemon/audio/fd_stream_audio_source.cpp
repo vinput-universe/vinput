@@ -397,6 +397,10 @@ void FdStreamAudioSource::ResetDropCounters() noexcept {
   dropped_samples_.store(0, std::memory_order_relaxed);
 }
 
+std::size_t FdStreamAudioSource::TakeDroppedSamples() noexcept {
+  return dropped_samples_.exchange(0, std::memory_order_relaxed);
+}
+
 std::optional<long> FdStreamAudioSource::FirstBufferLatencyMs() const {
   return vinput::time::ElapsedMsFromNs(recording_armed_ns_.load(std::memory_order_acquire),
                                        first_buffer_ns_.load(std::memory_order_acquire));

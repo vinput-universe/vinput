@@ -637,28 +637,40 @@ bool LaneSupervisor::DispatchContinuousCommand(std::string_view client_id,
   }
   if (std::holds_alternative<vinput::client::CancelCommand>(command)) {
     RetireContinuousRunner(it);
+    if (const auto headless = headless_lanes_.find(client_id);
+        headless != headless_lanes_.end() && headless->second && headless->second->lane) {
+      DispatchCommandToLane(*headless->second->lane, command);
+    }
     return true;
   }
   if (const auto* inject = std::get_if<vinput::client::InjectCommand>(&command)) {
-    if (!SessionLane::IsImmediateInject(inject->stage, inject->scene)) {
-      return false;
-    }
-    if (options_.client_send_to) {
-      const std::string key(client_id);
-      if (inject->stage == vinput::client::InjectStage::Partial) {
-        options_.client_send_to(key, vinput::client::SerializePartialEvent(inject->text, false));
-      } else {
-        vinput::result::Payload payload;
-        payload.commitText = inject->text;
-        payload.candidates = {
-            {.text = inject->text, .source = vinput::result::kSourceRaw},
-        };
-        options_.client_send_to(
-            key, vinput::client::SerializeCommittedEvent(payload, /*ime=*/false, std::nullopt));
-      }
-    }
+    return HandleContinuousInject(client_id, *inject);
+  }
+  return true;
+}
+
+bool LaneSupervisor::HandleContinuousInject(std::string_view client_id,
+                                            const vinput::client::InjectCommand& inject) {
+  if (!SessionLane::IsImmediateInject(inject.stage, inject.scene)) {
+    return false;
+  }
+  if (!options_.client_send_to) {
     return true;
   }
+  if (inject.stage == vinput::client::InjectStage::Partial) {
+    options_.client_send_to(client_id, vinput::client::SerializePartialEvent(inject.text, false));
+    return true;
+  }
+  if (inject.text.empty()) {
+    return true;
+  }
+  vinput::result::Payload payload;
+  payload.commitText = inject.text;
+  payload.candidates = {
+      {.text = inject.text, .source = vinput::result::kSourceRaw},
+  };
+  options_.client_send_to(
+      client_id, vinput::client::SerializeCommittedEvent(payload, /*ime=*/false, std::nullopt));
   return true;
 }
 
@@ -673,6 +685,7 @@ bool LaneSupervisor::CanStartContinuousRunner(std::string_view client_id) {
   if (!existing->second || !existing->second->IsStopped() || !existing->second->HasFinished()) {
     return false;
   }
+  existing->second->Poll();
   continuous_runners_.erase(existing);
   return true;
 }
@@ -680,11 +693,13 @@ bool LaneSupervisor::CanStartContinuousRunner(std::string_view client_id) {
 void LaneSupervisor::StartContinuousRunner(std::string_view client_id,
                                            const vinput::client::StartCommand& command) {
   if (!CanStartContinuousRunner(client_id)) {
+    VLOG_WARN("continuous start ignored for '{}': previous runner is still active", client_id);
     return;
   }
   if (const auto it = headless_lanes_.find(client_id); it != headless_lanes_.end() && it->second &&
                                                        it->second->lane &&
                                                        !it->second->lane->IsIdle()) {
+    VLOG_WARN("continuous start ignored for '{}': headless lane is still busy", client_id);
     return;
   }
 
@@ -753,8 +768,9 @@ void LaneSupervisor::PollContinuousRunners() {
     }
     auto& runner = *it->second;
     runner.SetPaused(ime_active);
+    const bool finished = runner.HasFinished();
     runner.Poll();
-    if (runner.IsStopped() && runner.HasFinished()) {
+    if (runner.IsStopped() && finished) {
       it = continuous_runners_.erase(it);
       continue;
     }

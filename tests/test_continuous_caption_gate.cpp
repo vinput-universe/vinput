@@ -95,10 +95,18 @@ void TestDiscontinuityAndCeiling() {
   // A 480-sample drop closes the open utterance before the gap and flags the next one.
   auto after_gap = gate.Feed(voice, 16480);
   Check(after_gap.size() == 1 && after_gap[0].end_sample == 16000 &&
-            after_gap[0].discontinuous_before,
+            !after_gap[0].discontinuous_before,
         __LINE__);
   auto flushed = gate.Flush();
-  Check(flushed.size() == 1 && flushed[0].start_sample >= 16480, __LINE__);
+  Check(flushed.size() == 1 && flushed[0].start_sample >= 16480 && flushed[0].discontinuous_before,
+        __LINE__);
+
+  gate.Reset();
+  const std::vector<int16_t> hot(1280, 2500);
+  Check(gate.Feed(hot, 0).empty(), __LINE__);
+  // A discontinuity before any utterance must not carry voiced_ across the gap.
+  Check(gate.Feed(std::span<const int16_t>(hot).first(320), 1280 + 480).empty(), __LINE__);
+  Check(!gate.Speaking() && gate.Flush().empty(), __LINE__);
 
   gate.Reset();
   const std::vector<int16_t> long_voice(240000 + 8043, 2500);

@@ -25,6 +25,7 @@
 #include "common/utils/time_utils.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
+#include "daemon/audio/audio_utils.h"
 #include "daemon/notify/desktop_notification_sender.h"
 #include "daemon/runtime/continuous_caption_gate.h"
 #include "daemon/runtime/recognition_order_helpers.h"
@@ -238,6 +239,10 @@ void ContinuousCaptionRunner::StopCaptureAndFlush() {
     return;
   }
   DrainCapture(/*stopping=*/true);
+  if (capture_failed_->load(std::memory_order_acquire)) {
+    Fail("continuous audio capture failed");
+    return;
+  }
   if (segmenter_.has_value()) {
     auto& segmenter = *segmenter_;
     EnqueueSegments(segmenter.Flush());
@@ -254,15 +259,18 @@ void ContinuousCaptionRunner::DrainCapture(bool stopping) {
   deps_.capture->DrainAvailable([&chunk](std::span<const int16_t> pcm) {
     chunk.insert(chunk.end(), pcm.begin(), pcm.end());
   });
+  if (capture_failed_->load(std::memory_order_acquire)) {
+    return;
+  }
   if (stopping) {
     auto tail = deps_.capture->StopAndDrain();
     chunk.insert(chunk.end(), tail.begin(), tail.end());
+    if (capture_failed_->load(std::memory_order_acquire)) {
+      return;
+    }
   }
 
-  const std::size_t dropped = deps_.capture->DroppedSamples();
-  if (dropped > 0) {
-    deps_.capture->ResetDropCounters();
-  }
+  const std::size_t dropped = deps_.capture->TakeDroppedSamples();
   if (const auto first_ns = deps_.capture->FirstBufferTimestampNs(); first_ns.has_value()) {
     clock_.ApplyFirstBuffer(*first_ns);
   }
@@ -372,7 +380,19 @@ void ContinuousCaptionRunner::WorkerMain() {
       break;
     }
     active_work_.store(true, std::memory_order_release);
-    ProcessUtterance(std::move(*utt));
+    try {
+      ProcessUtterance(std::move(*utt));
+    } catch (const std::exception& e) {
+      ClearInFlight();
+      if (!stopping_.load(std::memory_order_acquire)) {
+        PostError(e.what());
+      }
+    } catch (...) {
+      ClearInFlight();
+      if (!stopping_.load(std::memory_order_acquire)) {
+        PostError(_("Failed to finish recognition session."));
+      }
+    }
     active_work_.store(false, std::memory_order_release);
   }
   done_.store(true, std::memory_order_release);
@@ -409,15 +429,31 @@ void ContinuousCaptionRunner::PostError(const std::string& message) {
   PostOutbox(StatusEvent{.status = vinput::dbus::Status::Error});
 }
 
+void ContinuousCaptionRunner::ClearInFlight() {
+  const std::scoped_lock lock(inflight_mutex_);
+  in_flight_session_.reset();
+  in_flight_cancel_flag_.reset();
+}
+
 bool ContinuousCaptionRunner::RecognizeUtterance(
     const std::shared_ptr<vinput::daemon::asr::RecognitionSession>& session,
     const vinput::daemon::asr::BackendDescriptor& descriptor, std::vector<int16_t>& pcm,
     std::string& final_text, std::string& recognition_error) {
   auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+  bool cancelled_before_start = false;
   {
     const std::scoped_lock lock(inflight_mutex_);
     in_flight_session_ = session;
     in_flight_cancel_flag_ = cancel_flag;
+    if (stopping_.load(std::memory_order_acquire)) {
+      cancel_flag->store(true, std::memory_order_release);
+      cancelled_before_start = true;
+    }
+  }
+  if (cancelled_before_start) {
+    session->Interrupt();
+    ClearInFlight();
+    return false;
   }
 
   bool ok = false;
@@ -437,11 +473,7 @@ bool ContinuousCaptionRunner::RecognizeUtterance(
     recognition_error = e.what();
   }
 
-  {
-    const std::scoped_lock lock(inflight_mutex_);
-    in_flight_session_.reset();
-    in_flight_cancel_flag_.reset();
-  }
+  ClearInFlight();
   return ok && !cancel_flag->load(std::memory_order_acquire);
 }
 
@@ -455,6 +487,7 @@ void ContinuousCaptionRunner::ProcessUtterance(Utterance utt) {
   if (utt.pcm.size() < vinput::daemon::asr::kMinSamplesForRecognition) {
     utt.pcm.resize(vinput::daemon::asr::kMinSamplesForRecognition, 0);
   }
+  vinput::audio::ApplyGainI16(utt.pcm, static_cast<float>(settings_.asr.inputGain));
 
   vinput::daemon::asr::BackendDescriptor descriptor;
   std::string error;

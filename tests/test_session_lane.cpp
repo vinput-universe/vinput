@@ -817,6 +817,7 @@ void TestStreamingPushFailureDoesNotDeadlockConsumerLock() {
     [[nodiscard]] bool IsRecording() const override { return recording_; }
     [[nodiscard]] std::size_t DroppedSamples() const noexcept override { return 0; }
     void ResetDropCounters() noexcept override {}
+    [[nodiscard]] std::size_t TakeDroppedSamples() noexcept override { return 0; }
     [[nodiscard]] std::optional<long> FirstBufferLatencyMs() const override { return 1; }
     [[nodiscard]] std::optional<int64_t> FirstBufferTimestampNs() const override {
       return std::nullopt;

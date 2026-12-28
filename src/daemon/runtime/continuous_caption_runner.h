@@ -115,6 +115,7 @@ private:
 
   void WorkerMain();
   std::optional<Utterance> PopNextUtterance();
+  void ClearInFlight();
   bool RecognizeUtterance(const std::shared_ptr<vinput::daemon::asr::RecognitionSession>& session,
                           const vinput::daemon::asr::BackendDescriptor& descriptor,
                           std::vector<int16_t>& pcm, std::string& final_text,

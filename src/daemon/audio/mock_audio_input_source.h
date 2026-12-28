@@ -92,6 +92,10 @@ public:
     dropped_samples_.store(0, std::memory_order_relaxed);
   }
 
+  [[nodiscard]] std::size_t TakeDroppedSamples() noexcept override {
+    return dropped_samples_.exchange(0, std::memory_order_relaxed);
+  }
+
   void SetNotifyFd(int fd) noexcept override { notify_fd_.store(fd, std::memory_order_release); }
 
   void SetSimulatedLatencyMs(std::optional<long> latency_ms) {

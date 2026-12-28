@@ -50,6 +50,8 @@ public:
   // Real-time drop statistics when queue overflows.
   [[nodiscard]] virtual std::size_t DroppedSamples() const noexcept = 0;
   virtual void ResetDropCounters() noexcept = 0;
+  // Atomically returns and clears the dropped-sample counter so concurrent drops are not lost.
+  [[nodiscard]] virtual std::size_t TakeDroppedSamples() noexcept = 0;
 
   // First buffer latency in milliseconds, if recorded.
   [[nodiscard]] virtual std::optional<long> FirstBufferLatencyMs() const = 0;

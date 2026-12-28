@@ -102,9 +102,11 @@ ContinuousCaptionGate::Segment ContinuousCaptionGate::CloseUtterance(int64_t end
 
 void ContinuousCaptionGate::NotifyDiscontinuity(int64_t next_sample, std::vector<Segment>& out) {
   if (utt_start_.has_value()) {
-    out.push_back(CloseUtterance(scan_, /*discontinuous=*/true));
+    out.push_back(CloseUtterance(scan_, /*discontinuous=*/false));
+    discontinuity_pending_ = true;
   } else {
     discontinuity_pending_ = true;
+    ResetDetector();
   }
   buf_.clear();
   buf_base_ = next_sample;
