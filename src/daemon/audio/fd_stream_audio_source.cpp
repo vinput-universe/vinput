@@ -402,4 +402,12 @@ std::optional<long> FdStreamAudioSource::FirstBufferLatencyMs() const {
                                        first_buffer_ns_.load(std::memory_order_acquire));
 }
 
+std::optional<int64_t> FdStreamAudioSource::FirstBufferTimestampNs() const {
+  const int64_t ns = first_buffer_ns_.load(std::memory_order_acquire);
+  if (ns <= 0) {
+    return std::nullopt;
+  }
+  return ns;
+}
+
 } // namespace vinput::daemon::audio

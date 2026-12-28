@@ -436,6 +436,53 @@ void TestReadinessTimeoutFallback() {
   TEST_ASSERT(lane.IsIdle());
 }
 
+void TestStopUsesFirstBufferTimestampAfterReadinessTimeout() {
+  MockAudioInputSource source(15, 16000);
+  RecordingSink sink;
+  auto session_state = std::make_shared<ScriptedSession::SharedState>();
+
+  SessionLaneDependencies deps{
+      .audio_source = &source,
+      .event_sink = &sink,
+      .load_config = [] { return MakeTestConfig(); },
+      .create_asr_session =
+          [&](const CoreConfig&, BackendDescriptor* desc, std::string*,
+              const std::function<void()>&) {
+            desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+            return std::make_unique<ScriptedSession>(session_state);
+          },
+      .run_postprocess =
+          [](const PostprocessRequest& req, const CoreConfig&, const std::function<void()>&,
+             const std::atomic<bool>*) {
+            RecognitionPipelineResult res;
+            res.payload.commitText = req.text;
+            return res;
+          },
+      .warn_on_clipped_head = false,
+      .first_buffer_ready_timeout = std::chrono::milliseconds(25),
+  };
+
+  SessionLane lane(std::move(deps));
+  TEST_ASSERT(lane.Start(true, false).ok);
+  for (int i = 0; i < 50 && lane.CurrentPhase() != LanePhase::Recording; ++i) {
+    lane.ProcessPendingEvents();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(lane.CurrentPhase() == LanePhase::Recording);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+  const auto push_ms = vinput::time::CurrentUnixTimestampMs();
+  source.PushSamples(std::vector<int16_t>(8500, 0));
+  // Stop before the first-buffer event is pumped; the timestamp must still come from capture.
+  TEST_ASSERT(lane.Stop(true, "").ok);
+  PumpUntilIdle(lane);
+
+  TEST_ASSERT(lane.IsIdle());
+  const auto audio = sink.LastAudio();
+  TEST_ASSERT(audio && audio->end_ms - audio->start_ms == 8500 / 16);
+  TEST_ASSERT(audio->start_ms >= push_ms - 20);
+}
+
 void TestClippedHeadWarningAndShortDiscardFeedback() {
   MockAudioInputSource source(15, 16000);
   RecordingSink sink;
@@ -769,6 +816,9 @@ void TestStreamingPushFailureDoesNotDeadlockConsumerLock() {
     [[nodiscard]] std::size_t DroppedSamples() const noexcept override { return 0; }
     void ResetDropCounters() noexcept override {}
     [[nodiscard]] std::optional<long> FirstBufferLatencyMs() const override { return 1; }
+    [[nodiscard]] std::optional<int64_t> FirstBufferTimestampNs() const override {
+      return std::nullopt;
+    }
 
     void QueueSamples(std::vector<int16_t> pcm) { pending_ = std::move(pcm); }
 
@@ -1424,6 +1474,7 @@ int main() {
   TestReadinessGatingAndSampleOrdering();
   TestFastReleaseBeforeFirstBuffer();
   TestReadinessTimeoutFallback();
+  TestStopUsesFirstBufferTimestampAfterReadinessTimeout();
   TestClippedHeadWarningAndShortDiscardFeedback();
   TestCancelImmediateStartAndDuckerIsolation();
   TestInjectTextConcurrencyAndPostprocessCancel();

@@ -523,6 +523,14 @@ std::optional<long> AudioCapture::FirstBufferLatencyMs() const {
                                        first_buffer_ns_.load(std::memory_order_acquire));
 }
 
+std::optional<int64_t> AudioCapture::FirstBufferTimestampNs() const {
+  const int64_t ns = first_buffer_ns_.load(std::memory_order_acquire);
+  if (ns <= 0) {
+    return std::nullopt;
+  }
+  return ns;
+}
+
 void AudioCapture::SetTargetObject(std::string target_object) {
   const std::scoped_lock lock(target_mutex_);
   target_object_ = std::move(target_object);

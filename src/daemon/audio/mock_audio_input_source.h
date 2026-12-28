@@ -107,6 +107,14 @@ public:
     return vinput::time::ElapsedMsFromNs(recording_armed_ns_, first_buffer_ns_);
   }
 
+  [[nodiscard]] std::optional<int64_t> FirstBufferTimestampNs() const override {
+    const std::scoped_lock lock(mutex_);
+    if (first_buffer_ns_ <= 0) {
+      return std::nullopt;
+    }
+    return first_buffer_ns_;
+  }
+
   // --- Test Injection APIs ---
 
   // Injects simulated PCM audio samples into the ring buffer.
