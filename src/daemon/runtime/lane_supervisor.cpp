@@ -653,8 +653,8 @@ struct LaneSupervisor::ContinuousCapture {
       current.finished = chunk.finished;
       queued_samples += chunk.pcm.size();
       while (queued_samples > std::size_t{30} * 16000) {
-        const auto oldest = std::find_if(pending.begin(), pending.end(),
-                                         [](const Utterance& item) { return !item.submitted; });
+        const auto oldest =
+            std::ranges::find_if(pending, [](const Utterance& item) { return !item.submitted; });
         if (oldest == pending.end()) {
           break;
         }
