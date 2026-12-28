@@ -473,6 +473,7 @@ void TestStopUsesFirstBufferTimestampAfterReadinessTimeout() {
   std::this_thread::sleep_for(std::chrono::milliseconds(60));
   const auto push_ms = vinput::time::CurrentUnixTimestampMs();
   source.PushSamples(std::vector<int16_t>(8500, 0));
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
   // Stop before the first-buffer event is pumped; the timestamp must still come from capture.
   TEST_ASSERT(lane.Stop(true, "").ok);
   PumpUntilIdle(lane);
@@ -481,6 +482,7 @@ void TestStopUsesFirstBufferTimestampAfterReadinessTimeout() {
   const auto audio = sink.LastAudio();
   TEST_ASSERT(audio && audio->end_ms - audio->start_ms == 8500 / 16);
   TEST_ASSERT(audio && audio->start_ms >= push_ms - 20);
+  TEST_ASSERT(audio && audio->start_ms <= push_ms + 20);
 }
 
 void TestClippedHeadWarningAndShortDiscardFeedback() {
