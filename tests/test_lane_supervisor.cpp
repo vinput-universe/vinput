@@ -779,7 +779,7 @@ void TestContinuousRestartWhileWorkerBusy() {
   std::atomic<int> sessions{0};
   std::mutex post_mutex;
   std::condition_variable post_cv;
-  bool old_postprocess_entered = false;
+  std::atomic<bool> old_postprocess_entered{false};
   bool release_old_postprocess = false;
   int postprocess_calls = 0;
   std::vector<std::string> commits;
@@ -803,7 +803,7 @@ void TestContinuousRestartWhileWorkerBusy() {
                              const std::function<void()>&, const std::atomic<bool>*) {
     std::unique_lock<std::mutex> lock(post_mutex);
     if (++postprocess_calls == 1) {
-      old_postprocess_entered = true;
+      old_postprocess_entered.store(true);
       post_cv.notify_all();
       post_cv.wait(lock, [&] { return release_old_postprocess; });
     }
@@ -834,13 +834,13 @@ void TestContinuousRestartWhileWorkerBusy() {
   TEST_ASSERT(mic && mic->IsRecording());
   mic->PushSamples(voice);
   mic->PushSamples(silence);
-  for (int i = 0; i < 200 && !old_postprocess_entered; ++i) {
+  for (int i = 0; i < 200 && !old_postprocess_entered.load(); ++i) {
     supervisor.FlushDeferredActions();
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   {
     const std::scoped_lock lock(post_mutex);
-    TEST_ASSERT(old_postprocess_entered);
+    TEST_ASSERT(old_postprocess_entered.load());
   }
 
   // Cancel while the old worker is still unwinding, then immediately restart capture.
