@@ -706,6 +706,8 @@ void LaneSupervisor::DispatchHeadless(ManagedLane& managed,
     managed.owned_capture->Abort();
     managed.lane->AbortActiveAttempt();
     managed.continuous.reset();
+  } else if (std::holds_alternative<vinput::client::InjectCommand>(command)) {
+    DispatchCommandToLane(*managed.lane, command);
   }
 }
 

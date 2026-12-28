@@ -659,6 +659,7 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
   std::atomic<int> sessions{0};
   std::atomic<std::size_t> finished_samples{0};
   std::vector<std::string> commits;
+  std::vector<std::string> all_lines;
   LaneSupervisorOptions opts;
   opts.load_config = [] { return MakeConfig(false); };
   bool running = true;
@@ -684,6 +685,7 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
   opts.client_broadcast = [](std::string_view) {};
   opts.client_send_to = [&](std::string_view id, std::string_view line) {
     TEST_ASSERT(id == "captions");
+    all_lines.emplace_back(line);
     if (line.find(R"("type":"committed")") != std::string_view::npos) {
       commits.emplace_back(line);
     }
@@ -755,6 +757,17 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
   send(R"({"type":"cancel","ime":false})");
   TEST_ASSERT(!mic->IsRecording() && commits.size() == 5);
   send(start);
+  TEST_ASSERT(mic->IsRecording());
+  send(R"({"type":"inject","ime":false,"stage":"partial","text":"live"})");
+  send(R"({"type":"inject","ime":false,"stage":"final","text":"hello"})");
+  TEST_ASSERT(mic->IsRecording());
+  TEST_ASSERT(commits.size() == 6);
+  TEST_ASSERT(commits.back().find("hello") != std::string::npos);
+  TEST_ASSERT(commits.back().find("start_ms") == std::string::npos);
+  TEST_ASSERT(std::ranges::any_of(all_lines, [](const auto& line) {
+    return line.find(R"("type":"partial")") != std::string::npos &&
+           line.find("live") != std::string::npos;
+  }));
   running = false;
   supervisor.FlushDeferredActions();
   TEST_ASSERT(supervisor.HeadlessLaneCount() == 0);
