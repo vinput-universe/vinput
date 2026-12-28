@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -27,6 +28,7 @@
 
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/runtime/recognition_session_manager.h"
+#include "daemon/audio/audio_input_source.h"
 #include "daemon/audio/mock_audio_input_source.h"
 #include "daemon/audio/output_ducker.h"
 #include "daemon/runtime/lane_supervisor.h"
@@ -968,6 +970,10 @@ void TestExitedClientDefersBlockedLaneReclaim() {
   class TrackedSource final : public MockAudioInputSource {
   public:
     explicit TrackedSource(std::atomic<bool>& destroyed) : destroyed_(destroyed) {}
+    TrackedSource(const TrackedSource&) = delete;
+    TrackedSource& operator=(const TrackedSource&) = delete;
+    TrackedSource(TrackedSource&&) = delete;
+    TrackedSource& operator=(TrackedSource&&) = delete;
     ~TrackedSource() override { destroyed_.store(true); }
 
   private:

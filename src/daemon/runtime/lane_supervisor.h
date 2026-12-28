@@ -121,7 +121,7 @@ private:
   ManagedLane* GetOrCreateHeadlessLane(std::string_view client_id);
   void DispatchHeadless(ManagedLane& managed, const vinput::client::ClientCommand& command);
   bool SyncContinuousCapture(ManagedLane& managed);
-  void StopContinuousCaptureForPause(ManagedLane& managed);
+  static void StopContinuousCaptureForPause(ManagedLane& managed);
   static bool AdvancePendingAudio(ManagedLane& managed);
   void PumpContinuous(ManagedLane& managed);
   static void FailContinuous(ManagedLane& managed);
