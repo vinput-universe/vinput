@@ -653,9 +653,14 @@ struct LaneSupervisor::ContinuousCapture {
       current.finished = chunk.finished;
       queued_samples += chunk.pcm.size();
       while (queued_samples > std::size_t{30} * 16000) {
+        const auto oldest = std::find_if(pending.begin(), pending.end(),
+                                         [](const Utterance& item) { return !item.submitted; });
+        if (oldest == pending.end()) {
+          break;
+        }
         VLOG_WARN("continuous recognition backlog exceeded 30 seconds, dropping oldest utterance");
-        queued_samples -= pending.front().pcm.size();
-        pending.pop_front();
+        queued_samples -= oldest->pcm.size();
+        pending.erase(oldest);
       }
       if (!chunk.finished) {
         return;
