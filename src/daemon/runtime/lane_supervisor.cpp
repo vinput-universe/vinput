@@ -754,6 +754,27 @@ bool LaneSupervisor::SyncContinuousCapture(ManagedLane& managed) {
   return !capture->failed;
 }
 
+bool LaneSupervisor::AdvancePendingAudio(ManagedLane& managed) {
+  auto& lane = *managed.lane;
+  auto& capture = *managed.continuous;
+  auto& next = capture.pending.front();
+  if (next.pcm.empty()) {
+    return true;
+  }
+  const auto pushed = lane.PushContinuousAudio(capture.command, next.start_ms, next.pcm);
+  if (pushed == SessionLane::ContinuousPushResult::Busy) {
+    return false;
+  }
+  if (pushed == SessionLane::ContinuousPushResult::Failed) {
+    FailContinuous(managed);
+    return false;
+  }
+  next.submitted = true;
+  capture.queued_samples -= next.pcm.size();
+  next.pcm.clear();
+  return true;
+}
+
 void LaneSupervisor::PumpContinuous(ManagedLane& managed) {
   if (!SyncContinuousCapture(managed)) {
     FailContinuous(managed);
@@ -779,14 +800,8 @@ void LaneSupervisor::PumpContinuous(ManagedLane& managed) {
     FailContinuous(managed);
     return;
   }
-  if (!next.pcm.empty()) {
-    if (!lane.PushContinuousAudio(capture.command, next.start_ms, next.pcm)) {
-      FailContinuous(managed);
-      return;
-    }
-    next.submitted = true;
-    capture.queued_samples -= next.pcm.size();
-    next.pcm.clear();
+  if (!AdvancePendingAudio(managed)) {
+    return;
   }
   if (next.finished) {
     lane.Stop(false, capture.stop_scene.value_or(""));

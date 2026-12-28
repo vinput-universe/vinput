@@ -2,6 +2,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -759,12 +760,110 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
   TEST_ASSERT(supervisor.HeadlessLaneCount() == 0);
 }
 
+void TestContinuousRestartWhileWorkerBusy() {
+  MockAudioInputSource primary;
+  MockAudioInputSource* mic = nullptr;
+  std::atomic<int> sessions{0};
+  std::mutex post_mutex;
+  std::condition_variable post_cv;
+  bool old_postprocess_entered = false;
+  bool release_old_postprocess = false;
+  int postprocess_calls = 0;
+  std::vector<std::string> commits;
+
+  LaneSupervisorOptions opts;
+  opts.load_config = [] { return MakeConfig(false); };
+  opts.client_is_running = [](std::string_view) { return true; };
+  opts.vad_model_path.clear();
+  opts.create_headless_capture = [&](std::string*) {
+    auto source = std::make_unique<MockAudioInputSource>();
+    mic = source.get();
+    return source;
+  };
+  opts.create_asr_session = [&](const CoreConfig&, BackendDescriptor* desc, std::string*,
+                                const std::function<void()>&) {
+    ++sessions;
+    desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+    return std::make_unique<FakeSession>("caption");
+  };
+  opts.run_postprocess = [&](const PostprocessRequest& req, const CoreConfig&,
+                             const std::function<void()>&, const std::atomic<bool>*) {
+    std::unique_lock<std::mutex> lock(post_mutex);
+    if (++postprocess_calls == 1) {
+      old_postprocess_entered = true;
+      post_cv.notify_all();
+      post_cv.wait(lock, [&] { return release_old_postprocess; });
+    }
+    RecognitionPipelineResult result;
+    result.payload.commitText = req.text;
+    return result;
+  };
+  opts.client_broadcast = [](std::string_view) {};
+  opts.client_send_to = [&](std::string_view id, std::string_view line) {
+    TEST_ASSERT(id == "captions");
+    if (line.find(R"("type":"committed")") != std::string_view::npos) {
+      commits.emplace_back(line);
+    }
+    return true;
+  };
+
+  LaneSupervisor supervisor(&primary, nullptr, nullptr, nullptr, std::move(opts));
+  const auto send = [&](std::string_view line) {
+    supervisor.EnqueueClientLine("captions", line);
+    supervisor.FlushDeferredActions();
+  };
+  constexpr auto start =
+      R"({"type":"start","ime":false,"continuous":true,"capture_device":"test"})";
+  const std::vector<int16_t> silence(19200, 0);
+  const std::vector<int16_t> voice(16000, 2048);
+
+  send(start);
+  TEST_ASSERT(mic && mic->IsRecording());
+  mic->PushSamples(voice);
+  mic->PushSamples(silence);
+  for (int i = 0; i < 200 && !old_postprocess_entered; ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  {
+    const std::scoped_lock lock(post_mutex);
+    TEST_ASSERT(old_postprocess_entered);
+  }
+
+  // Cancel while the old worker is still unwinding, then immediately restart capture.
+  send(R"({"type":"cancel","ime":false})");
+  TEST_ASSERT(!mic->IsRecording());
+  send(start);
+  TEST_ASSERT(mic->IsRecording());
+
+  // The new utterance must survive the old worker's RunningOrder admission rejection.
+  mic->PushSamples(voice);
+  mic->PushSamples(silence);
+  supervisor.FlushDeferredActions();
+  TEST_ASSERT(mic->IsRecording());
+  TEST_ASSERT(commits.empty());
+
+  {
+    const std::scoped_lock lock(post_mutex);
+    release_old_postprocess = true;
+  }
+  post_cv.notify_all();
+  for (int i = 0; i < 200 && commits.empty(); ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(commits.size() == 1);
+  TEST_ASSERT(sessions == 2);
+  TEST_ASSERT(mic->IsRecording());
+}
+
 } // namespace
 
 int main() {
   std::printf("Running test_lane_supervisor...\n");
   TestContinuousHeadless(AudioDeliveryMode::Buffered);
   TestContinuousHeadless(AudioDeliveryMode::Chunked);
+  TestContinuousRestartWhileWorkerBusy();
   TestMultiLaneIsolationAndConcurrentEnqueue();
   TestTranscribeStreamAndAutoReclaim();
   TestImeStreamHandoff();

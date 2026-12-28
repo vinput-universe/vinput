@@ -79,13 +79,15 @@ public:
   SessionLane(SessionLane&&) = delete;
   SessionLane& operator=(SessionLane&&) = delete;
 
+  enum class ContinuousPushResult : std::uint8_t { Accepted, Busy, Failed };
+
   DbusService::MethodResult
   Start(bool ime, bool is_command, const std::string& selected_text = {},
         const std::string& capture_device = {}, const std::string& default_scene_id = {},
         std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override = nullptr,
         std::optional<int64_t> continuous_start_ms = std::nullopt);
-  bool PushContinuousAudio(const vinput::client::StartCommand& command, int64_t start_ms,
-                           std::span<const int16_t> pcm);
+  ContinuousPushResult PushContinuousAudio(const vinput::client::StartCommand& command,
+                                           int64_t start_ms, std::span<const int16_t> pcm);
   DbusService::MethodResult Stop(bool ime, const std::string& scene_id);
   DbusService::MethodResult Cancel(bool ime, bool commit_raw_text);
   DbusService::MethodResult InjectText(bool ime, vinput::client::InjectStage stage,
@@ -276,7 +278,10 @@ private:
   void RetireSession(std::shared_ptr<vinput::daemon::asr::RecognitionSession> session);
   void FlushRetiredSessions();
 
-  [[nodiscard]] std::optional<DbusService::MethodResult> CheckWorkerAdmission();
+  enum class AdmissionResult : std::uint8_t { Allowed, Busy, ShuttingDown };
+
+  [[nodiscard]] AdmissionResult CheckWorkerAdmission();
+  [[nodiscard]] static DbusService::MethodResult AdmissionFailure(AdmissionResult result);
   void EnsureWorkerStarted();
   void SubmitWorkerTask(WorkerTask task);
   [[nodiscard]] std::optional<WorkerTask> PopNextWorkerTask();

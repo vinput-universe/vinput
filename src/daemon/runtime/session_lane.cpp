@@ -246,8 +246,8 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
                    const std::string& capture_device, const std::string& default_scene_id,
                    std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override,
                    std::optional<int64_t> continuous_start_ms) {
-  if (auto rejected = CheckWorkerAdmission()) {
-    return std::move(*rejected);
+  if (const auto admission = CheckWorkerAdmission(); admission != AdmissionResult::Allowed) {
+    return AdmissionFailure(admission);
   }
   if (phase_ != LanePhase::Idle) {
     VLOG_DEBUG("start rejected (phase: {})", GetStatus());
@@ -398,8 +398,8 @@ DbusService::MethodResult SessionLane::InjectText(bool ime, vinput::client::Inje
     return DbusService::MethodResult::Failure(
         _("Voice input daemon is busy. Please wait for the current request to finish."));
   }
-  if (auto rejected = CheckWorkerAdmission()) {
-    return std::move(*rejected);
+  if (const auto admission = CheckWorkerAdmission(); admission != AdmissionResult::Allowed) {
+    return AdmissionFailure(admission);
   }
 
   // A worker creation failure must leave the lane idle and avoid consuming a session ID.
@@ -694,21 +694,28 @@ void SessionLane::HandleWorkerCompleted(WorkerCompletedEvent& ev) {
   TransitionToIdle(true);
 }
 
-bool SessionLane::PushContinuousAudio(const vinput::client::StartCommand& command, int64_t start_ms,
-                                      std::span<const int16_t> pcm) {
-  if (IsIdle() &&
-      !Start(false, command.mode == "command", command.selected_text, {}, {}, nullptr, start_ms)
-           .ok) {
-    return false;
+SessionLane::ContinuousPushResult
+SessionLane::PushContinuousAudio(const vinput::client::StartCommand& command, int64_t start_ms,
+                                 std::span<const int16_t> pcm) {
+  if (IsIdle()) {
+    const auto admission = CheckWorkerAdmission();
+    if (admission == AdmissionResult::Busy) {
+      return ContinuousPushResult::Busy;
+    }
+    if (admission != AdmissionResult::Allowed ||
+        !Start(false, command.mode == "command", command.selected_text, {}, {}, nullptr, start_ms)
+             .ok) {
+      return ContinuousPushResult::Failed;
+    }
   }
   if (!attempt_.audio_time) {
-    return false;
+    return ContinuousPushResult::Failed;
   }
   audio_buffer_.Append(pcm);
   auto& range = *attempt_.audio_time;
   range.end_ms = range.start_ms + static_cast<int64_t>(audio_buffer_.TotalSampleCount() / 16);
   DrainIncomingAudio();
-  return !IsIdle();
+  return IsIdle() ? ContinuousPushResult::Failed : ContinuousPushResult::Accepted;
 }
 
 void SessionLane::DrainIncomingAudio() {
@@ -1079,22 +1086,28 @@ void SessionLane::FlushRetiredSessions() {
   retired_sessions_.clear();
 }
 
-std::optional<DbusService::MethodResult> SessionLane::CheckWorkerAdmission() {
+SessionLane::AdmissionResult SessionLane::CheckWorkerAdmission() {
   const std::scoped_lock lock(worker_mutex_);
   switch (worker_state_) {
   case WorkerState::Stopped:
   case WorkerState::Idle:
   case WorkerState::CreatingSession:
   case WorkerState::RunningPreview:
-    return std::nullopt;
+    return AdmissionResult::Allowed;
   case WorkerState::RunningOrder:
     VLOG_DEBUG("attempt rejected (previous recognition order still unwinding)");
-    return DbusService::MethodResult::Failure(
-        _("Voice input daemon is busy. Please wait for the current request to finish."));
+    return AdmissionResult::Busy;
   case WorkerState::ShuttingDown:
-    return DbusService::MethodResult::Failure(_("daemon is shutting down"));
+    return AdmissionResult::ShuttingDown;
   }
-  return std::nullopt;
+  return AdmissionResult::Allowed;
+}
+
+DbusService::MethodResult SessionLane::AdmissionFailure(AdmissionResult result) {
+  return DbusService::MethodResult::Failure(
+      result == AdmissionResult::Busy
+          ? _("Voice input daemon is busy. Please wait for the current request to finish.")
+          : _("daemon is shutting down"));
 }
 
 void SessionLane::EnsureWorkerStarted() {
