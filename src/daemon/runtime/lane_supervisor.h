@@ -122,7 +122,7 @@ private:
   bool DispatchContinuousCommand(std::string_view client_id,
                                  const vinput::client::ClientCommand& command);
   bool HandleContinuousInject(std::string_view client_id,
-                              const vinput::client::InjectCommand& inject);
+                              const vinput::client::InjectCommand& inject) const;
   bool CanStartContinuousRunner(std::string_view client_id);
   void StartContinuousRunner(std::string_view client_id,
                              const vinput::client::StartCommand& command);

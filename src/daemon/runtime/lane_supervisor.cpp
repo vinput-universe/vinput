@@ -650,7 +650,7 @@ bool LaneSupervisor::DispatchContinuousCommand(std::string_view client_id,
 }
 
 bool LaneSupervisor::HandleContinuousInject(std::string_view client_id,
-                                            const vinput::client::InjectCommand& inject) {
+                                            const vinput::client::InjectCommand& inject) const {
   if (!SessionLane::IsImmediateInject(inject.stage, inject.scene)) {
     return false;
   }
