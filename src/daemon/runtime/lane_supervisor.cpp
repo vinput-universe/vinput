@@ -668,11 +668,18 @@ struct LaneSupervisor::ContinuousCapture {
     }
   }
 
+  void ApplyFirstBuffer(int64_t ns) {
+    const auto delay_ms = (vinput::time::SteadyNowNs() - ns) / 1000000;
+    epoch_ms = vinput::time::CurrentUnixTimestampMs() - delay_ms;
+    first_applied = true;
+  }
+
   vinput::client::StartCommand command;
   ContinuousCaptionGate gate;
   std::atomic<int64_t> epoch_ms{0};
   std::atomic<bool> failed{false};
   bool paused = true;
+  bool first_applied = false;
   std::optional<std::string> stop_scene;
 };
 
@@ -716,18 +723,29 @@ void LaneSupervisor::DispatchHeadless(ManagedLane& managed,
   }
 }
 
+void LaneSupervisor::StopContinuousCaptureForPause(ManagedLane& managed) {
+  auto& source = *managed.owned_capture;
+  auto& capture = *managed.continuous;
+  // Deliver the first-buffer timestamp even on a stop before the first poll.
+  source.DrainAvailable([&](std::span<const int16_t> pcm) { capture.gate.Append(pcm); });
+  capture.gate.Append(source.StopAndDrain());
+  if (!capture.first_applied) {
+    if (const auto ns = source.FirstBufferTimestampNs(); ns && *ns > 0) {
+      capture.ApplyFirstBuffer(*ns);
+    }
+  }
+  capture.Collect(true);
+  capture.gate.Reset();
+  capture.paused = true;
+}
+
 bool LaneSupervisor::SyncContinuousCapture(ManagedLane& managed) {
   auto& source = *managed.owned_capture;
   const auto capture = managed.continuous;
   const bool pause = !primary_lane_->IsIdle() || capture->stop_scene.has_value();
   if (pause) {
     if (!capture->paused) {
-      // Deliver the first-buffer timestamp even on a stop before the first poll.
-      source.DrainAvailable([&](std::span<const int16_t> pcm) { capture->gate.Append(pcm); });
-      capture->gate.Append(source.StopAndDrain());
-      capture->Collect(true);
-      capture->gate.Reset();
-      capture->paused = true;
+      StopContinuousCaptureForPause(managed);
     }
     return !capture->failed;
   }
@@ -735,10 +753,8 @@ bool LaneSupervisor::SyncContinuousCapture(ManagedLane& managed) {
   if (capture->paused) {
     std::string error;
     capture->epoch_ms = vinput::time::CurrentUnixTimestampMs();
-    const auto first = [capture](int64_t ns) {
-      const auto delay_ms = (vinput::time::SteadyNowNs() - ns) / 1000000;
-      capture->epoch_ms = vinput::time::CurrentUnixTimestampMs() - delay_ms;
-    };
+    capture->first_applied = false;
+    const auto first = [capture](int64_t ns) { capture->ApplyFirstBuffer(ns); };
     const auto fail = [capture](std::string_view message) {
       VLOG_ERROR("continuous capture failed: {}", message);
       capture->failed = true;

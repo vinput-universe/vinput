@@ -22,6 +22,7 @@
 
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
+#include "common/utils/time_utils.h"
 #include "common/utils/unique_fd.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
@@ -88,6 +89,43 @@ private:
   std::size_t sample_count_ = 0;
   bool cancelled_ = false;
   std::vector<RecognitionEvent> events_;
+};
+
+class StopArrivalSource final : public vinput::daemon::audio::AudioInputSource {
+public:
+  bool Begin(std::string_view, FirstBufferCallback, ErrorCallback, std::string*) override {
+    first_ns_ = 0;
+    recording_ = true;
+    return true;
+  }
+
+  std::vector<int16_t> StopAndDrain() override {
+    if (first_ns_ == 0) {
+      // Simulate the first buffer arriving between DrainAvailable() and StopAndDrain().
+      first_ns_ = vinput::time::SteadyNowNs();
+    }
+    recording_ = false;
+    return std::vector<int16_t>(16000, 2048);
+  }
+
+  void Abort() override { recording_ = false; }
+
+  std::size_t DrainAvailable(SampleConsumer) override { return 0; }
+
+  [[nodiscard]] bool IsRecording() const override { return recording_; }
+  [[nodiscard]] std::size_t DroppedSamples() const noexcept override { return 0; }
+  void ResetDropCounters() noexcept override {}
+  [[nodiscard]] std::optional<long> FirstBufferLatencyMs() const override { return std::nullopt; }
+  [[nodiscard]] std::optional<int64_t> FirstBufferTimestampNs() const override {
+    if (first_ns_ <= 0) {
+      return std::nullopt;
+    }
+    return first_ns_;
+  }
+
+private:
+  int64_t first_ns_ = 0;
+  bool recording_ = false;
 };
 
 CoreConfig MakeConfig(bool duck) {
@@ -773,6 +811,62 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
   TEST_ASSERT(supervisor.HeadlessLaneCount() == 0);
 }
 
+void TestContinuousStopAppliesFirstBufferTimestamp() {
+  MockAudioInputSource primary;
+  StopArrivalSource* mic = nullptr;
+  std::vector<std::string> commits;
+
+  LaneSupervisorOptions opts;
+  opts.load_config = [] { return MakeConfig(false); };
+  opts.client_is_running = [](std::string_view) { return true; };
+  opts.vad_model_path.clear();
+  opts.create_headless_capture = [&](std::string*) {
+    auto source = std::make_unique<StopArrivalSource>();
+    mic = source.get();
+    return source;
+  };
+  opts.create_asr_session = [](const CoreConfig&, BackendDescriptor* desc, std::string*,
+                               const std::function<void()>&) {
+    desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
+    return std::make_unique<FakeSession>("caption");
+  };
+  opts.run_postprocess = [](const PostprocessRequest& req, const CoreConfig&,
+                            const std::function<void()>&, const std::atomic<bool>*) {
+    RecognitionPipelineResult result;
+    result.payload.commitText = req.text;
+    return result;
+  };
+  opts.client_broadcast = [](std::string_view) {};
+  opts.client_send_to = [&](std::string_view id, std::string_view line) {
+    TEST_ASSERT(id == "captions");
+    if (line.find(R"("type":"committed")") != std::string_view::npos) {
+      commits.emplace_back(line);
+    }
+    return true;
+  };
+
+  LaneSupervisor supervisor(&primary, nullptr, nullptr, nullptr, std::move(opts));
+  const auto send = [&](std::string_view line) {
+    supervisor.EnqueueClientLine("captions", line);
+    supervisor.FlushDeferredActions();
+  };
+  send(R"({"type":"start","ime":false,"continuous":true,"capture_device":"test"})");
+  TEST_ASSERT(mic && mic->IsRecording());
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+  const auto stop_ms = vinput::time::CurrentUnixTimestampMs();
+  send(R"({"type":"stop","ime":false})");
+  for (int i = 0; i < 200 && commits.empty(); ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(commits.size() == 1);
+  const auto at = commits.front().find(R"("start_ms":)");
+  TEST_ASSERT(at != std::string::npos);
+  const auto start_ms = std::stoll(commits.front().substr(at + 11));
+  TEST_ASSERT(start_ms >= stop_ms - 20);
+  TEST_ASSERT(start_ms <= stop_ms + 20);
+}
+
 void TestContinuousRestartWhileWorkerBusy() {
   MockAudioInputSource primary;
   MockAudioInputSource* mic = nullptr;
@@ -876,6 +970,7 @@ int main() {
   std::printf("Running test_lane_supervisor...\n");
   TestContinuousHeadless(AudioDeliveryMode::Buffered);
   TestContinuousHeadless(AudioDeliveryMode::Chunked);
+  TestContinuousStopAppliesFirstBufferTimestamp();
   TestContinuousRestartWhileWorkerBusy();
   TestMultiLaneIsolationAndConcurrentEnqueue();
   TestTranscribeStreamAndAutoReclaim();
