@@ -20,9 +20,11 @@
 
 #include "common/asr/recognition_result.h"
 #include "common/client/client_command.h"
+#include "common/client/client_event.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 #include "common/notify/notification_bridge.h"
+#include "common/utils/time_utils.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/audio/audio_input_source.h"
@@ -70,10 +72,14 @@ public:
     partials_.emplace_back(std::string(text), ime);
   }
 
-  void OnRecognitionResult(const vinput::result::Payload& payload, bool ime) override {
+  void OnRecognitionResult(const vinput::result::Payload& payload, bool ime,
+                           std::optional<vinput::client::AudioTimeRange> audio) override {
+    last_audio = audio;
     const std::scoped_lock lock(mutex_);
     results_.emplace_back(payload, ime);
   }
+
+  std::optional<vinput::client::AudioTimeRange> last_audio;
 
   void OnNotification(const vinput::notify::Notification& notification) override {
     const std::scoped_lock lock(mutex_);
@@ -270,6 +276,7 @@ void TestReadinessGatingAndSampleOrdering() {
   TEST_ASSERT(lane.CurrentPhase() == LanePhase::Starting);
   TEST_ASSERT(lane.GetStatus() == vinput::dbus::kStatusStarting);
 
+  const auto before_audio = vinput::time::CurrentUnixTimestampMs();
   // Push 801 tagged samples while ASR session creation is still blocked.
   std::vector<int16_t> startup(801);
   for (std::size_t i = 0; i < startup.size(); ++i) {
@@ -326,6 +333,10 @@ void TestReadinessGatingAndSampleOrdering() {
 
   const std::scoped_lock lock(session_state->mutex);
   TEST_ASSERT(session_state->finished);
+  TEST_ASSERT(sink.last_audio.has_value());
+  TEST_ASSERT(sink.last_audio->start_ms >= before_audio - 1);
+  TEST_ASSERT(sink.last_audio->end_ms >= sink.last_audio->start_ms);
+  TEST_ASSERT(sink.last_audio->end_ms <= vinput::time::CurrentUnixTimestampMs());
   TEST_ASSERT(session_state->received_pcm.size() == 8650);
   for (std::size_t i = 0; i < 8650; ++i) {
     TEST_ASSERT(session_state->received_pcm[i] == static_cast<int16_t>(i + 1));

@@ -378,7 +378,7 @@ DbusService::MethodResult SessionLane::InjectText(bool ime, vinput::client::Inje
     payload.commitText = text;
     payload.candidates = {{.text = text, .source = vinput::result::kSourceRaw}};
     if (deps_.event_sink != nullptr) {
-      deps_.event_sink->OnRecognitionResult(payload, ime);
+      deps_.event_sink->OnRecognitionResult(payload, ime, std::nullopt);
     }
     return DbusService::MethodResult::Success();
   }
@@ -677,7 +677,7 @@ void SessionLane::HandleWorkerCompleted(WorkerCompletedEvent& ev) {
             vinput::daemon::notify::MakeDaemonErrorNotification(error));
       }
     }
-    deps_.event_sink->OnRecognitionResult(result.payload, attempt_.ime);
+    deps_.event_sink->OnRecognitionResult(result.payload, attempt_.ime, attempt_.audio_time);
   }
 
   TransitionToIdle(true);
@@ -910,6 +910,15 @@ std::size_t SessionLane::DrainTailOnStop() {
 }
 
 void SessionLane::FinishCaptureAndSubmitOrDiscard() {
+  // Translate both steady-clock stamps with one epoch anchor before any inference.
+  const auto now = Clock::now();
+  const auto end = attempt_.stop_at.value_or(now);
+  const auto start = attempt_.first_buffer_at.value_or(attempt_.connect_returned_at.value_or(end));
+  const auto end_ms =
+      vinput::time::CurrentUnixTimestampMs() - vinput::time::MillisecondsBetween(end, now);
+  attempt_.audio_time = vinput::client::AudioTimeRange{
+      .start_ms = end_ms - vinput::time::MillisecondsBetween(std::min(start, end), end),
+      .end_ms = end_ms};
   const std::size_t dropped_samples = DrainTailOnStop();
   RestoreDuckerIfNeeded();
 

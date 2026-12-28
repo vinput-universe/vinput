@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <sys/eventfd.h>
@@ -87,9 +88,10 @@ public:
     }
   }
 
-  void OnRecognitionResult(const vinput::result::Payload& payload, bool ime) override {
+  void OnRecognitionResult(const vinput::result::Payload& payload, bool ime,
+                           std::optional<vinput::client::AudioTimeRange> audio) override {
     if (!payload.commitText.empty() && send_to_) {
-      send_to_(client_id_, vinput::client::SerializeCommittedEvent(payload, ime));
+      send_to_(client_id_, vinput::client::SerializeCommittedEvent(payload, ime, audio));
     }
   }
 
@@ -125,10 +127,11 @@ public:
                            vinput::client::SerializePartialEvent(text, ime));
   }
 
-  void OnRecognitionResult(const vinput::result::Payload& payload, bool ime) override {
+  void OnRecognitionResult(const vinput::result::Payload& payload, bool ime,
+                           std::optional<vinput::client::AudioTimeRange> audio) override {
     if (!payload.commitText.empty()) {
       EmitStreamLineToCaller(Dbus(), send_to_, client_id_,
-                             vinput::client::SerializeCommittedEvent(payload, ime));
+                             vinput::client::SerializeCommittedEvent(payload, ime, audio));
     }
   }
 
@@ -253,14 +256,15 @@ public:
     MirrorToStream(line);
   }
 
-  void OnRecognitionResult(const vinput::result::Payload& payload, bool ime) override {
+  void OnRecognitionResult(const vinput::result::Payload& payload, bool ime,
+                           std::optional<vinput::client::AudioTimeRange> audio) override {
     if (ime && dbus_ != nullptr) {
       dbus_->EmitRecognitionResult(vinput::result::Serialize(payload));
     }
     if (payload.commitText.empty()) {
       return;
     }
-    const std::string line = vinput::client::SerializeCommittedEvent(payload, ime);
+    const std::string line = vinput::client::SerializeCommittedEvent(payload, ime, audio);
     if (broadcast_) {
       broadcast_(line);
     }
