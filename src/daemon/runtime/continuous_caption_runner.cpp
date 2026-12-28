@@ -238,9 +238,10 @@ void ContinuousCaptionRunner::StopCaptureAndFlush() {
     return;
   }
   DrainCapture(/*stopping=*/true);
-  if (segmenter_) {
-    EnqueueSegments(segmenter_->Flush());
-    segmenter_->Reset();
+  if (segmenter_.has_value()) {
+    auto& segmenter = *segmenter_;
+    EnqueueSegments(segmenter.Flush());
+    segmenter.Reset();
   }
   capturing_ = false;
 }
