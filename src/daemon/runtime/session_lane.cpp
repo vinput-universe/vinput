@@ -929,12 +929,12 @@ std::size_t SessionLane::DrainTailOnStop() {
   if (dropped_samples > 0) {
     VLOG_WARN("capture audio queue dropped {} samples due to overflow", dropped_samples);
   }
+  const auto tail = source->StopAndDrain();
   if (!attempt_.first_buffer_at.has_value()) {
     if (const auto first_ns = source->FirstBufferTimestampNs(); first_ns && *first_ns > 0) {
       attempt_.first_buffer_at = TimePoint(std::chrono::nanoseconds(*first_ns));
     }
   }
-  const auto tail = source->StopAndDrain();
   if (tail.empty()) {
     return dropped_samples;
   }

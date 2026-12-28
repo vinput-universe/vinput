@@ -368,7 +368,7 @@ void AudioCapture::DisconnectStream() noexcept {
 
 void AudioCapture::ClearCallbackState() noexcept {
   recording_armed_ns_.store(0, std::memory_order_release);
-  first_buffer_ns_.store(0, std::memory_order_release);
+  // Keep first_buffer_ns_ readable after StopAndDrain(); ArmRecording() resets it.
   first_buffer_notified_.store(false, std::memory_order_release);
   has_pending_error_.store(false, std::memory_order_release);
   const std::scoped_lock lock(callback_mutex_);
