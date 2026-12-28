@@ -40,6 +40,7 @@
 #include "daemon/notify/desktop_notification_sender.h"
 #include "daemon/runtime/audio_recording_buffer.h"
 #include "daemon/runtime/dbus_service.h"
+#include "daemon/runtime/recognition_order_helpers.h"
 #include "daemon/runtime/recognition_pipeline.h"
 
 namespace vinput::daemon::runtime {
@@ -57,76 +58,6 @@ long DeltaMs(const std::optional<SessionLane::TimePoint>& origin,
     return -1;
   }
   return static_cast<long>(vinput::time::MillisecondsBetween(*origin, *target));
-}
-
-void CollectFinishEvents(const std::vector<vinput::daemon::asr::RecognitionEvent>& events,
-                         std::string& final_text, std::string& error_out, bool& ok) {
-  for (const auto& event : events) {
-    switch (event.kind) {
-    case vinput::daemon::asr::RecognitionEventKind::PartialText:
-    case vinput::daemon::asr::RecognitionEventKind::Completed:
-      break;
-    case vinput::daemon::asr::RecognitionEventKind::FinalText:
-      final_text = event.text;
-      break;
-    case vinput::daemon::asr::RecognitionEventKind::Error:
-      ok = false;
-      if (!event.error.empty()) {
-        error_out = event.error;
-      }
-      break;
-    }
-  }
-}
-
-bool PushBufferedNormalizedPcm(vinput::daemon::asr::RecognitionSession& session,
-                               std::vector<int16_t>& pcm, std::string* error_out) {
-  std::vector<float> float_samples(pcm.size());
-  for (std::size_t i = 0; i < pcm.size(); ++i) {
-    float_samples[i] = static_cast<float>(pcm[i]) / 32768.0F;
-  }
-  pcm.clear();
-  pcm.shrink_to_fit();
-  vinput::audio::PeakNormalize(float_samples);
-  return session.PushAudio(float_samples, error_out);
-}
-
-bool PushChunkedPcm(vinput::daemon::asr::RecognitionSession& session, std::vector<int16_t>& pcm,
-                    std::string* error_out) {
-  const std::span<const int16_t> all(pcm);
-  for (std::size_t offset = 0; offset < all.size();
-       offset += AudioRecordingBuffer::kStreamingChunkSamples) {
-    const std::size_t count =
-        std::min(AudioRecordingBuffer::kStreamingChunkSamples, all.size() - offset);
-    if (!session.PushAudio(all.subspan(offset, count), error_out)) {
-      pcm.clear();
-      return false;
-    }
-  }
-  pcm.clear();
-  return true;
-}
-
-bool PushOrderPcm(vinput::daemon::asr::RecognitionSession& session, std::vector<int16_t>& pcm,
-                  vinput::daemon::asr::AudioDeliveryMode mode, bool normalize_audio,
-                  std::string* error_out) {
-  if (pcm.empty()) {
-    return true;
-  }
-  std::string push_error;
-  bool pushed = false;
-  if (normalize_audio && mode == vinput::daemon::asr::AudioDeliveryMode::Buffered) {
-    pushed = PushBufferedNormalizedPcm(session, pcm, &push_error);
-  } else if (mode == vinput::daemon::asr::AudioDeliveryMode::Chunked) {
-    pushed = PushChunkedPcm(session, pcm, &push_error);
-  } else {
-    pushed = session.PushAudio(pcm, &push_error);
-    pcm.clear();
-  }
-  if (!pushed && error_out != nullptr) {
-    *error_out = push_error.empty() ? _("Failed to push audio chunk.") : std::move(push_error);
-  }
-  return pushed;
 }
 
 } // namespace
@@ -200,28 +131,7 @@ bool SessionLane::IsIdle() const noexcept {
   return phase_ == LanePhase::Idle;
 }
 
-bool SessionLane::HasBackgroundWork() {
-  const std::scoped_lock lock(worker_mutex_);
-  if (pending_task_.has_value()) {
-    return true;
-  }
-  switch (worker_state_) {
-  case WorkerState::Stopped:
-  case WorkerState::Idle:
-    return false;
-  case WorkerState::CreatingSession:
-  case WorkerState::RunningPreview:
-  case WorkerState::RunningOrder:
-  case WorkerState::ShuttingDown:
-    return true;
-  }
-  return true;
-}
-
 vinput::daemon::audio::AudioInputSource* SessionLane::ActiveAudioSource() const noexcept {
-  if (attempt_.capture_readiness == CaptureReadiness::External) {
-    return nullptr;
-  }
   return attempt_.audio_source != nullptr ? attempt_.audio_source.get() : deps_.audio_source;
 }
 
@@ -262,10 +172,9 @@ bool SessionLane::BeginAudioCapture(vinput::daemon::audio::AudioInputSource* sou
 DbusService::MethodResult
 SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
                    const std::string& capture_device, const std::string& default_scene_id,
-                   std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override,
-                   std::optional<int64_t> continuous_start_ms) {
-  if (const auto admission = CheckWorkerAdmission(); admission != AdmissionResult::Allowed) {
-    return AdmissionFailure(admission);
+                   std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override) {
+  if (auto rejected = CheckWorkerAdmission()) {
+    return std::move(*rejected);
   }
   if (phase_ != LanePhase::Idle) {
     VLOG_DEBUG("start rejected (phase: {})", GetStatus());
@@ -292,8 +201,7 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
   }
 
   std::string capture_error;
-  if (!continuous_start_ms &&
-      !BeginAudioCapture(active_source, session_id, target, is_command, &capture_error)) {
+  if (!BeginAudioCapture(active_source, session_id, target, is_command, &capture_error)) {
     return DbusService::MethodResult::Failure(capture_error);
   }
 
@@ -308,11 +216,6 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
   attempt_.audio_source = std::move(audio_source_override);
   attempt_.start_received_at = start_at;
   attempt_.connect_returned_at = Clock::now();
-  if (continuous_start_ms) {
-    attempt_.capture_readiness = CaptureReadiness::External;
-    attempt_.audio_time = vinput::client::AudioTimeRange{.start_ms = *continuous_start_ms,
-                                                         .end_ms = *continuous_start_ms};
-  }
   phase_ = LanePhase::Starting;
 
   if (ime && settings.global.duckOutputWhileRecording && deps_.output_ducker != nullptr) {
@@ -416,8 +319,8 @@ DbusService::MethodResult SessionLane::InjectText(bool ime, vinput::client::Inje
     return DbusService::MethodResult::Failure(
         _("Voice input daemon is busy. Please wait for the current request to finish."));
   }
-  if (const auto admission = CheckWorkerAdmission(); admission != AdmissionResult::Allowed) {
-    return AdmissionFailure(admission);
+  if (auto rejected = CheckWorkerAdmission()) {
+    return std::move(*rejected);
   }
 
   // A worker creation failure must leave the lane idle and avoid consuming a session ID.
@@ -712,30 +615,6 @@ void SessionLane::HandleWorkerCompleted(WorkerCompletedEvent& ev) {
   TransitionToIdle(true);
 }
 
-SessionLane::ContinuousPushResult
-SessionLane::PushContinuousAudio(const vinput::client::StartCommand& command, int64_t start_ms,
-                                 std::span<const int16_t> pcm) {
-  if (IsIdle()) {
-    const auto admission = CheckWorkerAdmission();
-    if (admission == AdmissionResult::Busy) {
-      return ContinuousPushResult::Busy;
-    }
-    if (admission != AdmissionResult::Allowed ||
-        !Start(false, command.mode == "command", command.selected_text, {}, {}, nullptr, start_ms)
-             .ok) {
-      return ContinuousPushResult::Failed;
-    }
-  }
-  if (!attempt_.audio_time) {
-    return ContinuousPushResult::Failed;
-  }
-  audio_buffer_.Append(pcm);
-  auto& range = *attempt_.audio_time;
-  range.end_ms = range.start_ms + static_cast<int64_t>(audio_buffer_.TotalSampleCount() / 16);
-  DrainIncomingAudio();
-  return IsIdle() ? ContinuousPushResult::Failed : ContinuousPushResult::Accepted;
-}
-
 void SessionLane::DrainIncomingAudio() {
   if (auto* source = ActiveAudioSource()) {
     source->DrainAvailable([this](std::span<const int16_t> pcm) { HandleIncomingPcm(pcm); });
@@ -943,11 +822,11 @@ std::size_t SessionLane::DrainTailOnStop() {
   if (source == nullptr) {
     return 0;
   }
+  const auto tail = source->StopAndDrain();
   const std::size_t dropped_samples = source->DroppedSamples();
   if (dropped_samples > 0) {
     VLOG_WARN("capture audio queue dropped {} samples due to overflow", dropped_samples);
   }
-  const auto tail = source->StopAndDrain();
   if (!attempt_.first_buffer_at.has_value()) {
     if (const auto first_ns = source->FirstBufferTimestampNs(); first_ns && *first_ns > 0) {
       attempt_.first_buffer_at = TimePoint(std::chrono::nanoseconds(*first_ns));
@@ -992,13 +871,7 @@ void SessionLane::FinishCaptureAndSubmitOrDiscard() {
   }
   LogHeadGapMetrics(total_samples, dropped_samples);
 
-  if (total_samples < vinput::daemon::asr::kMinSamplesForRecognition &&
-      attempt_.capture_readiness == CaptureReadiness::External) {
-    // A confirmed short utterance can end early on stop or IME handoff.
-    // Pad for backends with a minimum input size, keeping the original time range.
-    audio_buffer_.Append(
-        std::vector<int16_t>(vinput::daemon::asr::kMinSamplesForRecognition - total_samples, 0));
-  } else if (total_samples < vinput::daemon::asr::kMinSamplesForRecognition) {
+  if (total_samples < vinput::daemon::asr::kMinSamplesForRecognition) {
     VLOG_INFO("recording too short, skipping inference: {} samples ({:.1f} ms)", total_samples,
               static_cast<double>(total_samples) * 1000.0 / 16000.0);
     // Stream clients only see the status line; report the drop explicitly so they can
@@ -1109,28 +982,22 @@ void SessionLane::FlushRetiredSessions() {
   retired_sessions_.clear();
 }
 
-SessionLane::AdmissionResult SessionLane::CheckWorkerAdmission() {
+std::optional<DbusService::MethodResult> SessionLane::CheckWorkerAdmission() {
   const std::scoped_lock lock(worker_mutex_);
   switch (worker_state_) {
   case WorkerState::Stopped:
   case WorkerState::Idle:
   case WorkerState::CreatingSession:
   case WorkerState::RunningPreview:
-    return AdmissionResult::Allowed;
+    return std::nullopt;
   case WorkerState::RunningOrder:
     VLOG_DEBUG("attempt rejected (previous recognition order still unwinding)");
-    return AdmissionResult::Busy;
+    return DbusService::MethodResult::Failure(
+        _("Voice input daemon is busy. Please wait for the current request to finish."));
   case WorkerState::ShuttingDown:
-    return AdmissionResult::ShuttingDown;
+    return DbusService::MethodResult::Failure(_("daemon is shutting down"));
   }
-  return AdmissionResult::Allowed;
-}
-
-DbusService::MethodResult SessionLane::AdmissionFailure(AdmissionResult result) {
-  return DbusService::MethodResult::Failure(
-      result == AdmissionResult::Busy
-          ? _("Voice input daemon is busy. Please wait for the current request to finish.")
-          : _("daemon is shutting down"));
+  return std::nullopt;
 }
 
 void SessionLane::EnsureWorkerStarted() {
@@ -1393,10 +1260,14 @@ void SessionLane::Shutdown() {
     worker_.join();
   }
 
+  // Swap out inbox under lock so destroying queued AsyncRecognitionSession instances
+  // never re-enters inbox_mutex_ via their cancellation wake callbacks.
+  std::deque<InboxEvent> discarded_inbox;
   {
     const std::scoped_lock lock(inbox_mutex_);
-    inbox_.clear();
+    discarded_inbox.swap(inbox_);
   }
+  discarded_inbox.clear();
   retired_sessions_.clear();
   audio_buffer_.Clear();
   attempt_ = ActiveAttempt{};

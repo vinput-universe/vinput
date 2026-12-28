@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -14,41 +15,54 @@
 
 namespace vinput::daemon::runtime {
 
-// Consumed on the lane owner thread, never in the capture callback. Take() stops at
-// the first utterance boundary, even when one drain spans several utterances.
+// Pure fixed-window VAD segmenter over stream-absolute sample indices.
+// No clock, threads, locks, or I/O. Segments are non-overlapping and carry exact
+// [start_sample, end_sample) boundaries in the caller's sample timeline.
 class ContinuousCaptionGate {
 public:
-  struct Chunk {
+  struct Segment {
+    int64_t start_sample = 0;
+    int64_t end_sample = 0;
     std::vector<int16_t> pcm;
-    int64_t offset_ms = 0;
-    bool finished = false;
+    bool discontinuous_before = false;
   };
 
   explicit ContinuousCaptionGate(float gain);
 #if VINPUT_ENABLE_LOCAL_ASR
   bool LoadSilero(const std::string& path);
 #endif
-  void Append(std::span<const int16_t> pcm);
-  Chunk Take(bool flush = false);
+
+  // Feeds PCM beginning at stream-absolute `start_sample`. A gap ahead of the
+  // buffered tail closes any active utterance and marks the next one discontinuous.
+  std::vector<Segment> Feed(std::span<const int16_t> pcm, int64_t start_sample);
+
+  // Closes any active utterance at the end of buffered audio and clears pre-roll.
+  std::vector<Segment> Flush();
+
+  // Resets all state back to sample 0 (for a brand-new capture session).
   void Reset();
-  [[nodiscard]] bool Speaking() const noexcept { return utterance_ != 0; }
+
+  [[nodiscard]] bool Speaking() const noexcept { return utt_start_.has_value(); }
 
 private:
   bool Detect(std::span<const int16_t> window);
-  void Consume(std::size_t count);
+  Segment CloseUtterance(int64_t end_sample, bool discontinuous);
+  void NotifyDiscontinuity(int64_t next_sample, std::vector<Segment>& out);
+  void TrimBuffer();
   void ResetDetector();
 
   float gain_;
 #if VINPUT_ENABLE_LOCAL_ASR
   std::unique_ptr<VadTrimmer> silero_;
 #endif
-  std::size_t window_size_ = 320;
+  int64_t window_size_ = 320;
   std::size_t voiced_ = 0;
   std::size_t quiet_ = 0;
-  std::size_t utterance_ = 0;
-  std::size_t scanned_ = 0;
-  int64_t offset_ = 0;
-  std::vector<int16_t> pending_;
+  std::optional<int64_t> utt_start_;
+  bool discontinuity_pending_ = false;
+  int64_t buf_base_ = 0;
+  int64_t scan_ = 0;
+  std::vector<int16_t> buf_;
 };
 
 } // namespace vinput::daemon::runtime

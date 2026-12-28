@@ -5,9 +5,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "config.h"
 #if VINPUT_ENABLE_LOCAL_ASR
@@ -15,14 +17,18 @@
 #endif
 
 namespace vinput::daemon::runtime {
+
 namespace {
-constexpr std::size_t kSamplesPerMs = 16;
-constexpr std::size_t kPreRoll = 400 * kSamplesPerMs;
-constexpr std::size_t kMaxSamples = 15000 * kSamplesPerMs;
+
+constexpr int64_t kSamplesPerMs = 16;
+constexpr int64_t kPreRollSamples = 400 * kSamplesPerMs;
+constexpr int64_t kMaxUtteranceSamples = 15000 * kSamplesPerMs;
 constexpr std::size_t kSilenceMs = 1200;
+constexpr std::size_t kOnsetMs = 100;
 #if VINPUT_ENABLE_LOCAL_ASR
-constexpr std::size_t kSileroWindow = 512;
+constexpr int64_t kSileroWindow = 512;
 #endif
+
 } // namespace
 
 ContinuousCaptionGate::ContinuousCaptionGate(float gain) : gain_(gain) {}
@@ -31,7 +37,7 @@ ContinuousCaptionGate::ContinuousCaptionGate(float gain) : gain_(gain) {}
 bool ContinuousCaptionGate::LoadSilero(const std::string& path) {
   auto vad = std::make_unique<VadTrimmer>();
   VadTrimParams params;
-  params.min_silence_duration = kSilenceMs / 1000.0F;
+  params.min_silence_duration = static_cast<float>(kSilenceMs) / 1000.0F;
   if (!vad->Init(path, 16000, "cpu", params)) {
     return false;
   }
@@ -47,13 +53,13 @@ bool ContinuousCaptionGate::Detect(std::span<const int16_t> window) {
   };
 #if VINPUT_ENABLE_LOCAL_ASR
   if (silero_) {
-    std::array<float, kSileroWindow> samples{};
+    std::array<float, static_cast<std::size_t>(kSileroWindow)> samples{};
     std::ranges::transform(window, samples.begin(), scale);
     return silero_->AcceptWindow(samples);
   }
 #endif
   constexpr double kRms = 0.005;
-  double energy = 0;
+  double energy = 0.0;
   for (const auto s : window) {
     const double value = scale(s);
     energy += value * value;
@@ -61,67 +67,122 @@ bool ContinuousCaptionGate::Detect(std::span<const int16_t> window) {
   const bool hot = energy >= kRms * kRms * static_cast<double>(window.size());
   voiced_ = hot ? voiced_ + window.size() : 0;
   quiet_ = hot ? 0 : quiet_ + window.size();
-  return utterance_ == 0 ? voiced_ >= 100 * kSamplesPerMs : quiet_ < kSilenceMs * kSamplesPerMs;
+  return !utt_start_.has_value() ? voiced_ >= kOnsetMs * static_cast<std::size_t>(kSamplesPerMs)
+                                 : quiet_ < kSilenceMs * static_cast<std::size_t>(kSamplesPerMs);
 }
 
-void ContinuousCaptionGate::Append(std::span<const int16_t> pcm) {
-  pending_.insert(pending_.end(), pcm.begin(), pcm.end());
+ContinuousCaptionGate::Segment ContinuousCaptionGate::CloseUtterance(int64_t end_sample,
+                                                                     bool discontinuous) {
+  const int64_t start = utt_start_.value_or(buf_base_);
+  const int64_t clamped_end =
+      std::max(start, std::min(end_sample, buf_base_ + static_cast<int64_t>(buf_.size())));
+  Segment seg;
+  seg.start_sample = start;
+  seg.end_sample = clamped_end;
+  seg.discontinuous_before = discontinuous || discontinuity_pending_;
+  const auto begin_off = static_cast<std::ptrdiff_t>(std::max<int64_t>(0, start - buf_base_));
+  const auto end_off = static_cast<std::ptrdiff_t>(std::max<int64_t>(0, clamped_end - buf_base_));
+  if (end_off > begin_off) {
+    seg.pcm.assign(buf_.begin() + begin_off, buf_.begin() + end_off);
+  }
+
+  // Advance buffer past the closed segment so consecutive segments never overlap.
+  const int64_t drop_to = std::max(buf_base_, clamped_end);
+  const auto drop = static_cast<std::ptrdiff_t>(drop_to - buf_base_);
+  if (drop > 0) {
+    buf_.erase(buf_.begin(), buf_.begin() + drop);
+    buf_base_ = drop_to;
+  }
+  if (scan_ < buf_base_) {
+    scan_ = buf_base_;
+  }
+  utt_start_.reset();
+  discontinuity_pending_ = false;
+  ResetDetector();
+  return seg;
 }
 
-void ContinuousCaptionGate::Consume(std::size_t count) {
-  pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(count));
-  offset_ += static_cast<int64_t>(count);
-  scanned_ -= count;
+void ContinuousCaptionGate::NotifyDiscontinuity(int64_t next_sample, std::vector<Segment>& out) {
+  if (utt_start_.has_value()) {
+    out.push_back(CloseUtterance(scan_, /*discontinuous=*/true));
+  } else {
+    discontinuity_pending_ = true;
+  }
+  buf_.clear();
+  buf_base_ = next_sample;
+  scan_ = next_sample;
 }
 
-ContinuousCaptionGate::Chunk ContinuousCaptionGate::Take(bool flush) {
-  Chunk chunk;
-  std::size_t begin = 0;
-  while (pending_.size() - scanned_ >= window_size_) {
-    const bool speaking =
-        Detect(std::span<const int16_t>(pending_).subspan(scanned_, window_size_));
-    scanned_ += window_size_;
-    if (utterance_ == 0 && !speaking) {
-      continue;
+void ContinuousCaptionGate::TrimBuffer() {
+  int64_t keep_from = scan_ - kPreRollSamples;
+  if (utt_start_.has_value()) {
+    keep_from = std::min(keep_from, *utt_start_);
+  }
+  keep_from = std::max(buf_base_, keep_from);
+  const int64_t drop = keep_from - buf_base_;
+  if (drop > 0) {
+    buf_.erase(buf_.begin(), buf_.begin() + static_cast<std::ptrdiff_t>(drop));
+    buf_base_ = keep_from;
+  }
+}
+
+std::vector<ContinuousCaptionGate::Segment>
+ContinuousCaptionGate::Feed(std::span<const int16_t> pcm, int64_t start_sample) {
+  std::vector<Segment> out;
+  const int64_t buf_end = buf_base_ + static_cast<int64_t>(buf_.size());
+  if (start_sample > buf_end) {
+    NotifyDiscontinuity(start_sample, out);
+  }
+  if (!pcm.empty()) {
+    buf_.insert(buf_.end(), pcm.begin(), pcm.end());
+  }
+
+  while (buf_base_ + static_cast<int64_t>(buf_.size()) - scan_ >= window_size_) {
+    const auto off = static_cast<std::size_t>(scan_ - buf_base_);
+    const auto window =
+        std::span<const int16_t>(buf_).subspan(off, static_cast<std::size_t>(window_size_));
+    scan_ += window_size_;
+    const bool speaking = Detect(window);
+    if (!utt_start_.has_value()) {
+      if (!speaking) {
+        continue;
+      }
+      utt_start_ = std::max(buf_base_, scan_ - kPreRollSamples);
     }
-    if (utterance_ == 0) {
-      begin = scanned_ - std::min(scanned_, kPreRoll);
-      utterance_ = scanned_ - begin;
-    } else {
-      utterance_ += window_size_;
-    }
-    if (!speaking || utterance_ + window_size_ > kMaxSamples) {
-      chunk.finished = true;
-      break;
+    const bool ceiling_hit = (scan_ - *utt_start_) + window_size_ > kMaxUtteranceSamples;
+    if (!speaking || ceiling_hit) {
+      out.push_back(CloseUtterance(scan_, /*discontinuous=*/false));
     }
   }
-  if (utterance_ == 0) {
-    Consume(scanned_ - std::min(scanned_, kPreRoll));
-    return chunk;
+
+  TrimBuffer();
+  return out;
+}
+
+std::vector<ContinuousCaptionGate::Segment> ContinuousCaptionGate::Flush() {
+  std::vector<Segment> out;
+  const int64_t end = buf_base_ + static_cast<int64_t>(buf_.size());
+  if (utt_start_.has_value()) {
+    out.push_back(CloseUtterance(end, /*discontinuous=*/false));
   }
-  if (flush && !chunk.finished) {
-    scanned_ = pending_.size();
-    chunk.finished = true;
-  }
-  chunk.offset_ms = (offset_ + static_cast<int64_t>(begin)) / 16;
-  const auto audio = std::span<const int16_t>(pending_).subspan(begin, scanned_ - begin);
-  chunk.pcm.assign(audio.begin(), audio.end());
-  Consume(scanned_);
-  if (chunk.finished) {
-    ResetDetector();
-  }
-  return chunk;
+  buf_.clear();
+  buf_base_ = end;
+  scan_ = end;
+  return out;
 }
 
 void ContinuousCaptionGate::Reset() {
-  pending_.clear();
-  offset_ = 0;
-  scanned_ = 0;
+  buf_.clear();
+  buf_base_ = 0;
+  scan_ = 0;
+  utt_start_.reset();
+  discontinuity_pending_ = false;
   ResetDetector();
 }
 
 void ContinuousCaptionGate::ResetDetector() {
-  utterance_ = voiced_ = quiet_ = 0;
+  voiced_ = 0;
+  quiet_ = 0;
 #if VINPUT_ENABLE_LOCAL_ASR
   if (silero_) {
     silero_->Reset();

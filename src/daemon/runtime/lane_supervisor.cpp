@@ -9,6 +9,7 @@
 #include <deque>
 #include <fmt/printf.h>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -41,13 +42,11 @@
 #include "daemon/audio/fd_stream_audio_source.h"
 #include "daemon/audio/output_ducker.h"
 #include "daemon/notify/desktop_notification_sender.h"
-#include "daemon/runtime/continuous_caption_gate.h"
+#include "daemon/runtime/continuous_caption_runner.h"
 #include "daemon/runtime/dbus_service.h"
 #include "daemon/runtime/lane_event_sink.h"
 #include "daemon/runtime/recognition_pipeline.h"
 #include "daemon/runtime/session_lane.h"
-
-#include "config.h"
 
 namespace vinput::daemon::runtime {
 
@@ -588,8 +587,12 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
     return;
   }
 
+  if (DispatchContinuousCommand(client_id, command)) {
+    return;
+  }
+
   if (auto* managed = GetOrCreateHeadlessLane(client_id)) {
-    DispatchHeadless(*managed, command);
+    DispatchCommandToLane(*managed->lane, command);
   }
 }
 
@@ -620,216 +623,152 @@ LaneSupervisor::ManagedLane* LaneSupervisor::GetOrCreateHeadlessLane(std::string
   return headless_lanes_.emplace(key, std::move(managed)).first->second.get();
 }
 
-struct LaneSupervisor::ContinuousCapture {
-  ContinuousCapture(vinput::client::StartCommand start, const CoreConfig& settings)
-      : command(std::move(start)), gate(static_cast<float>(settings.asr.inputGain)) {
-    if (command.capture_device.empty()) {
-      command.capture_device = settings.global.captureDevice;
-    }
-  }
-
-  // Keep at most 30 s of speech while the previous Finish or LLM call runs.
-  // Silence consumes only the gate's pre-roll. Each entry holds one utterance.
-  struct Utterance {
-    int64_t start_ms;
-    std::vector<int16_t> pcm;
-    bool finished = false;
-    bool submitted = false;
-  };
-  std::deque<Utterance> pending;
-  std::size_t queued_samples = 0;
-
-  void Collect(bool flush) {
-    for (;;) {
-      auto chunk = gate.Take(flush);
-      if (chunk.pcm.empty() && !chunk.finished) {
-        return;
-      }
-      if (pending.empty() || pending.back().finished) {
-        pending.push_back({epoch_ms + chunk.offset_ms, {}});
-      }
-      auto& current = pending.back();
-      current.pcm.insert(current.pcm.end(), chunk.pcm.begin(), chunk.pcm.end());
-      current.finished = chunk.finished;
-      queued_samples += chunk.pcm.size();
-      while (queued_samples > std::size_t{30} * 16000) {
-        const auto oldest =
-            std::ranges::find_if(pending, [](const Utterance& item) { return !item.submitted; });
-        if (oldest == pending.end()) {
-          break;
-        }
-        VLOG_WARN("continuous recognition backlog exceeded 30 seconds, dropping oldest utterance");
-        queued_samples -= oldest->pcm.size();
-        pending.erase(oldest);
-      }
-      if (!chunk.finished) {
-        return;
-      }
-    }
-  }
-
-  void ApplyFirstBuffer(int64_t ns) {
-    const auto delay_ms = (vinput::time::SteadyNowNs() - ns) / 1000000;
-    epoch_ms = vinput::time::CurrentUnixTimestampMs() - delay_ms;
-    first_applied = true;
-  }
-
-  vinput::client::StartCommand command;
-  ContinuousCaptionGate gate;
-  std::atomic<int64_t> epoch_ms{0};
-  std::atomic<bool> failed{false};
-  bool paused = true;
-  bool first_applied = false;
-  std::optional<std::string> stop_scene;
-};
-
-void LaneSupervisor::FailContinuous(ManagedLane& managed) {
-  managed.owned_capture->Abort();
-  managed.lane->AbortActiveAttempt();
-  managed.continuous.reset();
-  managed.sink->OnStatusChanged(vinput::dbus::Status::Error, false);
-}
-
-void LaneSupervisor::DispatchHeadless(ManagedLane& managed,
-                                      const vinput::client::ClientCommand& command) {
-  const auto* start = std::get_if<vinput::client::StartCommand>(&command);
-  if (!managed.continuous) {
-    if (start == nullptr || !start->continuous) {
-      DispatchCommandToLane(*managed.lane, command);
-      return;
-    }
-    if (!managed.lane->IsIdle()) {
-      return;
-    }
-    managed.continuous = std::make_shared<ContinuousCapture>(*start, options_.load_config());
-#if VINPUT_ENABLE_LOCAL_ASR
-    if (!options_.vad_model_path.empty() &&
-        !managed.continuous->gate.LoadSilero(options_.vad_model_path)) {
-      VLOG_ERROR("failed to initialize continuous VAD from {}", options_.vad_model_path);
-      FailContinuous(managed);
-    }
-#endif
-    return;
-  }
-
-  if (const auto* stop = std::get_if<vinput::client::StopCommand>(&command)) {
-    managed.continuous->stop_scene = stop->scene;
-  } else if (std::holds_alternative<vinput::client::CancelCommand>(command)) {
-    managed.owned_capture->Abort();
-    managed.lane->AbortActiveAttempt();
-    managed.continuous.reset();
-  } else if (std::holds_alternative<vinput::client::InjectCommand>(command)) {
-    DispatchCommandToLane(*managed.lane, command);
-  }
-}
-
-void LaneSupervisor::StopContinuousCaptureForPause(ManagedLane& managed) {
-  auto& source = *managed.owned_capture;
-  auto& capture = *managed.continuous;
-  // Deliver the first-buffer timestamp even on a stop before the first poll.
-  source.DrainAvailable([&](std::span<const int16_t> pcm) { capture.gate.Append(pcm); });
-  capture.gate.Append(source.StopAndDrain());
-  if (!capture.first_applied) {
-    if (const auto ns = source.FirstBufferTimestampNs(); ns && *ns > 0) {
-      capture.ApplyFirstBuffer(*ns);
-    }
-  }
-  capture.Collect(true);
-  capture.gate.Reset();
-  capture.paused = true;
-}
-
-bool LaneSupervisor::SyncContinuousCapture(ManagedLane& managed) {
-  auto& source = *managed.owned_capture;
-  const auto capture = managed.continuous;
-  const bool pause = !primary_lane_->IsIdle() || capture->stop_scene.has_value();
-  if (pause) {
-    if (!capture->paused) {
-      StopContinuousCaptureForPause(managed);
-    }
-    return !capture->failed;
-  }
-
-  if (capture->paused) {
-    std::string error;
-    capture->epoch_ms = vinput::time::CurrentUnixTimestampMs();
-    capture->first_applied = false;
-    const auto first = [capture](int64_t ns) { capture->ApplyFirstBuffer(ns); };
-    const auto fail = [capture](std::string_view message) {
-      VLOG_ERROR("continuous capture failed: {}", message);
-      capture->failed = true;
-    };
-    if (!source.Begin(capture->command.capture_device, first, fail, &error)) {
-      VLOG_ERROR("continuous capture failed: {}", error);
-      return false;
-    }
-    capture->paused = false;
-  }
-  source.DrainAvailable([&](std::span<const int16_t> pcm) { capture->gate.Append(pcm); });
-  const auto dropped = source.DroppedSamples();
-  capture->Collect(dropped > 0);
-  if (dropped > 0) {
-    VLOG_WARN("continuous capture dropped {} samples, resuming at next buffer", dropped);
-    source.ResetDropCounters();
-    capture->gate.Reset();
-    capture->epoch_ms = vinput::time::CurrentUnixTimestampMs();
-  }
-  return !capture->failed;
-}
-
-bool LaneSupervisor::AdvancePendingAudio(ManagedLane& managed) {
-  auto& lane = *managed.lane;
-  auto& capture = *managed.continuous;
-  auto& next = capture.pending.front();
-  if (next.pcm.empty()) {
+bool LaneSupervisor::DispatchContinuousCommand(std::string_view client_id,
+                                               const vinput::client::ClientCommand& command) {
+  if (const auto* start = std::get_if<vinput::client::StartCommand>(&command);
+      start != nullptr && start->continuous) {
+    StartContinuousRunner(client_id, *start);
     return true;
   }
-  const auto pushed = lane.PushContinuousAudio(capture.command, next.start_ms, next.pcm);
-  if (pushed == SessionLane::ContinuousPushResult::Busy) {
+  const auto it = continuous_runners_.find(client_id);
+  if (it == continuous_runners_.end()) {
     return false;
   }
-  if (pushed == SessionLane::ContinuousPushResult::Failed) {
-    FailContinuous(managed);
-    return false;
+  if (const auto* stop = std::get_if<vinput::client::StopCommand>(&command)) {
+    it->second->RequestStop(stop->scene);
+    return true;
   }
-  next.submitted = true;
-  capture.queued_samples -= next.pcm.size();
-  next.pcm.clear();
+  if (std::holds_alternative<vinput::client::CancelCommand>(command)) {
+    RetireContinuousRunner(it);
+    return true;
+  }
+  if (const auto* inject = std::get_if<vinput::client::InjectCommand>(&command)) {
+    if (!SessionLane::IsImmediateInject(inject->stage, inject->scene)) {
+      return false;
+    }
+    if (options_.client_send_to) {
+      const std::string key(client_id);
+      if (inject->stage == vinput::client::InjectStage::Partial) {
+        options_.client_send_to(key, vinput::client::SerializePartialEvent(inject->text, false));
+      } else {
+        vinput::result::Payload payload;
+        payload.commitText = inject->text;
+        payload.candidates = {
+            {.text = inject->text, .source = vinput::result::kSourceRaw},
+        };
+        options_.client_send_to(
+            key, vinput::client::SerializeCommittedEvent(payload, /*ime=*/false, std::nullopt));
+      }
+    }
+    return true;
+  }
   return true;
 }
 
-void LaneSupervisor::PumpContinuous(ManagedLane& managed) {
-  if (!SyncContinuousCapture(managed)) {
-    FailContinuous(managed);
+bool LaneSupervisor::CanStartContinuousRunner(std::string_view client_id) {
+  if (shutting_down_.load(std::memory_order_acquire) || client_id.empty()) {
+    return false;
+  }
+  const auto existing = continuous_runners_.find(client_id);
+  if (existing == continuous_runners_.end()) {
+    return true;
+  }
+  if (!existing->second || !existing->second->IsStopped() || !existing->second->HasFinished()) {
+    return false;
+  }
+  continuous_runners_.erase(existing);
+  return true;
+}
+
+void LaneSupervisor::StartContinuousRunner(std::string_view client_id,
+                                           const vinput::client::StartCommand& command) {
+  if (!CanStartContinuousRunner(client_id)) {
     return;
   }
-  auto& lane = *managed.lane;
-  auto& capture = *managed.continuous;
-  if (capture.pending.empty()) {
-    if (capture.stop_scene && lane.IsIdle()) {
-      managed.continuous.reset();
+  if (const auto it = headless_lanes_.find(client_id); it != headless_lanes_.end() && it->second &&
+                                                       it->second->lane &&
+                                                       !it->second->lane->IsIdle()) {
+    return;
+  }
+
+  const std::string key(client_id);
+  std::string cap_err;
+  auto capture =
+      options_.create_headless_capture ? options_.create_headless_capture(&cap_err) : nullptr;
+  if (!capture) {
+    VLOG_ERROR("failed to start audio capture for continuous lane '{}': {}", key, cap_err);
+    return;
+  }
+  capture->SetNotifyFd(notify_fd_.Get());
+
+  auto runner = std::make_unique<ContinuousCaptionRunner>(ContinuousCaptionDependencies{
+      .capture = std::move(capture),
+      .load_config = options_.load_config,
+      .create_asr_session = options_.create_asr_session,
+      .run_postprocess = options_.run_postprocess,
+      .vad_model_path = options_.vad_model_path,
+      .on_result =
+          [key, send = options_.client_send_to](const vinput::result::Payload& payload,
+                                                const vinput::client::AudioTimeRange& audio) {
+            if (send && !payload.commitText.empty()) {
+              send(key, vinput::client::SerializeCommittedEvent(payload, /*ime=*/false, audio));
+            }
+          },
+      .on_status =
+          [key, send = options_.client_send_to](vinput::dbus::Status status) {
+            if (send) {
+              send(key, vinput::client::SerializeStatusEvent(vinput::dbus::StatusToString(status),
+                                                             /*ime=*/false));
+            }
+          },
+      .on_notification =
+          [dbus = dbus_](const vinput::notify::Notification& notification) {
+            if (dbus != nullptr) {
+              dbus->EmitDesktopNotification(notification);
+            }
+          },
+      .wake_owner = [fd = notify_fd_.Get()] { vinput::file::SignalEventFd(fd); },
+  });
+
+  if (runner->Start(command, /*start_paused=*/!primary_lane_->IsIdle())) {
+    continuous_runners_.emplace(key, std::move(runner));
+  }
+}
+
+void LaneSupervisor::RetireContinuousRunner(
+    std::map<std::string, std::unique_ptr<ContinuousCaptionRunner>, std::less<>>::iterator it) {
+  auto runner = std::move(it->second);
+  continuous_runners_.erase(it);
+  if (runner) {
+    runner->RequestCancel();
+    retired_continuous_runners_.push_back(std::move(runner));
+  }
+}
+
+void LaneSupervisor::PollContinuousRunners() {
+  const bool ime_active = !primary_lane_->IsIdle();
+  for (auto it = continuous_runners_.begin(); it != continuous_runners_.end();) {
+    if (!options_.client_is_running(it->first)) {
+      auto next = std::next(it);
+      RetireContinuousRunner(it);
+      it = next;
+      continue;
     }
-    return;
+    auto& runner = *it->second;
+    runner.SetPaused(ime_active);
+    runner.Poll();
+    if (runner.IsStopped() && runner.HasFinished()) {
+      it = continuous_runners_.erase(it);
+      continue;
+    }
+    ++it;
   }
-  // A paused lane may finish its open sentence but cannot start another.
-  if (lane.IsIdle() ? !primary_lane_->IsIdle()
-                    : lane.CurrentPhase() != LanePhase::Starting &&
-                          lane.CurrentPhase() != LanePhase::Recording) {
-    return;
-  }
-  auto& next = capture.pending.front();
-  if (next.submitted && lane.IsIdle()) {
-    // A failed session must not reopen mid-utterance with the previous timestamp.
-    FailContinuous(managed);
-    return;
-  }
-  if (!AdvancePendingAudio(managed)) {
-    return;
-  }
-  if (next.finished) {
-    lane.Stop(false, capture.stop_scene.value_or(""));
-    capture.pending.pop_front();
-  }
+  ReapRetiredContinuousRunners();
+}
+
+void LaneSupervisor::ReapRetiredContinuousRunners() {
+  std::erase_if(retired_continuous_runners_,
+                [](const auto& runner) { return !runner || runner->HasFinished(); });
 }
 
 void LaneSupervisor::ReclaimIdleStreamLanes() {
@@ -844,43 +783,16 @@ void LaneSupervisor::ReclaimIdleStreamLanes() {
   }
 }
 
-void LaneSupervisor::ReclaimExitedHeadlessClients() {
-  // A receiver can exit without StopClient. Release its microphone even in silence, but
-  // defer destruction while background recognition work is still unwinding.
-  for (auto it = headless_lanes_.begin(); it != headless_lanes_.end();) {
-    if (!it->second->continuous || options_.client_is_running(it->first)) {
-      ++it;
-      continue;
-    }
-    auto managed = std::move(it->second);
-    it = headless_lanes_.erase(it);
-    managed->owned_capture->Abort();
-    managed->lane->AbortActiveAttempt();
-    managed->continuous.reset();
-    retired_headless_lanes_.push_back(std::move(managed));
-  }
-  ReapRetiredHeadlessLanes();
-}
-
-void LaneSupervisor::ReapRetiredHeadlessLanes() {
-  std::erase_if(retired_headless_lanes_, [](const auto& managed) {
-    return !managed || !managed->lane || !managed->lane->HasBackgroundWork();
-  });
-}
-
 void LaneSupervisor::FlushDeferredActions() {
   vinput::file::DrainEventFd(notify_fd_.Get());
   DrainClientCommands();
 
   primary_lane_->ProcessPendingEvents();
-  ReclaimExitedHeadlessClients();
+  PollContinuousRunners();
   for (const auto& [id, managed] : headless_lanes_) {
     (void)id;
     if (managed && managed->lane) {
       managed->lane->ProcessPendingEvents();
-      if (managed->continuous) {
-        PumpContinuous(*managed);
-      }
     }
   }
   for (const auto& [id, managed] : stream_lanes_) {
@@ -890,7 +802,7 @@ void LaneSupervisor::FlushDeferredActions() {
     }
   }
 
-  ReapRetiredHeadlessLanes();
+  ReapRetiredContinuousRunners();
   ReclaimIdleStreamLanes();
 }
 
@@ -910,6 +822,9 @@ void LaneSupervisor::ReclaimLane(std::string_view client_id) {
     primary_lane_->AbortActiveAttempt();
     primary_sink_->ClearStream();
     return;
+  }
+  if (const auto it = continuous_runners_.find(client_id); it != continuous_runners_.end()) {
+    RetireContinuousRunner(it);
   }
   if (const auto it = headless_lanes_.find(client_id); it != headless_lanes_.end()) {
     if (it->second && it->second->lane) {
@@ -947,12 +862,7 @@ void LaneSupervisor::Shutdown() {
   }
   headless_lanes_.clear();
 
-  for (auto& managed : retired_headless_lanes_) {
-    if (managed && managed->lane) {
-      managed->lane->Shutdown();
-    }
-  }
-  retired_headless_lanes_.clear();
+  ShutdownContinuousRunners();
 
   if (primary_sink_) {
     primary_sink_->ClearStream();
@@ -962,8 +872,25 @@ void LaneSupervisor::Shutdown() {
   }
 }
 
+void LaneSupervisor::ShutdownContinuousRunners() {
+  for (auto& [id, runner] : continuous_runners_) {
+    (void)id;
+    if (runner) {
+      runner->Shutdown();
+    }
+  }
+  continuous_runners_.clear();
+
+  for (auto& runner : retired_continuous_runners_) {
+    if (runner) {
+      runner->Shutdown();
+    }
+  }
+  retired_continuous_runners_.clear();
+}
+
 std::size_t LaneSupervisor::HeadlessLaneCount() const noexcept {
-  return headless_lanes_.size();
+  return headless_lanes_.size() + continuous_runners_.size();
 }
 
 std::size_t LaneSupervisor::StreamLaneCount() const noexcept {
@@ -971,6 +898,10 @@ std::size_t LaneSupervisor::StreamLaneCount() const noexcept {
 }
 
 std::string LaneSupervisor::GetHeadlessLaneStatus(std::string_view client_id) const {
+  if (const auto it = continuous_runners_.find(client_id);
+      it != continuous_runners_.end() && it->second) {
+    return it->second->GetStatus();
+  }
   if (const auto it = headless_lanes_.find(client_id);
       it != headless_lanes_.end() && it->second && it->second->lane) {
     return it->second->lane->GetStatus();

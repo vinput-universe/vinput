@@ -44,8 +44,10 @@ add_library(
   audio/output_ducker.cpp
   notify/desktop_notification_sender.cpp
   runtime/continuous_caption_gate.cpp
+  runtime/continuous_caption_runner.cpp
   runtime/dbus_service.cpp
   runtime/lane_supervisor.cpp
+  runtime/recognition_order_helpers.cpp
   runtime/recognition_pipeline.cpp
   runtime/audio_recording_buffer.cpp
   runtime/session_lane.cpp

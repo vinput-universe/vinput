@@ -130,6 +130,14 @@ private:
   bool recording_ = false;
 };
 
+void WaitUntilHeadlessLaneCount(LaneSupervisor& supervisor, std::size_t expected) {
+  for (int i = 0; i < 200 && supervisor.HeadlessLaneCount() != expected; ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(supervisor.HeadlessLaneCount() == expected);
+}
+
 CoreConfig MakeConfig(bool duck) {
   CoreConfig cfg;
   cfg.asr.inputGain = 1.0;
@@ -789,15 +797,15 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
   wait_for(5);
   TEST_ASSERT(finished_samples == 8000);
   TEST_ASSERT(stamp(commits[4], R"("end_ms":)") - stamp(commits[4], R"("start_ms":)") == 300);
-  TEST_ASSERT(!mic->IsRecording());
+  WaitUntilHeadlessLaneCount(supervisor, 0);
   send(start);
-  TEST_ASSERT(mic->IsRecording());
+  TEST_ASSERT(mic && mic->IsRecording());
   mic->PushSamples(voice);
   supervisor.FlushDeferredActions();
   send(R"({"type":"cancel","ime":false})");
-  TEST_ASSERT(!mic->IsRecording() && commits.size() == 5);
+  TEST_ASSERT(supervisor.HeadlessLaneCount() == 0 && commits.size() == 5);
   send(start);
-  TEST_ASSERT(mic->IsRecording());
+  TEST_ASSERT(mic && mic->IsRecording());
   send(R"({"type":"inject","ime":false,"stage":"partial","text":"live"})");
   send(R"({"type":"inject","ime":false,"stage":"final","text":"hello"})");
   TEST_ASSERT(mic->IsRecording());
@@ -855,8 +863,9 @@ void TestContinuousStopAppliesFirstBufferTimestamp() {
   send(R"({"type":"start","ime":false,"continuous":true,"capture_device":"test"})");
   TEST_ASSERT(mic && mic->IsRecording());
   std::this_thread::sleep_for(std::chrono::milliseconds(60));
-  const auto stop_ms = vinput::time::CurrentUnixTimestampMs();
+  const auto before_stop_ms = vinput::time::CurrentUnixTimestampMs();
   send(R"({"type":"stop","ime":false})");
+  const auto after_stop_ms = vinput::time::CurrentUnixTimestampMs();
   for (int i = 0; i < 200 && commits.empty(); ++i) {
     supervisor.FlushDeferredActions();
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -865,8 +874,8 @@ void TestContinuousStopAppliesFirstBufferTimestamp() {
   const auto at = commits.front().find(R"("start_ms":)");
   TEST_ASSERT(at != std::string::npos);
   const auto start_ms = std::stoll(commits.front().substr(at + 11));
-  TEST_ASSERT(start_ms >= stop_ms - 20);
-  TEST_ASSERT(start_ms <= stop_ms + 20);
+  TEST_ASSERT(start_ms >= before_stop_ms - 20);
+  TEST_ASSERT(start_ms <= after_stop_ms + 20);
 }
 
 void TestContinuousRestartWhileWorkerBusy() {
@@ -897,10 +906,17 @@ void TestContinuousRestartWhileWorkerBusy() {
   };
   opts.run_postprocess = [&](const PostprocessRequest& req, const CoreConfig&,
                              const std::function<void()>&, const std::atomic<bool>*) {
-    std::unique_lock<std::mutex> lock(post_mutex);
-    if (++postprocess_calls == 1) {
-      old_postprocess_entered.store(true);
-      post_cv.notify_all();
+    bool wait_for_release = false;
+    {
+      const std::scoped_lock lock(post_mutex);
+      if (++postprocess_calls == 1) {
+        old_postprocess_entered.store(true);
+        post_cv.notify_all();
+        wait_for_release = true;
+      }
+    }
+    if (wait_for_release) {
+      std::unique_lock<std::mutex> lock(post_mutex);
       post_cv.wait(lock, [&] { return release_old_postprocess; });
     }
     RecognitionPipelineResult result;
@@ -940,24 +956,30 @@ void TestContinuousRestartWhileWorkerBusy() {
   }
 
   // Cancel while the old worker is still unwinding, then immediately restart capture.
+  auto* old_mic = mic;
   send(R"({"type":"cancel","ime":false})");
-  TEST_ASSERT(!mic->IsRecording());
+  TEST_ASSERT(!old_mic->IsRecording());
   send(start);
-  TEST_ASSERT(mic->IsRecording());
+  TEST_ASSERT(mic && mic != old_mic && mic->IsRecording());
 
-  // The new utterance must survive the old worker's RunningOrder admission rejection.
+  // The new runner owns its own worker, so the new utterance commits without waiting
+  // for the cancelled worker to finish.
   mic->PushSamples(voice);
   mic->PushSamples(silence);
-  supervisor.FlushDeferredActions();
+  for (int i = 0; i < 200 && commits.empty(); ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(commits.size() == 1);
+  TEST_ASSERT(sessions == 2);
   TEST_ASSERT(mic->IsRecording());
-  TEST_ASSERT(commits.empty());
 
   {
     const std::scoped_lock lock(post_mutex);
     release_old_postprocess = true;
   }
   post_cv.notify_all();
-  for (int i = 0; i < 200 && commits.empty(); ++i) {
+  for (int i = 0; i < 50; ++i) {
     supervisor.FlushDeferredActions();
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
