@@ -844,15 +844,36 @@ void LaneSupervisor::ReclaimIdleStreamLanes() {
   }
 }
 
+void LaneSupervisor::ReclaimExitedHeadlessClients() {
+  // A receiver can exit without StopClient. Release its microphone even in silence, but
+  // defer destruction while background recognition work is still unwinding.
+  for (auto it = headless_lanes_.begin(); it != headless_lanes_.end();) {
+    if (!it->second->continuous || options_.client_is_running(it->first)) {
+      ++it;
+      continue;
+    }
+    auto managed = std::move(it->second);
+    it = headless_lanes_.erase(it);
+    managed->owned_capture->Abort();
+    managed->lane->AbortActiveAttempt();
+    managed->continuous.reset();
+    retired_headless_lanes_.push_back(std::move(managed));
+  }
+  ReapRetiredHeadlessLanes();
+}
+
+void LaneSupervisor::ReapRetiredHeadlessLanes() {
+  std::erase_if(retired_headless_lanes_, [](const auto& managed) {
+    return !managed || !managed->lane || !managed->lane->HasBackgroundWork();
+  });
+}
+
 void LaneSupervisor::FlushDeferredActions() {
   vinput::file::DrainEventFd(notify_fd_.Get());
   DrainClientCommands();
 
   primary_lane_->ProcessPendingEvents();
-  // A receiver can exit without StopClient. Release its microphone even in silence.
-  std::erase_if(headless_lanes_, [this](const auto& entry) {
-    return entry.second->continuous && !options_.client_is_running(entry.first);
-  });
+  ReclaimExitedHeadlessClients();
   for (const auto& [id, managed] : headless_lanes_) {
     (void)id;
     if (managed && managed->lane) {
@@ -869,6 +890,7 @@ void LaneSupervisor::FlushDeferredActions() {
     }
   }
 
+  ReapRetiredHeadlessLanes();
   ReclaimIdleStreamLanes();
 }
 
@@ -924,6 +946,13 @@ void LaneSupervisor::Shutdown() {
     }
   }
   headless_lanes_.clear();
+
+  for (auto& managed : retired_headless_lanes_) {
+    if (managed && managed->lane) {
+      managed->lane->Shutdown();
+    }
+  }
+  retired_headless_lanes_.clear();
 
   if (primary_sink_) {
     primary_sink_->ClearStream();

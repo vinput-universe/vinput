@@ -200,6 +200,24 @@ bool SessionLane::IsIdle() const noexcept {
   return phase_ == LanePhase::Idle;
 }
 
+bool SessionLane::HasBackgroundWork() {
+  const std::scoped_lock lock(worker_mutex_);
+  if (pending_task_.has_value()) {
+    return true;
+  }
+  switch (worker_state_) {
+  case WorkerState::Stopped:
+  case WorkerState::Idle:
+    return false;
+  case WorkerState::CreatingSession:
+  case WorkerState::RunningPreview:
+  case WorkerState::RunningOrder:
+  case WorkerState::ShuttingDown:
+    return true;
+  }
+  return true;
+}
+
 vinput::daemon::audio::AudioInputSource* SessionLane::ActiveAudioSource() const noexcept {
   if (attempt_.capture_readiness == CaptureReadiness::External) {
     return nullptr;

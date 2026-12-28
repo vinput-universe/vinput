@@ -126,6 +126,8 @@ private:
   void PumpContinuous(ManagedLane& managed);
   static void FailContinuous(ManagedLane& managed);
   void ReclaimIdleStreamLanes();
+  void ReclaimExitedHeadlessClients();
+  void ReapRetiredHeadlessLanes();
 
   DbusService* dbus_ = nullptr;
   vinput::daemon::asr::RecognitionSessionManager* recognition_manager_ = nullptr;
@@ -140,6 +142,7 @@ private:
   std::unique_ptr<SessionLane> primary_lane_;
 
   std::map<std::string, std::unique_ptr<ManagedLane>, std::less<>> headless_lanes_;
+  std::vector<std::unique_ptr<ManagedLane>> retired_headless_lanes_;
   std::map<std::string, std::unique_ptr<ManagedLane>, std::less<>> stream_lanes_;
 
   std::mutex command_mutex_;

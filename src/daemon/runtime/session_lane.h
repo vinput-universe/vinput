@@ -105,6 +105,8 @@ public:
   [[nodiscard]] vinput::dbus::Status CurrentDbusStatus() const noexcept;
   [[nodiscard]] std::string GetStatus() const;
   [[nodiscard]] bool IsIdle() const noexcept;
+  // True while background worker work is queued or running, independent of phase_.
+  [[nodiscard]] bool HasBackgroundWork();
 
   // Notifies the lane that an FdStreamAudioSource reached EOF. Safe from any thread.
   void NotifySourceEof(std::uint64_t session_id);
