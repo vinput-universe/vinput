@@ -26,6 +26,7 @@
 
 #include "common/asr/recognition_result.h"
 #include "common/client/client_command.h"
+#include "common/client/client_event.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 #include "common/i18n.h"
@@ -932,18 +933,6 @@ std::size_t SessionLane::DrainTailOnStop() {
 }
 
 void SessionLane::FinishCaptureAndSubmitOrDiscard() {
-  if (!attempt_.audio_time) {
-    // Translate both steady-clock stamps with one epoch anchor before any inference.
-    const auto now = Clock::now();
-    const auto end = attempt_.stop_at.value_or(now);
-    const auto start =
-        attempt_.first_buffer_at.value_or(attempt_.connect_returned_at.value_or(end));
-    const auto end_ms =
-        vinput::time::CurrentUnixTimestampMs() - vinput::time::MillisecondsBetween(end, now);
-    attempt_.audio_time = vinput::client::AudioTimeRange{
-        .start_ms = end_ms - vinput::time::MillisecondsBetween(std::min(start, end), end),
-        .end_ms = end_ms};
-  }
   const std::size_t dropped_samples = DrainTailOnStop();
   RestoreDuckerIfNeeded();
 
@@ -956,9 +945,26 @@ void SessionLane::FinishCaptureAndSubmitOrDiscard() {
   }
 
   const std::size_t total_samples = audio_buffer_.TotalSampleCount();
+  if (!attempt_.audio_time) {
+    // Stop may precede the first buffer while ASR is starting. Use captured
+    // samples for the duration, including the tail drained after the request.
+    const auto now = Clock::now();
+    const auto start =
+        attempt_.first_buffer_at.value_or(attempt_.connect_returned_at.value_or(now));
+    const auto start_ms =
+        vinput::time::CurrentUnixTimestampMs() - vinput::time::MillisecondsBetween(start, now);
+    attempt_.audio_time = vinput::client::AudioTimeRange{
+        start_ms, start_ms + static_cast<int64_t>((total_samples + dropped_samples) / 16)};
+  }
   LogHeadGapMetrics(total_samples, dropped_samples);
 
-  if (total_samples < vinput::daemon::asr::kMinSamplesForRecognition) {
+  if (total_samples < vinput::daemon::asr::kMinSamplesForRecognition &&
+      attempt_.capture_readiness == CaptureReadiness::External) {
+    // A confirmed short utterance can end early on stop or IME handoff.
+    // Pad for backends with a minimum input size, keeping the original time range.
+    audio_buffer_.Append(
+        std::vector<int16_t>(vinput::daemon::asr::kMinSamplesForRecognition - total_samples, 0));
+  } else if (total_samples < vinput::daemon::asr::kMinSamplesForRecognition) {
     VLOG_INFO("recording too short, skipping inference: {} samples ({:.1f} ms)", total_samples,
               static_cast<double>(total_samples) * 1000.0 / 16000.0);
     // Stream clients only see the status line; report the drop explicitly so they can

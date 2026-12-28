@@ -56,7 +56,8 @@ using vinput::daemon::runtime::RecognitionPipelineResult;
 
 class FakeSession final : public RecognitionSession {
 public:
-  explicit FakeSession(std::string text) : text_(std::move(text)) {}
+  explicit FakeSession(std::string text, std::atomic<std::size_t>* finished_samples = nullptr)
+      : text_(std::move(text)), finished_samples_(finished_samples) {}
 
   bool PushAudio(std::span<const int16_t> pcm, std::string*) override {
     sample_count_ += pcm.size();
@@ -64,6 +65,9 @@ public:
   }
 
   bool Finish(std::string*) override {
+    if (finished_samples_) {
+      *finished_samples_ = sample_count_;
+    }
     events_.push_back({RecognitionEventKind::FinalText, text_, {}});
     events_.push_back({RecognitionEventKind::Completed, {}, {}});
     return true;
@@ -79,6 +83,7 @@ public:
 
 private:
   std::string text_;
+  std::atomic<std::size_t>* finished_samples_;
   std::size_t sample_count_ = 0;
   bool cancelled_ = false;
   std::vector<RecognitionEvent> events_;
@@ -651,6 +656,7 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
   MockAudioInputSource primary;
   MockAudioInputSource* mic = nullptr;
   std::atomic<int> sessions{0};
+  std::atomic<std::size_t> finished_samples{0};
   std::vector<std::string> commits;
   LaneSupervisorOptions opts;
   opts.load_config = [] { return MakeConfig(false); };
@@ -666,7 +672,7 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
                                 const std::function<void()>&) {
     ++sessions;
     desc->capabilities.audio_delivery_mode = delivery;
-    return std::make_unique<FakeSession>("caption");
+    return std::make_unique<FakeSession>("caption", &finished_samples);
   };
   opts.run_postprocess = [](const PostprocessRequest& req, const CoreConfig&,
                             const std::function<void()>&, const std::atomic<bool>*) {
@@ -724,23 +730,29 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
 
   mic->PushSamples(voice);
   supervisor.FlushDeferredActions();
+  // The next sentence is already in the ring when IME takes the microphone.
+  mic->PushSamples(silence);
+  mic->PushSamples(voice);
   TEST_ASSERT(supervisor.StartRecording().ok);
   supervisor.FlushDeferredActions();
   TEST_ASSERT(!mic->IsRecording() && mic->PushSamples(voice) == 0);
   TEST_ASSERT(supervisor.CancelOperation(false).ok);
-  wait_for(3);
-  TEST_ASSERT(mic->IsRecording());
-
-  mic->PushSamples(voice);
-  send(R"({"type":"stop","ime":false})");
   wait_for(4);
+  TEST_ASSERT(mic->IsRecording());
+  TEST_ASSERT(stamp(commits[3], R"("start_ms":)") == stamp(commits[2], R"("end_ms":)"));
+
+  mic->PushSamples(std::vector<int16_t>(4800, 2048));
+  send(R"({"type":"stop","ime":false})");
+  wait_for(5);
+  TEST_ASSERT(finished_samples == 8000);
+  TEST_ASSERT(stamp(commits[4], R"("end_ms":)") - stamp(commits[4], R"("start_ms":)") == 300);
   TEST_ASSERT(!mic->IsRecording());
   send(start);
   TEST_ASSERT(mic->IsRecording());
   mic->PushSamples(voice);
   supervisor.FlushDeferredActions();
   send(R"({"type":"cancel","ime":false})");
-  TEST_ASSERT(!mic->IsRecording() && commits.size() == 4);
+  TEST_ASSERT(!mic->IsRecording() && commits.size() == 5);
   send(start);
   running = false;
   supervisor.FlushDeferredActions();

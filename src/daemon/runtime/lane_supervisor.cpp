@@ -626,6 +626,41 @@ struct LaneSupervisor::ContinuousCapture {
     }
   }
 
+  // Keep at most 30 s of speech while the previous Finish or LLM call runs.
+  // Silence consumes only the gate's pre-roll. Each entry holds one utterance.
+  struct Utterance {
+    int64_t start_ms;
+    std::vector<int16_t> pcm;
+    bool finished = false;
+    bool submitted = false;
+  };
+  std::deque<Utterance> pending;
+  std::size_t queued_samples = 0;
+
+  void Collect(bool flush) {
+    for (;;) {
+      auto chunk = gate.Take(flush);
+      if (chunk.pcm.empty() && !chunk.finished) {
+        return;
+      }
+      if (pending.empty() || pending.back().finished) {
+        pending.push_back({epoch_ms + chunk.offset_ms, {}});
+      }
+      auto& current = pending.back();
+      current.pcm.insert(current.pcm.end(), chunk.pcm.begin(), chunk.pcm.end());
+      current.finished = chunk.finished;
+      queued_samples += chunk.pcm.size();
+      while (queued_samples > 30 * 16000) {
+        VLOG_WARN("continuous recognition backlog exceeded 30 seconds, dropping oldest utterance");
+        queued_samples -= pending.front().pcm.size();
+        pending.pop_front();
+      }
+      if (!chunk.finished) {
+        return;
+      }
+    }
+  }
+
   vinput::client::StartCommand command;
   ContinuousCaptionGate gate;
   std::atomic<int64_t> epoch_ms{0};
@@ -664,11 +699,7 @@ void LaneSupervisor::DispatchHeadless(ManagedLane& managed,
   }
 
   if (const auto* stop = std::get_if<vinput::client::StopCommand>(&command)) {
-    auto& capture = *managed.continuous;
-    if (!capture.paused && !capture.stop_scene) {
-      capture.gate.Append(managed.owned_capture->StopAndDrain());
-    }
-    capture.stop_scene = stop->scene;
+    managed.continuous->stop_scene = stop->scene;
   } else if (std::holds_alternative<vinput::client::CancelCommand>(command)) {
     managed.owned_capture->Abort();
     managed.lane->AbortActiveAttempt();
@@ -677,25 +708,22 @@ void LaneSupervisor::DispatchHeadless(ManagedLane& managed,
 }
 
 bool LaneSupervisor::SyncContinuousCapture(ManagedLane& managed) {
-  auto& lane = *managed.lane;
   auto& source = *managed.owned_capture;
   const auto capture = managed.continuous;
-  auto& gate = capture->gate;
-  const bool stopping = capture->stop_scene.has_value();
-  if (!primary_lane_->IsIdle() && !stopping) {
+  const bool pause = !primary_lane_->IsIdle() || capture->stop_scene.has_value();
+  if (pause) {
     if (!capture->paused) {
-      source.Abort();
-      gate.Reset();
+      // Deliver the first-buffer timestamp even on a stop before the first poll.
+      source.DrainAvailable([&](std::span<const int16_t> pcm) { capture->gate.Append(pcm); });
+      capture->gate.Append(source.StopAndDrain());
+      capture->Collect(true);
+      capture->gate.Reset();
       capture->paused = true;
-      if (lane.CurrentPhase() == LanePhase::Starting ||
-          lane.CurrentPhase() == LanePhase::Recording) {
-        lane.Stop(false, {});
-      }
     }
-    return false;
+    return !capture->failed;
   }
 
-  if (capture->paused && !stopping) {
+  if (capture->paused) {
     std::string error;
     capture->epoch_ms = vinput::time::CurrentUnixTimestampMs();
     const auto first = [capture](int64_t ns) {
@@ -708,52 +736,59 @@ bool LaneSupervisor::SyncContinuousCapture(ManagedLane& managed) {
     };
     if (!source.Begin(capture->command.capture_device, first, fail, &error)) {
       VLOG_ERROR("continuous capture failed: {}", error);
-      FailContinuous(managed);
       return false;
     }
     capture->paused = false;
   }
-
-  return true;
+  source.DrainAvailable([&](std::span<const int16_t> pcm) { capture->gate.Append(pcm); });
+  const auto dropped = source.DroppedSamples();
+  capture->Collect(dropped > 0);
+  if (dropped > 0) {
+    VLOG_WARN("continuous capture dropped {} samples, resuming at next buffer", dropped);
+    source.ResetDropCounters();
+    capture->gate.Reset();
+    capture->epoch_ms = vinput::time::CurrentUnixTimestampMs();
+  }
+  return !capture->failed;
 }
 
 void LaneSupervisor::PumpContinuous(ManagedLane& managed) {
   if (!SyncContinuousCapture(managed)) {
+    FailContinuous(managed);
     return;
   }
   auto& lane = *managed.lane;
-  auto& source = *managed.owned_capture;
-  const auto capture = managed.continuous;
-  auto& gate = capture->gate;
-  const bool stopping = capture->stop_scene.has_value();
-  // While Finish/postprocessing runs the existing capture ring holds new audio.
-  if (lane.CurrentPhase() != LanePhase::Idle && lane.CurrentPhase() != LanePhase::Starting &&
-      lane.CurrentPhase() != LanePhase::Recording) {
+  auto& capture = *managed.continuous;
+  if (capture.pending.empty()) {
+    if (capture.stop_scene && lane.IsIdle()) {
+      managed.continuous.reset();
+    }
     return;
   }
-  if (gate.Speaking() && lane.IsIdle()) {
-    // The active session failed while the detector was still inside the utterance.
+  // A paused lane may finish its open sentence but cannot start another.
+  if (lane.IsIdle() ? !primary_lane_->IsIdle()
+                    : lane.CurrentPhase() != LanePhase::Starting &&
+                          lane.CurrentPhase() != LanePhase::Recording) {
+    return;
+  }
+  auto& next = capture.pending.front();
+  if (next.submitted && lane.IsIdle()) {
+    // A failed session must not reopen mid-utterance with the previous timestamp.
     FailContinuous(managed);
     return;
   }
-  auto chunk = gate.Take(stopping);
-  if (!stopping && chunk.pcm.empty()) {
-    source.DrainAvailable([&gate](std::span<const int16_t> pcm) { gate.Append(pcm); });
-    chunk = gate.Take();
+  if (!next.pcm.empty()) {
+    if (!lane.PushContinuousAudio(capture.command, next.start_ms, next.pcm)) {
+      FailContinuous(managed);
+      return;
+    }
+    next.submitted = true;
+    capture.queued_samples -= next.pcm.size();
+    next.pcm.clear();
   }
-  if (capture->failed || source.DroppedSamples() > 0) {
-    FailContinuous(managed);
-    return;
-  }
-  if (!chunk.pcm.empty() &&
-      !lane.PushContinuousAudio(capture->command, capture->epoch_ms + chunk.offset_ms, chunk.pcm)) {
-    FailContinuous(managed);
-    return;
-  }
-  if (chunk.finished) {
-    lane.Stop(false, capture->stop_scene.value_or(""));
-  } else if (stopping) {
-    managed.continuous.reset();
+  if (next.finished) {
+    lane.Stop(false, capture.stop_scene.value_or(""));
+    capture.pending.pop_front();
   }
 }
 

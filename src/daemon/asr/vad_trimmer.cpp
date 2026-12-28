@@ -7,6 +7,7 @@
 #include <fmt/printf.h>
 #include <mutex>
 #include <sherpa-onnx/c-api/c-api.h>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>

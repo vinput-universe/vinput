@@ -336,7 +336,7 @@ void TestReadinessGatingAndSampleOrdering() {
   TEST_ASSERT(sink.last_audio.has_value());
   TEST_ASSERT(sink.last_audio->start_ms >= before_audio - 1);
   TEST_ASSERT(sink.last_audio->end_ms >= sink.last_audio->start_ms);
-  TEST_ASSERT(sink.last_audio->end_ms <= vinput::time::CurrentUnixTimestampMs());
+  TEST_ASSERT(sink.last_audio->end_ms - sink.last_audio->start_ms == 8650 / 16);
   TEST_ASSERT(session_state->received_pcm.size() == 8650);
   for (std::size_t i = 0; i < 8650; ++i) {
     TEST_ASSERT(session_state->received_pcm[i] == static_cast<int16_t>(i + 1));
@@ -385,6 +385,7 @@ void TestFastReleaseBeforeFirstBuffer() {
   TEST_ASSERT(sink.HasStatus(vinput::dbus::Status::Stopping));
   TEST_ASSERT(sink.HasStatus(vinput::dbus::Status::Inferring));
   TEST_ASSERT(sink.Results().size() == 1);
+  TEST_ASSERT(sink.last_audio && sink.last_audio->end_ms - sink.last_audio->start_ms == 8500 / 16);
 }
 
 void TestReadinessTimeoutFallback() {
