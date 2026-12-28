@@ -480,7 +480,7 @@ void TestStopUsesFirstBufferTimestampAfterReadinessTimeout() {
   TEST_ASSERT(lane.IsIdle());
   const auto audio = sink.LastAudio();
   TEST_ASSERT(audio && audio->end_ms - audio->start_ms == 8500 / 16);
-  TEST_ASSERT(audio->start_ms >= push_ms - 20);
+  TEST_ASSERT(audio && audio->start_ms >= push_ms - 20);
 }
 
 void TestClippedHeadWarningAndShortDiscardFeedback() {
