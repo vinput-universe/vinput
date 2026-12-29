@@ -16,7 +16,7 @@ inline constexpr const char* kSourceCancel = "cancel";
 // Client-only timing relative to the start of the captured utterance.
 struct Token {
   std::string text;
-  std::optional<int64_t> offset_ms{};
+  std::optional<int64_t> offset_ms;
 };
 
 struct Candidate {
@@ -28,7 +28,7 @@ struct Payload {
   std::string commitText;
   std::vector<Candidate> candidates;
   // Only the client event serializer projects these onto a matching raw candidate.
-  std::vector<Token> raw_tokens{};
+  std::vector<Token> raw_tokens;
 };
 
 std::string Serialize(const Payload& payload);

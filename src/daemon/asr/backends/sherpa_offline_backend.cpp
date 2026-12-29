@@ -705,7 +705,7 @@ public:
     if (samples_.size() < kMinSamplesForRecognition) {
       VLOG_DEBUG("skipping ASR for short audio: {} samples ({:.1f} ms)", samples_.size(),
                  static_cast<double>(samples_.size()) * 1000.0 / 16000.0);
-      events_.push_back({RecognitionEventKind::Completed, {}, {}});
+      events_.push_back({RecognitionEventKind::Completed, {}, {}, {}});
       if (error != nullptr) {
         error->clear();
       }
@@ -719,8 +719,8 @@ public:
       if (error != nullptr) {
         *error = inference_error;
       }
-      events_.push_back({RecognitionEventKind::Error, {}, inference_error});
-      events_.push_back({RecognitionEventKind::Completed, {}, {}});
+      events_.push_back({RecognitionEventKind::Error, {}, inference_error, {}});
+      events_.push_back({RecognitionEventKind::Completed, {}, {}, {}});
       return false;
     }
 
@@ -730,7 +730,7 @@ public:
                          {},
                          std::move(transcript->tokens)});
     }
-    events_.push_back({RecognitionEventKind::Completed, {}, {}});
+    events_.push_back({RecognitionEventKind::Completed, {}, {}, {}});
     if (error != nullptr) {
       error->clear();
     }
@@ -741,7 +741,7 @@ public:
     phase_ = Phase::Cancelled;
     samples_.clear();
     events_.clear();
-    events_.push_back({RecognitionEventKind::Completed, {}, {}});
+    events_.push_back({RecognitionEventKind::Completed, {}, {}, {}});
   }
 
   std::vector<RecognitionEvent> PollEvents() override {

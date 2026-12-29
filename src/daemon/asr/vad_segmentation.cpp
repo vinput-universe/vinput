@@ -47,7 +47,8 @@ std::vector<VadSegment> CoalesceAndSliceSegments(std::span<const VadSlice> raw_s
     if (max_segment_samples > 0 && pcm.size() > max_segment_samples) {
       for (std::size_t offset = 0; offset < pcm.size(); offset += max_segment_samples) {
         const auto count = std::min(max_segment_samples, pcm.size() - offset);
-        result.emplace_back().Append({pcm.subspan(offset, count), slice.start_sample + offset});
+        result.emplace_back().Append(
+            {.samples = pcm.subspan(offset, count), .start_sample = slice.start_sample + offset});
       }
       continue;
     }

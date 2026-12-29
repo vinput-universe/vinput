@@ -164,7 +164,7 @@ public:
     state_->received_pcm.insert(state_->received_pcm.end(), pcm.begin(), pcm.end());
     if (!state_->mid_session_final_emitted && !state_->mid_session_final_text.empty()) {
       state_->mid_session_final_emitted = true;
-      events_.push_back({RecognitionEventKind::FinalText, state_->mid_session_final_text, {}});
+      events_.push_back({RecognitionEventKind::FinalText, state_->mid_session_final_text, {}, {}});
     }
     return true;
   }
@@ -194,7 +194,7 @@ public:
     state_->finished = true;
     events_.push_back(
         {RecognitionEventKind::FinalText, state_->finish_text, {}, state_->finish_tokens});
-    events_.push_back({RecognitionEventKind::Completed, {}, {}});
+    events_.push_back({RecognitionEventKind::Completed, {}, {}, {}});
     return true;
   }
 

@@ -160,7 +160,7 @@ public:
     DecodeAvailable();
 
     AppendFinalResult();
-    events_.push_back({RecognitionEventKind::Completed, {}, {}});
+    events_.push_back({RecognitionEventKind::Completed, {}, {}, {}});
 
     if (error != nullptr) {
       error->clear();
@@ -171,7 +171,7 @@ public:
   void Cancel() override {
     phase_ = Phase::Cancelled;
     events_.clear();
-    events_.push_back({RecognitionEventKind::Completed, {}, {}});
+    events_.push_back({RecognitionEventKind::Completed, {}, {}, {}});
     Reset();
   }
 
@@ -191,7 +191,7 @@ private:
     VLOG_DEBUG("streaming finish current result bytes={}", text.size());
     if (!text.empty()) {
       if (text != last_partial_text_) {
-        events_.push_back({RecognitionEventKind::PartialText, text, {}});
+        events_.push_back({RecognitionEventKind::PartialText, text, {}, {}});
         last_partial_text_ = text;
       }
       events_.push_back(
@@ -228,7 +228,7 @@ private:
         last_partial_text_ = text;
         VLOG_DEBUG("streaming partial result bytes={} decode_iterations={}", text.size(),
                    decode_iterations);
-        events_.push_back({RecognitionEventKind::PartialText, text, {}});
+        events_.push_back({RecognitionEventKind::PartialText, text, {}, {}});
       }
     }
     if (decode_iterations > 0) {

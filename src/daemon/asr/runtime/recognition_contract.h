@@ -32,7 +32,7 @@ struct RecognitionEvent {
   RecognitionEventKind kind = RecognitionEventKind::Completed;
   std::string text;
   std::string error;
-  std::vector<vinput::result::Token> tokens{};
+  std::vector<vinput::result::Token> tokens;
 };
 
 struct BackendCapabilities {

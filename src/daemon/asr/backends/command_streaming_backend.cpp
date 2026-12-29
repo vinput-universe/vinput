@@ -559,7 +559,7 @@ private:
           std::string(vinput::str::Trim(vinput::json::String(payload, "text")));
       if (!text.empty() && text != last_partial_text_) {
         last_partial_text_ = text;
-        events_.push_back({RecognitionEventKind::PartialText, text, {}});
+        events_.push_back({RecognitionEventKind::PartialText, text, {}, {}});
       }
       return true;
     }
@@ -587,7 +587,7 @@ private:
     if (!first_error_.has_value()) {
       first_error_ = message;
     }
-    events_.push_back({RecognitionEventKind::Error, {}, std::move(message)});
+    events_.push_back({RecognitionEventKind::Error, {}, std::move(message), {}});
   }
 
   void QueueCompleted() {
@@ -595,7 +595,7 @@ private:
       return;
     }
     completed_emitted_ = true;
-    events_.push_back({RecognitionEventKind::Completed, {}, {}});
+    events_.push_back({RecognitionEventKind::Completed, {}, {}, {}});
   }
 
   void Terminate() {

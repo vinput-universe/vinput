@@ -73,7 +73,7 @@ public:
       *finished_samples_ = sample_count_;
     }
     events_.push_back({RecognitionEventKind::FinalText, text_, {}, {{text_, 40}}});
-    events_.push_back({RecognitionEventKind::Completed, {}, {}});
+    events_.push_back({RecognitionEventKind::Completed, {}, {}, {}});
     return true;
   }
 

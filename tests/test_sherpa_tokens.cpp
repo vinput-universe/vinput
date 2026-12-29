@@ -36,7 +36,7 @@ void TestMixedText() {
 }
 
 void TestOffsets() {
-  const VadSegment segment{{}, {{8000, 3200}, {32000, 6400}}};
+  const VadSegment segment{.samples = {}, .ranges = {{8000, 3200}, {32000, 6400}}};
   Check(TokenOffset(0.0F, &segment) == 500, __LINE__);
   Check(TokenOffset(0.2F, &segment) == 2000, __LINE__);
   Check(!TokenOffset(0.6F, &segment).has_value(), __LINE__);

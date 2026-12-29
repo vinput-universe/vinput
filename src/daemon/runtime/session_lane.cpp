@@ -541,6 +541,7 @@ void SessionLane::HandlePreviewReady(const PreviewReadyEvent& ev) {
         .kind = vinput::daemon::asr::RecognitionEventKind::PartialText,
         .text = ev.text,
         .error = {},
+        .tokens = {},
     });
   }
   MaybeSchedulePreview();
