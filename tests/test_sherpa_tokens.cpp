@@ -1,15 +1,17 @@
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <string>
-#include <vector>
 
 #include "daemon/asr/sherpa_tokens.h"
 #include "daemon/asr/vad_segmentation.h"
 
 namespace {
 using vinput::daemon::asr::sherpa::AlignTokens;
+using vinput::daemon::asr::sherpa::AppendSegment;
 using vinput::daemon::asr::sherpa::TokenOffset;
+using vinput::daemon::asr::sherpa::Transcript;
 
 void Check(bool ok, int line) {
   if (!ok) {
@@ -19,10 +21,10 @@ void Check(bool ok, int line) {
 }
 
 void TestMixedText() {
-  const char* const pieces[] = {" 昨", " 天", " ", "M", "on", "da", "y", " ,", " today"};
-  constexpr float times[] = {0.96F, 1.28F, 2.2F, 2.24F, 2.32F, 2.56F, 2.84F, 3.64F, 4.12F};
+  constexpr std::array pieces = {" 昨", " 天", " ", "M", "on", "da", "y", " ,", " today"};
+  constexpr std::array times = {0.96F, 1.28F, 2.2F, 2.24F, 2.32F, 2.56F, 2.84F, 3.64F, 4.12F};
   const std::string text = "昨天 Monday, today";
-  const auto tokens = AlignTokens(text, pieces, times, 9);
+  const auto tokens = AlignTokens(text, pieces, times);
   Check(tokens.size() == 9, __LINE__);
   Check(tokens[2].text == " " && tokens[4].text == "on" && tokens[4].offset_ms == 2320, __LINE__);
   std::string joined;
@@ -30,9 +32,29 @@ void TestMixedText() {
     joined += token.text;
   }
   Check(joined == text, __LINE__);
-  Check(AlignTokens("昨天 Tuesday", pieces, times, 9).empty(), __LINE__);
-  Check(AlignTokens(text, pieces, nullptr, 9).empty(), __LINE__);
-  Check(AlignTokens(text, nullptr, times, 9).empty(), __LINE__);
+  Check(AlignTokens("昨天 Tuesday", pieces, times).empty(), __LINE__);
+  Check(AlignTokens(text, pieces, {}).empty(), __LINE__);
+  Check(AlignTokens(text, {}, times).empty(), __LINE__);
+}
+
+void TestSegmentWhitespace() {
+  constexpr std::array first = {"hello"};
+  constexpr std::array second = {" world"};
+  constexpr std::array start = {0.0F};
+  constexpr std::array later = {0.5F};
+  const auto join = [&](const std::string& left, const std::string& right) {
+    Transcript out{.text = left, .tokens = AlignTokens(left, first, start)};
+    AppendSegment(out, {.text = right, .tokens = AlignTokens(right, second, later)});
+    Check(out.tokens.size() == 2, __LINE__);
+    Check(out.tokens[0].text + out.tokens[1].text == out.text, __LINE__);
+    Check(out.tokens[0].offset_ms == 0 && out.tokens[1].offset_ms == 500, __LINE__);
+    return out.text;
+  };
+  Check(join("hello", " world") == "hello world", __LINE__);
+  Check(join("hello ", "world") == "hello world", __LINE__);
+  Check(join("hello", "world") == "hello world", __LINE__);
+  Check(join(" hello ", " world ") == " hello  world ", __LINE__);
+  Check(AlignTokens("hello!", first, start).empty(), __LINE__);
 }
 
 void TestOffsets() {
@@ -47,6 +69,7 @@ void TestOffsets() {
 
 int main() {
   TestMixedText();
+  TestSegmentWhitespace();
   TestOffsets();
   return 0;
 }

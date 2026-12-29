@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "common/asr/model_manager.h"
+#include "common/asr/recognition_result.h"
 #include "common/config/core_config_types.h"
 #include "common/i18n.h"
 #include "common/json/json_access.h"
@@ -243,6 +244,7 @@ private:
 
     auto result = recognizer_->GetResult(stream_, final);
     result.text = vinput::str::Trim(result.text);
+    vinput::result::TrimTokenEdges(result.tokens);
     VLOG_DEBUG("streaming current result bytes={}", result.text.size());
     return result;
   }

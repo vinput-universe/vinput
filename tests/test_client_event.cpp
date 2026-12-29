@@ -80,6 +80,25 @@ void TestRawTokens() {
   ExpectEq(vinput::client::SerializeCommittedEvent(payload, false, audio), legacy);
 }
 
+void TestTokenWhitespace() {
+  const vinput::client::AudioTimeRange audio{.start_ms = 1000, .end_ms = 1500};
+  vinput::result::Payload payload;
+  payload.commitText = " hello ";
+  payload.raw_tokens = {{" hello ", 20}};
+  ExpectEq(
+      vinput::client::SerializeCommittedEvent(payload, false, audio),
+      R"({"type":"committed","text":" hello ","candidates":[{"text":" hello ","source":"raw","tokens":[{"text":" hello ","offset_ms":20}]}],"ime":false,"start_ms":1000,"end_ms":1500})");
+  payload.commitText = "Hello!";
+  payload.candidates = {{.text = "Hello!", .source = "llm"}, {.text = "hello", .source = "raw"}};
+  ExpectEq(
+      vinput::client::SerializeCommittedEvent(payload, false, audio),
+      R"({"type":"committed","text":"Hello!","candidates":[{"text":"Hello!","source":"llm"},{"text":"hello","source":"raw","tokens":[{"text":"hello","offset_ms":20}]}],"ime":false,"start_ms":1000,"end_ms":1500})");
+  payload.raw_tokens.clear();
+  const auto legacy = vinput::client::SerializeCommittedEvent(payload, false, audio);
+  payload.raw_tokens = {{"he", 20}, {" llo", 80}};
+  ExpectEq(vinput::client::SerializeCommittedEvent(payload, false, audio), legacy);
+}
+
 void TestSanitizeControlCharacters() {
   // 0x01 is not escapable by glaze's table and would otherwise emit NUL bytes,
   // producing invalid JSON for every receiver. It must be stripped at the boundary.
@@ -95,6 +114,7 @@ int main() {
   TestSerializePartialEvent();
   TestSerializeCommittedEvent();
   TestRawTokens();
+  TestTokenWhitespace();
   TestSanitizeControlCharacters();
   std::cout << "All client_event tests passed!\n";
   return 0;

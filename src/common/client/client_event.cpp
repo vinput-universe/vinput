@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "common/asr/recognition_result.h"
+#include "common/utils/string_utils.h"
 
 namespace vinput::client {
 
@@ -62,6 +63,10 @@ std::optional<Tokens> CandidateTokens(const Tokens& raw_tokens, std::string_view
     return std::nullopt;
   }
   Tokens tokens = raw_tokens;
+  // Postprocessing trims the raw candidate. Plain offline dictation preserves its edges.
+  if (vinput::str::Trim(remaining).size() == remaining.size()) {
+    vinput::result::TrimTokenEdges(tokens);
+  }
   int64_t last = -1;
   for (auto& token : tokens) {
     if (!ConsumeToken(remaining, token.text)) {

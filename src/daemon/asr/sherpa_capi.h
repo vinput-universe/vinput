@@ -15,14 +15,16 @@
 // non-copyable object. The bodies are thin one-line forwards, so this is
 // header-only.
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <sherpa-onnx/c-api/c-api.h>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "common/utils/scope_guard.h"
-#include "common/utils/string_utils.h"
 
 #include "daemon/asr/sherpa_tokens.h"
 #include "daemon/asr/vad_segmentation.h"
@@ -32,13 +34,19 @@ namespace vinput::daemon::asr::sherpa {
 template <typename Result>
 Transcript CopyResult(const Result& result, bool final, const VadSegment* segment = nullptr) {
   Transcript out;
-  if (result.text != nullptr) {
-    out.text = result.text;
-    if (final) {
-      out.tokens = AlignTokens(vinput::str::Trim(out.text), result.tokens_arr, result.timestamps,
-                               result.count, segment);
-    }
+  if (result.text == nullptr) {
+    return out;
   }
+  out.text = result.text;
+  if (!final || result.count <= 0 || result.tokens_arr == nullptr || result.timestamps == nullptr) {
+    return out;
+  }
+  const auto count = static_cast<std::size_t>(result.count);
+  const std::span<const char* const> pieces(result.tokens_arr, count);
+  if (std::ranges::find(pieces, nullptr) != pieces.end()) {
+    return out;
+  }
+  out.tokens = AlignTokens(out.text, pieces, std::span(result.timestamps, count), segment);
   return out;
 }
 

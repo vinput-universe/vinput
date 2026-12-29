@@ -525,37 +525,12 @@ sherpa::Transcript InferOffline(const sherpa::OfflineRecognizer* recognizer,
   return sherpa::OfflineRecognizer::GetResult(stream, final, segment);
 }
 
-void AppendSegment(sherpa::Transcript& out, sherpa::Transcript part) {
-  if (part.text.empty()) {
-    return;
-  }
-  const auto is_ascii_alnum = [](char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-  };
-  const bool space =
-      !out.text.empty() && is_ascii_alnum(out.text.back()) && is_ascii_alnum(part.text.front());
-  if (part.tokens.empty() || (!out.text.empty() && out.tokens.empty())) {
-    out.tokens.clear();
-  } else {
-    if (space) {
-      part.tokens.front().text.insert(0, 1, ' ');
-    }
-    for (auto& token : part.tokens) {
-      out.tokens.push_back(std::move(token));
-    }
-  }
-  if (space) {
-    out.text += ' ';
-  }
-  out.text.append(part.text);
-}
-
 sherpa::Transcript TranscribeVadSegments(const sherpa::OfflineRecognizer* recognizer,
                                          const std::vector<VadSegment>& segments) {
   sherpa::Transcript out;
   for (const auto& segment : segments) {
     if (!segment.samples.empty()) {
-      AppendSegment(out, InferOffline(recognizer, segment.samples, true, &segment));
+      sherpa::AppendSegment(out, InferOffline(recognizer, segment.samples, true, &segment));
     }
   }
   return out;
