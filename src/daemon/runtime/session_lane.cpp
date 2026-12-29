@@ -350,7 +350,6 @@ DbusService::MethodResult SessionLane::InjectText(bool ime, vinput::client::Inje
       .session_id = session_id,
       .audio_delivery_mode = vinput::daemon::asr::AudioDeliveryMode::Buffered,
       .session = nullptr,
-      .backend = {},
       .pcm = {},
       .postprocess_request =
           PostprocessRequest{
@@ -360,7 +359,6 @@ DbusService::MethodResult SessionLane::InjectText(bool ime, vinput::client::Inje
               .selected_text = {},
           },
       .settings = std::move(settings),
-      .ime = ime,
       .cancel_flag = attempt_.cancel_flag,
   });
   return DbusService::MethodResult::Success();
@@ -931,7 +929,6 @@ void SessionLane::SubmitInferenceOrder(std::size_t total_samples) {
       .session_id = attempt_.session_id,
       .audio_delivery_mode = attempt_.backend.capabilities.audio_delivery_mode,
       .session = std::move(attempt_.asr_session),
-      .backend = attempt_.backend,
       .pcm = std::move(pcm),
       .postprocess_request =
           PostprocessRequest{
@@ -941,7 +938,6 @@ void SessionLane::SubmitInferenceOrder(std::size_t total_samples) {
               .selected_text = attempt_.selected_text,
           },
       .settings = attempt_.settings,
-      .ime = attempt_.ime,
       .cancel_flag = attempt_.cancel_flag,
   });
 }
