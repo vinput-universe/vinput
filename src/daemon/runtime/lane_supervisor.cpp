@@ -584,6 +584,13 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
     return;
   }
 
+  if (const auto* inject = std::get_if<vinput::client::InjectCommand>(&command);
+      inject != nullptr && SessionLane::IsImmediateInject(inject->stage, inject->scene)) {
+    HeadlessClientSink sink(std::string(client_id), dbus_, options_.client_send_to);
+    sink.EmitImmediateText(inject->stage, inject->text, /*ime=*/false);
+    return;
+  }
+
   if (DispatchContinuousCommand(client_id, command)) {
     return;
   }
@@ -643,34 +650,9 @@ bool LaneSupervisor::DispatchContinuousCommand(std::string_view client_id,
     }
     return true;
   }
-  if (const auto* inject = std::get_if<vinput::client::InjectCommand>(&command)) {
-    return HandleContinuousInject(client_id, *inject);
-  }
-  return true;
-}
-
-bool LaneSupervisor::HandleContinuousInject(std::string_view client_id,
-                                            const vinput::client::InjectCommand& inject) const {
-  if (!SessionLane::IsImmediateInject(inject.stage, inject.scene)) {
+  if (std::holds_alternative<vinput::client::InjectCommand>(command)) {
     return false;
   }
-  if (!options_.client_send_to) {
-    return true;
-  }
-  if (inject.stage == vinput::client::InjectStage::Partial) {
-    options_.client_send_to(client_id, vinput::client::SerializePartialEvent(inject.text, false));
-    return true;
-  }
-  if (inject.text.empty()) {
-    return true;
-  }
-  vinput::result::Payload payload;
-  payload.commitText = inject.text;
-  payload.candidates = {
-      {.text = inject.text, .source = vinput::result::kSourceRaw},
-  };
-  options_.client_send_to(
-      client_id, vinput::client::SerializeCommittedEvent(payload, /*ime=*/false, std::nullopt));
   return true;
 }
 
