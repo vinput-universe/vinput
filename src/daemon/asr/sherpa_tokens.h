@@ -59,11 +59,13 @@ inline std::optional<char32_t> DecodeLastCodepoint(std::string_view text) {
 }
 
 // Space-separated scripts: cased alphabets (Latin, Cyrillic, Greek, ...),
-// numbers, and Hangul letters. Uses primary script() rather than is_script()
-// so Script::Common punctuation with Hangul Script_Extensions (e.g. "。")
+// decimal digits (excluding CJK ideographic/circled numerals like "〇"),
+// and Hangul letters. Uses primary script() rather than is_script() so
+// Script::Common punctuation with Hangul Script_Extensions (e.g. "。")
 // is excluded.
 inline bool IsSpaceSeparatedWordChar(char32_t cp) {
-  return unicode::is_cased_letter(cp) || unicode::is_number(cp) ||
+  return unicode::is_cased_letter(cp) ||
+         unicode::general_category(cp) == unicode::GeneralCategory::Decimal_Number ||
          (unicode::is_letter(cp) && unicode::script(cp) == unicode::Script::Hangul);
 }
 

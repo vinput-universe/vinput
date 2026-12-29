@@ -75,6 +75,9 @@ void TestWordJoinScriptsAndTokens() {
   Check(!NeedsJoinSpace("你好", "world"), __LINE__);
   Check(!NeedsJoinSpace("hello", "世界"), __LINE__);
   Check(!NeedsJoinSpace("hello", ","), __LINE__);
+  // Non-decimal numerals (ideographic zero, circled digits) must not trigger a join space.
+  Check(!NeedsJoinSpace("二〇", "〇年"), __LINE__);
+  Check(!NeedsJoinSpace("①", "②"), __LINE__);
   // CJK punctuation carries Hangul in Script_Extensions and must not trigger a join space.
   Check(!NeedsJoinSpace("안녕。", "하세요"), __LINE__);
   Check(!NeedsJoinSpace("안녕、", "하세요"), __LINE__);
@@ -100,6 +103,7 @@ void TestWordJoinScriptsAndTokens() {
   Check(join_pair("café", "latte") == "café latte", __LINE__);
   Check(join_pair("안녕", "하세요") == "안녕 하세요", __LINE__);
   Check(join_pair("你好", "世界") == "你好世界", __LINE__);
+  Check(join_pair("二〇", "〇年") == "二〇〇年", __LINE__);
   Check(join_pair("안녕。", "하세요") == "안녕。하세요", __LINE__);
 }
 
