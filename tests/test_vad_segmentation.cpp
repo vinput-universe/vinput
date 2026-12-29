@@ -17,6 +17,7 @@ void Expect(bool condition, const char* message) {
 
 std::vector<VadSlice> Slices(const std::vector<std::vector<float>>& input) {
   std::vector<VadSlice> slices;
+  slices.reserve(input.size());
   for (const auto& samples : input) {
     slices.push_back({samples, 0});
   }

@@ -160,7 +160,7 @@ bool VadTrimmer::Init(const std::string& model_path, int sample_rate, const std:
 std::vector<VadSegment> VadTrimmer::Segment(const std::vector<float>& samples, int sample_rate) {
   const std::scoped_lock lock(mutex_);
   if (!vad_.has_value() || !vad_->Valid() || samples.empty()) {
-    return {VadSegment{samples, {{0, samples.size()}}}};
+    return {VadSegment{.samples = samples, .ranges = {{0, samples.size()}}}};
   }
 
   auto& vad = *vad_;
