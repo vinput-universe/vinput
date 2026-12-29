@@ -128,10 +128,10 @@ private:
 class ScriptedSession final : public RecognitionSession {
 public:
   struct FinishScript {
-    std::optional<std::string> push_error{};
+    std::optional<std::string> push_error = std::nullopt;
     bool throw_on_finish = false;
     bool ok = true;
-    std::string error{};
+    std::string error;
     std::vector<RecognitionEvent> events{{RecognitionEventKind::FinalText, "ok", {}, {}}};
   };
 
@@ -1374,24 +1374,36 @@ void CheckFinalization(bool continuous, const ScriptedSession::FinishScript& scr
 }
 
 void TestRecognitionFinalization() {
-  const RecognitionEvent first{RecognitionEventKind::FinalText, "first", {}, {{"first", 0}}};
-  const RecognitionEvent tail{RecognitionEventKind::FinalText, "tail", {}, {{"tail", 320}}};
-  const RecognitionEvent failure{RecognitionEventKind::Error, {}, "event error", {}};
-  const RecognitionEvent empty_error{RecognitionEventKind::Error, {}, {}, {}};
+  const RecognitionEvent first{
+      .kind = RecognitionEventKind::FinalText,
+      .text = "first",
+      .error = {},
+      .tokens = {{"first", 0}},
+  };
+  const RecognitionEvent tail{
+      .kind = RecognitionEventKind::FinalText,
+      .text = "tail",
+      .error = {},
+      .tokens = {{"tail", 320}},
+  };
+  const RecognitionEvent failure{
+      .kind = RecognitionEventKind::Error, .text = {}, .error = "event error", .tokens = {}};
+  const RecognitionEvent empty_error{
+      .kind = RecognitionEventKind::Error, .text = {}, .error = {}, .tokens = {}};
   for (const bool continuous : {false, true}) {
-    CheckFinalization(continuous, {.events = {first, tail}});
-    CheckFinalization(continuous, {.events = {}});
+    CheckFinalization(continuous, {.error = {}, .events = {first, tail}});
+    CheckFinalization(continuous, {.error = {}, .events = {}});
     // An empty expected error accepts the localized fallback diagnostic.
-    CheckFinalization(continuous, {.push_error = ""}, "");
-    CheckFinalization(continuous, {.throw_on_finish = true}, "");
-    CheckFinalization(continuous, {.ok = false, .events = {tail}}, "");
-    CheckFinalization(continuous, {.events = {tail, empty_error}}, "");
-    CheckFinalization(continuous, {.push_error = "push failed"}, "push failed");
+    CheckFinalization(continuous, {.push_error = "", .error = {}}, "");
+    CheckFinalization(continuous, {.throw_on_finish = true, .error = {}}, "");
+    CheckFinalization(continuous, {.ok = false, .error = {}, .events = {tail}}, "");
+    CheckFinalization(continuous, {.error = {}, .events = {tail, empty_error}}, "");
+    CheckFinalization(continuous, {.push_error = "push failed", .error = {}}, "push failed");
     CheckFinalization(continuous, {.ok = false, .error = "finish failed", .events = {tail}},
                       "finish failed");
     CheckFinalization(continuous, {.error = "conflicting result", .events = {tail}},
                       "conflicting result");
-    CheckFinalization(continuous, {.events = {tail, failure}}, "event error");
+    CheckFinalization(continuous, {.error = {}, .events = {tail, failure}}, "event error");
     CheckFinalization(continuous, {.ok = false, .error = "generic", .events = {failure, tail}},
                       "event error");
   }
