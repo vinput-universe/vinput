@@ -30,6 +30,7 @@
 #include "daemon/audio/audio_input_source.h"
 #include "daemon/audio/mock_audio_input_source.h"
 #include "daemon/audio/output_ducker.h"
+#include "daemon/runtime/continuous_caption_runner.h"
 #include "daemon/runtime/lane_event_sink.h"
 #include "daemon/runtime/recognition_pipeline.h"
 #include "daemon/runtime/session_lane.h"
@@ -126,6 +127,13 @@ private:
 
 class ScriptedSession final : public RecognitionSession {
 public:
+  struct FinishScript {
+    std::string push_error{};
+    bool ok = true;
+    std::string error{};
+    std::vector<RecognitionEvent> events{{RecognitionEventKind::FinalText, "ok", {}, {}}};
+  };
+
   struct SharedState {
     std::mutex mutex;
     std::condition_variable cv;
@@ -139,8 +147,7 @@ public:
     bool finish_entered = false;
     bool mid_session_final_emitted = false;
     std::string mid_session_final_text;
-    std::string finish_text = "ok";
-    std::vector<vinput::result::Token> finish_tokens;
+    FinishScript finish;
     std::function<PreviewJob(std::span<const int16_t>)> make_preview;
   };
 
@@ -161,10 +168,17 @@ public:
       }
       return false;
     }
+    if (!state_->finish.push_error.empty()) {
+      if (error != nullptr) {
+        *error = state_->finish.push_error;
+      }
+      return false;
+    }
     state_->received_pcm.insert(state_->received_pcm.end(), pcm.begin(), pcm.end());
     if (!state_->mid_session_final_emitted && !state_->mid_session_final_text.empty()) {
       state_->mid_session_final_emitted = true;
-      events_.push_back({RecognitionEventKind::FinalText, state_->mid_session_final_text, {}, {}});
+      const auto& text = state_->mid_session_final_text;
+      events_.push_back({RecognitionEventKind::FinalText, text, {}, {{text, 20}}});
     }
     return true;
   }
@@ -192,10 +206,13 @@ public:
       return false;
     }
     state_->finished = true;
-    events_.push_back(
-        {RecognitionEventKind::FinalText, state_->finish_text, {}, state_->finish_tokens});
+    if (error != nullptr) {
+      *error = state_->finish.error;
+    }
+    const auto& events = state_->finish.events;
+    events_.insert(events_.end(), events.begin(), events.end());
     events_.push_back({RecognitionEventKind::Completed, {}, {}, {}});
-    return true;
+    return state_->finish.ok;
   }
 
   void Cancel() override {
@@ -874,13 +891,18 @@ void TestStreamingPushFailureDoesNotDeadlockConsumerLock() {
   TEST_ASSERT(sink.HasStatus(vinput::dbus::Status::Error));
 }
 
-void TestStreamingMidSessionFinalUpdatedByFinishTail() {
+void TestStreamingMidSessionFinal(bool with_tail) {
   MockAudioInputSource source(15, 16000);
   RecordingSink sink;
   auto session_state = std::make_shared<ScriptedSession::SharedState>();
   session_state->mid_session_final_text = "first part";
-  session_state->finish_text = "first part tail";
-  session_state->finish_tokens = {{"first", 0}, {" part", 100}, {" tail", 510}};
+  session_state->finish.events.clear();
+  if (with_tail) {
+    session_state->finish.events.push_back({RecognitionEventKind::FinalText,
+                                            "first part tail",
+                                            {},
+                                            {{"first", 0}, {" part", 100}, {" tail", 510}}});
+  }
 
   SessionLaneDependencies deps{
       .audio_source = &source,
@@ -925,6 +947,13 @@ void TestStreamingMidSessionFinalUpdatedByFinishTail() {
   }
   TEST_ASSERT(sink.Results().size() == 1);
   const auto payload = sink.Results()[0].first;
+  if (!with_tail) {
+    TEST_ASSERT(payload.commitText == "first part");
+    TEST_ASSERT(payload.raw_tokens.size() == 1);
+    TEST_ASSERT(payload.raw_tokens.front().text == "first part");
+    TEST_ASSERT(payload.raw_tokens.front().offset_ms == 20);
+    return;
+  }
   TEST_ASSERT(payload.commitText == "first part tail");
   TEST_ASSERT(payload.raw_tokens.size() == 3);
   TEST_ASSERT(payload.raw_tokens.back().offset_ms == 510);
@@ -1070,7 +1099,7 @@ void TestAbortDuringBlockedInferringRejectsStartUntilWorkerExits() {
   auto blocked_state = std::make_shared<ScriptedSession::SharedState>();
   blocked_state->block_finish_until_released = true;
   auto normal_state = std::make_shared<ScriptedSession::SharedState>();
-  normal_state->finish_text = "after-release";
+  normal_state->finish.events = {{RecognitionEventKind::FinalText, "after-release", {}, {}}};
 
   std::atomic<int> created{0};
   std::atomic<int> postprocess_calls{0};
@@ -1251,6 +1280,104 @@ bool PumpUntil(SessionLane& lane, const Predicate& pred, int max_attempts = 200)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   return pred();
+}
+
+void RunContinuousFinish(std::unique_ptr<MockAudioInputSource> source, RecordingSink& sink,
+                         SessionLaneDependencies deps) {
+  auto* mic = source.get();
+  vinput::daemon::runtime::ContinuousCaptionDependencies captions;
+  captions.capture = std::move(source);
+  captions.load_config = std::move(deps.load_config);
+  captions.create_asr_session = std::move(deps.create_asr_session);
+  captions.run_postprocess = std::move(deps.run_postprocess);
+  captions.on_result = [&sink](const auto& payload, const auto& audio) {
+    sink.OnRecognitionResult(payload, false, audio);
+  };
+  captions.on_notification = [&sink](const auto& note) { sink.OnNotification(note); };
+
+  vinput::daemon::runtime::ContinuousCaptionRunner runner(std::move(captions));
+  vinput::client::StartCommand command;
+  command.ime = false;
+  command.continuous = true;
+  TEST_ASSERT(runner.Start(command, false));
+  mic->PushSamples(std::vector<int16_t>(16000, 2048));
+  runner.RequestStop({});
+  for (int i = 0; i < 200 && !runner.HasFinished(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(runner.HasFinished());
+  runner.Poll();
+}
+
+void CheckFinalization(bool continuous, const ScriptedSession::FinishScript& script,
+                       std::optional<std::string_view> expected_error = std::nullopt) {
+  auto source = std::make_unique<MockAudioInputSource>();
+  RecordingSink sink;
+  auto state = std::make_shared<ScriptedSession::SharedState>();
+  state->finish = script;
+  auto deps = MakeBufferedPreviewDeps(source.get(), &sink, state, false);
+  std::atomic<int> calls{0};
+  deps.run_postprocess = [&calls](const PostprocessRequest& req, const CoreConfig&,
+                                  const std::function<void()>&, const std::atomic<bool>*) {
+    ++calls;
+    RecognitionPipelineResult result;
+    result.payload.commitText = req.text;
+    return result;
+  };
+  if (continuous) {
+    RunContinuousFinish(std::move(source), sink, std::move(deps));
+  } else {
+    SessionLane lane(std::move(deps));
+    TEST_ASSERT(lane.Start(false, false).ok);
+    source->PushSamples(std::vector<int16_t>(16000, 2048));
+    TEST_ASSERT(PumpUntil(lane, [&lane] { return lane.CurrentPhase() == LanePhase::Recording; }));
+    TEST_ASSERT(lane.Stop(false, "").ok);
+    PumpUntilIdle(lane);
+    TEST_ASSERT(lane.IsIdle());
+  }
+
+  const auto results = sink.Results();
+  const auto notes = sink.Notifications();
+  TEST_ASSERT(state->finished == script.push_error.empty());
+  if (expected_error.has_value()) {
+    TEST_ASSERT(calls == 0);
+    TEST_ASSERT(results.empty());
+    TEST_ASSERT(notes.size() == 1);
+    TEST_ASSERT(!notes.front().body.empty());
+    if (!expected_error->empty()) {
+      TEST_ASSERT(notes.front().body == *expected_error);
+    }
+    return;
+  }
+  TEST_ASSERT(notes.empty());
+  TEST_ASSERT(calls == 1);
+  TEST_ASSERT(results.size() == 1);
+  const auto& payload = results.front().first;
+  TEST_ASSERT(payload.commitText == "tail");
+  TEST_ASSERT(payload.raw_tokens.size() == 1);
+  TEST_ASSERT(payload.raw_tokens.front().text == "tail");
+  TEST_ASSERT(payload.raw_tokens.front().offset_ms == 320);
+}
+
+void TestRecognitionFinalization() {
+  const RecognitionEvent first{RecognitionEventKind::FinalText, "first", {}, {{"first", 0}}};
+  const RecognitionEvent tail{RecognitionEventKind::FinalText, "tail", {}, {{"tail", 320}}};
+  const RecognitionEvent failure{RecognitionEventKind::Error, {}, "event error", {}};
+  const RecognitionEvent empty_error{RecognitionEventKind::Error, {}, {}, {}};
+  for (const bool continuous : {false, true}) {
+    CheckFinalization(continuous, {.events = {first, tail}});
+    // An empty expected error accepts the localized fallback diagnostic.
+    CheckFinalization(continuous, {.ok = false, .events = {tail}}, "");
+    CheckFinalization(continuous, {.events = {tail, empty_error}}, "");
+    CheckFinalization(continuous, {.push_error = "push failed"}, "push failed");
+    CheckFinalization(continuous, {.ok = false, .error = "finish failed", .events = {tail}},
+                      "finish failed");
+    CheckFinalization(continuous, {.error = "conflicting result", .events = {tail}},
+                      "conflicting result");
+    CheckFinalization(continuous, {.events = {tail, failure}}, "event error");
+    CheckFinalization(continuous, {.ok = false, .error = "generic", .events = {failure, tail}},
+                      "event error");
+  }
 }
 
 void TestBufferedPreviewLeavesFullRecordingForFinish() {
@@ -1490,7 +1617,9 @@ int main() {
   TestStreamErrorAndShutdownInterrupt();
   TestInjectTextDuringRecording();
   TestStreamingPushFailureDoesNotDeadlockConsumerLock();
-  TestStreamingMidSessionFinalUpdatedByFinishTail();
+  TestStreamingMidSessionFinal(true);
+  TestStreamingMidSessionFinal(false);
+  TestRecognitionFinalization();
   TestAllZeroCaptureWarningNotification();
   TestPerAttemptAudioSourceOverrideAndFallback();
   TestAbortDuringBlockedInferringRejectsStartUntilWorkerExits();
