@@ -21,10 +21,12 @@
 #include <utility>
 #include <vector>
 
+#include "common/asr/recognition_result.h"
 #include "common/client/client_command.h"
 #include "common/client/client_event.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
+#include "common/notify/notification_bridge.h"
 #include "common/utils/time_utils.h"
 #include "common/utils/unique_fd.h"
 
@@ -34,6 +36,7 @@
 #include "daemon/audio/mock_audio_input_source.h"
 #include "daemon/audio/output_ducker.h"
 #include "daemon/runtime/continuous_caption_runner.h"
+#include "daemon/runtime/lane_event_sink.h"
 #include "daemon/runtime/lane_supervisor.h"
 #include "daemon/runtime/recognition_pipeline.h"
 
@@ -845,19 +848,36 @@ void TestContinuousDroppedTokenTiming() {
     bool overflow_on_read = false;
   };
 
+  class CommitSink final : public vinput::daemon::runtime::LaneEventSink {
+  public:
+    explicit CommitSink(std::vector<std::string>& commits) : commits_(commits) {}
+
+    void OnStatusChanged(vinput::dbus::Status, bool) override {}
+    void OnPartialText(std::string_view, bool) override {}
+    void OnRecognitionResult(const vinput::result::Payload& payload, bool ime,
+                             std::optional<vinput::client::AudioTimeRange> audio) override {
+      if (!payload.commitText.empty()) {
+        commits_.push_back(vinput::client::SerializeCommittedEvent(payload, ime, audio));
+      }
+    }
+    void OnNotification(const vinput::notify::Notification&) override {}
+
+  private:
+    std::vector<std::string>& commits_;
+  };
+
   std::vector<std::string> commits;
+  CommitSink commit_sink(commits);
   vinput::daemon::runtime::ContinuousCaptionDependencies deps;
   auto source = std::make_unique<Capture>();
   auto* mic = source.get();
   deps.capture = std::move(source);
+  deps.event_sink = &commit_sink;
   deps.load_config = [] { return MakeConfig(false); };
   deps.create_asr_session = [](const CoreConfig&, BackendDescriptor* desc, std::string*,
                                const std::function<void()>&) {
     desc->capabilities.audio_delivery_mode = AudioDeliveryMode::Buffered;
     return std::make_unique<FakeSession>("caption");
-  };
-  deps.on_result = [&](const auto& payload, const auto& audio) {
-    commits.push_back(vinput::client::SerializeCommittedEvent(payload, false, audio));
   };
   vinput::daemon::runtime::ContinuousCaptionRunner runner(std::move(deps));
   vinput::client::StartCommand command;

@@ -103,6 +103,12 @@ private:
     std::unique_ptr<SessionLane> lane;
   };
 
+  struct ManagedContinuousRunner {
+    // Declared before runner so runner is destroyed before sink.
+    std::unique_ptr<LaneEventSink> sink;
+    std::unique_ptr<ContinuousCaptionRunner> runner;
+  };
+
   class PrimaryImeSink;
 
   SessionLaneDependencies MakeLaneDependencies(vinput::daemon::audio::AudioInputSource* source,
@@ -127,8 +133,8 @@ private:
   void StartContinuousRunner(std::string_view client_id,
                              const vinput::client::StartCommand& command);
   void PollContinuousRunners();
-  void RetireContinuousRunner(
-      std::map<std::string, std::unique_ptr<ContinuousCaptionRunner>, std::less<>>::iterator it);
+  void
+  RetireContinuousRunner(std::map<std::string, ManagedContinuousRunner, std::less<>>::iterator it);
   void ReapRetiredContinuousRunners();
   void ShutdownContinuousRunners();
   void ReclaimIdleStreamLanes();
@@ -146,8 +152,8 @@ private:
   std::unique_ptr<SessionLane> primary_lane_;
 
   std::map<std::string, std::unique_ptr<ManagedLane>, std::less<>> headless_lanes_;
-  std::map<std::string, std::unique_ptr<ContinuousCaptionRunner>, std::less<>> continuous_runners_;
-  std::vector<std::unique_ptr<ContinuousCaptionRunner>> retired_continuous_runners_;
+  std::map<std::string, ManagedContinuousRunner, std::less<>> continuous_runners_;
+  std::vector<ManagedContinuousRunner> retired_continuous_runners_;
   std::map<std::string, std::unique_ptr<ManagedLane>, std::less<>> stream_lanes_;
 
   std::mutex command_mutex_;
