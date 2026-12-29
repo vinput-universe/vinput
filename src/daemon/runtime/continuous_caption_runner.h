@@ -123,7 +123,7 @@ private:
                      asr::AudioDeliveryMode mode, std::vector<int16_t> pcm);
   void ProcessUtterance(Utterance utt);
   void CommitFinalText(FinalTranscript transcript, const vinput::client::AudioTimeRange& range);
-  void PostError(const std::string& message);
+  void PostError(std::string message);
   void EmitNotifications(const std::vector<std::string>& errors);
 
   ContinuousCaptionDependencies deps_;

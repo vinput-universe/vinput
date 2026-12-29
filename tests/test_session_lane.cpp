@@ -128,7 +128,8 @@ private:
 class ScriptedSession final : public RecognitionSession {
 public:
   struct FinishScript {
-    std::string push_error{};
+    std::optional<std::string> push_error{};
+    bool throw_on_finish = false;
     bool ok = true;
     std::string error{};
     std::vector<RecognitionEvent> events{{RecognitionEventKind::FinalText, "ok", {}, {}}};
@@ -168,9 +169,9 @@ public:
       }
       return false;
     }
-    if (!state_->finish.push_error.empty()) {
+    if (state_->finish.push_error.has_value()) {
       if (error != nullptr) {
-        *error = state_->finish.push_error;
+        *error = *state_->finish.push_error;
       }
       return false;
     }
@@ -206,6 +207,9 @@ public:
       return false;
     }
     state_->finished = true;
+    if (state_->finish.throw_on_finish) {
+      throw std::runtime_error("");
+    }
     if (error != nullptr) {
       *error = state_->finish.error;
     }
@@ -1315,7 +1319,13 @@ void CheckFinalization(bool continuous, const ScriptedSession::FinishScript& scr
   RecordingSink sink;
   auto state = std::make_shared<ScriptedSession::SharedState>();
   state->finish = script;
+  state->mid_session_final_text = "early";
   auto deps = MakeBufferedPreviewDeps(source.get(), &sink, state, false);
+  deps.load_config = [] {
+    auto settings = MakeTestConfig();
+    settings.asr.normalizeAudio = true;
+    return settings;
+  };
   std::atomic<int> calls{0};
   deps.run_postprocess = [&calls](const PostprocessRequest& req, const CoreConfig&,
                                   const std::function<void()>&, const std::atomic<bool>*) {
@@ -1338,7 +1348,7 @@ void CheckFinalization(bool continuous, const ScriptedSession::FinishScript& scr
 
   const auto results = sink.Results();
   const auto notes = sink.Notifications();
-  TEST_ASSERT(state->finished == script.push_error.empty());
+  TEST_ASSERT(state->finished == !script.push_error.has_value());
   if (expected_error.has_value()) {
     TEST_ASSERT(calls == 0);
     TEST_ASSERT(results.empty());
@@ -1352,11 +1362,15 @@ void CheckFinalization(bool continuous, const ScriptedSession::FinishScript& scr
   TEST_ASSERT(notes.empty());
   TEST_ASSERT(calls == 1);
   TEST_ASSERT(results.size() == 1);
+  // The default float overload converts the normalized peak back to S16.
+  TEST_ASSERT(state->received_pcm.size() == 16000);
+  TEST_ASSERT(state->received_pcm.front() == 32767);
   const auto& payload = results.front().first;
-  TEST_ASSERT(payload.commitText == "tail");
+  const bool early_only = script.events.empty();
+  TEST_ASSERT(payload.commitText == (early_only ? "early" : "tail"));
   TEST_ASSERT(payload.raw_tokens.size() == 1);
-  TEST_ASSERT(payload.raw_tokens.front().text == "tail");
-  TEST_ASSERT(payload.raw_tokens.front().offset_ms == 320);
+  TEST_ASSERT(payload.raw_tokens.front().text == payload.commitText);
+  TEST_ASSERT(payload.raw_tokens.front().offset_ms == (early_only ? 20 : 320));
 }
 
 void TestRecognitionFinalization() {
@@ -1366,7 +1380,10 @@ void TestRecognitionFinalization() {
   const RecognitionEvent empty_error{RecognitionEventKind::Error, {}, {}, {}};
   for (const bool continuous : {false, true}) {
     CheckFinalization(continuous, {.events = {first, tail}});
+    CheckFinalization(continuous, {.events = {}});
     // An empty expected error accepts the localized fallback diagnostic.
+    CheckFinalization(continuous, {.push_error = ""}, "");
+    CheckFinalization(continuous, {.throw_on_finish = true}, "");
     CheckFinalization(continuous, {.ok = false, .events = {tail}}, "");
     CheckFinalization(continuous, {.events = {tail, empty_error}}, "");
     CheckFinalization(continuous, {.push_error = "push failed"}, "push failed");

@@ -393,7 +393,7 @@ void ContinuousCaptionRunner::WorkerMain() {
       }
     } catch (...) {
       if (!stopping_.load(std::memory_order_acquire)) {
-        PostError(_("Failed to finish recognition session."));
+        PostError({});
       }
     }
     active_work_.store(false, std::memory_order_release);
@@ -426,9 +426,12 @@ void ContinuousCaptionRunner::EmitNotifications(const std::vector<std::string>& 
   }
 }
 
-void ContinuousCaptionRunner::PostError(const std::string& message) {
-  PostOutbox(NotificationEvent{.notification =
-                                   vinput::daemon::notify::MakeDaemonErrorNotification(message)});
+void ContinuousCaptionRunner::PostError(std::string message) {
+  if (message.empty()) {
+    message = _("Failed to finish recognition session.");
+  }
+  PostOutbox(NotificationEvent{
+      .notification = vinput::daemon::notify::MakeDaemonErrorNotification(std::move(message))});
   PostOutbox(StatusEvent{.status = vinput::dbus::Status::Error});
 }
 
@@ -490,7 +493,7 @@ void ContinuousCaptionRunner::ProcessUtterance(Utterance utt) {
     return;
   }
   if (!result) {
-    PostError(result.error());
+    PostError(std::move(result.error()));
     return;
   }
   if (result->text.empty()) {
