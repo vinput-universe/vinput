@@ -82,6 +82,8 @@ std::vector<vinput::result::Token> ReadFinalTokens(const glz::json_t& payload,
   if (!text.empty()) {
     return {};
   }
+  // Validate the provider's exact wire text before trimming the final transcript.
+  vinput::result::TrimTokenEdges(tokens);
   return tokens;
 }
 
@@ -564,13 +566,13 @@ private:
       return true;
     }
     if (type == "final") {
-      const std::string text =
-          std::string(vinput::str::Trim(vinput::json::String(payload, "text")));
+      const auto raw = vinput::json::String(payload, "text");
+      const std::string text(vinput::str::Trim(raw));
       if (!text.empty()) {
         saw_final_text_ = true;
         last_partial_text_.clear();
         events_.push_back(
-            {RecognitionEventKind::FinalText, text, {}, ReadFinalTokens(payload, text)});
+            {RecognitionEventKind::FinalText, text, {}, ReadFinalTokens(payload, raw)});
       }
       return true;
     }

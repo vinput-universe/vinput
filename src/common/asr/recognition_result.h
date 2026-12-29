@@ -19,6 +19,9 @@ struct Token {
   std::optional<int64_t> offset_ms;
 };
 
+// Mirror whole-transcript trimming without changing internal spaces or onsets.
+void TrimTokenEdges(std::vector<Token>& tokens);
+
 struct Candidate {
   std::string text;
   std::string source;

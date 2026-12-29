@@ -172,8 +172,9 @@ void TestFinalTextSessionReapsChild() {
                    "echo $$ > " + pid_file +
                        " && echo '{\"type\": \"session_started\"}'"
                        " && while read -r line; do case \"$line\" in *finish*) break ;; esac; done"
-                       R"( && echo '{"type":"final","text":"hello world","tokens":[)"
-                       R"({"text":"hello","offset_ms":0},{"text":" world"}]}')"
+                       R"( && echo '{"type":"final","text":"  hello world  ","tokens":[)"
+                       R"({"text":" "},{"text":" hello","offset_ms":0},)"
+                       R"({"text":" world "},{"text":" ","offset_ms":300}]}')"
                        " && echo '{\"type\": \"closed\"}'"
                        " && exit 0"};
   provider.timeoutMs = 5000;
@@ -198,7 +199,8 @@ void TestFinalTextSessionReapsChild() {
     if (ev.kind == vinput::daemon::asr::RecognitionEventKind::FinalText &&
         ev.text == "hello world") {
       ExpectTrue(ev.tokens.size() == 2, "Provider token boundaries must survive finish");
-      ExpectTrue(ev.tokens[0].offset_ms == 0, "Zero is a valid token onset");
+      ExpectTrue(ev.tokens[0].text == "hello" && ev.tokens[0].offset_ms == 0,
+                 "Trim the leading space without losing the zero onset");
       ExpectTrue(ev.tokens[1].text == " world" && !ev.tokens[1].offset_ms.has_value(),
                  "Untimed tokens must preserve spaces");
       saw_final = true;
