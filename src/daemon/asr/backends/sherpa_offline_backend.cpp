@@ -33,6 +33,7 @@
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/sherpa_capi.h"
 #include "daemon/asr/sherpa_json_helpers.h"
+#include "daemon/asr/sherpa_tokens.h"
 #include "daemon/asr/vad_segmentation.h"
 #include "daemon/asr/vad_trimmer.h"
 
@@ -506,8 +507,9 @@ CreateOfflineRecognizer(const ModelInfo& info, const AsrConfig& asr_config,
 // ---------------------------------------------------------------------------
 // Run inference on a recognizer with pre-processed float samples.
 // ---------------------------------------------------------------------------
-std::string InferOffline(const sherpa::OfflineRecognizer* recognizer,
-                         const std::vector<float>& samples) {
+sherpa::Transcript InferOffline(const sherpa::OfflineRecognizer* recognizer,
+                                const std::vector<float>& samples, bool final,
+                                const VadSegment* segment = nullptr) {
   if (recognizer == nullptr || !recognizer->Valid()) {
     return {};
   }
@@ -520,47 +522,59 @@ std::string InferOffline(const sherpa::OfflineRecognizer* recognizer,
   stream.AcceptWaveform(16000, samples.data(), static_cast<int32_t>(samples.size()));
   recognizer->Decode(stream);
 
-  return sherpa::OfflineRecognizer::GetText(stream);
+  return sherpa::OfflineRecognizer::GetResult(stream, final, segment);
 }
 
-void AppendSegmentText(std::string& text, std::string_view seg_text) {
-  if (seg_text.empty()) {
+void AppendSegment(sherpa::Transcript& out, sherpa::Transcript part) {
+  if (part.text.empty()) {
     return;
   }
-  auto is_ascii_alnum = [](char c) {
+  const auto is_ascii_alnum = [](char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
   };
-  if (!text.empty() && is_ascii_alnum(text.back()) && is_ascii_alnum(seg_text.front())) {
-    text += ' ';
-  }
-  text.append(seg_text);
-}
-
-std::string TranscribeVadSegments(const sherpa::OfflineRecognizer* recognizer,
-                                  const std::vector<VadSegment>& segments) {
-  std::string text;
-  for (const auto& segment : segments) {
-    if (!segment.samples.empty()) {
-      AppendSegmentText(text, InferOffline(recognizer, segment.samples));
+  const bool space =
+      !out.text.empty() && is_ascii_alnum(out.text.back()) && is_ascii_alnum(part.text.front());
+  if (part.tokens.empty() || (!out.text.empty() && out.tokens.empty())) {
+    out.tokens.clear();
+  } else {
+    if (space) {
+      part.tokens.front().text.insert(0, 1, ' ');
+    }
+    for (auto& token : part.tokens) {
+      out.tokens.push_back(std::move(token));
     }
   }
-  return text;
+  if (space) {
+    out.text += ' ';
+  }
+  out.text.append(part.text);
 }
 
-std::optional<std::string> ExecuteAudioInference(const sherpa::OfflineRecognizer* recognizer,
-                                                 bool vad_available, VadTrimmer* vad,
-                                                 const std::vector<float>& samples,
-                                                 std::string* error) {
+sherpa::Transcript TranscribeVadSegments(const sherpa::OfflineRecognizer* recognizer,
+                                         const std::vector<VadSegment>& segments) {
+  sherpa::Transcript out;
+  for (const auto& segment : segments) {
+    if (!segment.samples.empty()) {
+      AppendSegment(out, InferOffline(recognizer, segment.samples, true, &segment));
+    }
+  }
+  return out;
+}
+
+std::optional<sherpa::Transcript> ExecuteAudioInference(const sherpa::OfflineRecognizer* recognizer,
+                                                        bool vad_available, VadTrimmer* vad,
+                                                        const std::vector<float>& samples,
+                                                        std::string* error) {
   try {
     if (vad_available && vad != nullptr && vad->Available()) {
       const auto segments = vad->Segment(samples, 16000);
       if (segments.empty()) {
         VLOG_DEBUG("VAD found no speech segments, skipping ASR");
-        return std::string{};
+        return sherpa::Transcript{};
       }
       return TranscribeVadSegments(recognizer, segments);
     }
-    return InferOffline(recognizer, samples);
+    return InferOffline(recognizer, samples, true);
   } catch (const std::exception& e) {
     const double duration_sec = static_cast<double>(samples.size()) / 16000.0;
     VLOG_ERROR("sherpa-onnx offline decode exception on audio ({:.1f}s): {}", duration_sec,
@@ -634,7 +648,7 @@ public:
     // Do not touch the session's VAD or final audio buffer. Preview and final
     // inference run serially on the lane worker using separate recognizer streams.
     return [context = context_, samples = std::move(samples)] {
-      return InferOffline(&context->recognizer, samples);
+      return InferOffline(&context->recognizer, samples, false).text;
     };
   }
 
@@ -699,9 +713,9 @@ public:
     }
 
     std::string inference_error;
-    auto text = ExecuteAudioInference(&context_->recognizer, context_->vad.Available(),
-                                      &context_->vad, samples_, &inference_error);
-    if (!text.has_value()) {
+    auto transcript = ExecuteAudioInference(&context_->recognizer, context_->vad.Available(),
+                                            &context_->vad, samples_, &inference_error);
+    if (!transcript.has_value()) {
       if (error != nullptr) {
         *error = inference_error;
       }
@@ -710,8 +724,11 @@ public:
       return false;
     }
 
-    if (!text->empty()) {
-      events_.push_back({RecognitionEventKind::FinalText, std::move(*text), {}});
+    if (!transcript->text.empty()) {
+      events_.push_back({RecognitionEventKind::FinalText,
+                         std::move(transcript->text),
+                         {},
+                         std::move(transcript->tokens)});
     }
     events_.push_back({RecognitionEventKind::Completed, {}, {}});
     if (error != nullptr) {
