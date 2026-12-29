@@ -44,9 +44,50 @@ struct PartialWire {
   bool ime = true;
 };
 
+using Tokens = std::vector<vinput::result::Token>;
+
+bool ConsumeToken(std::string_view& remaining, std::string_view piece) {
+  if (piece.empty() || !remaining.starts_with(piece)) {
+    return false;
+  }
+  remaining.remove_prefix(piece.size());
+  // A byte-level token must not split a UTF-8 code point.
+  return remaining.empty() || (static_cast<std::uint8_t>(remaining.front()) & 0xC0U) != 0x80U;
+}
+
+std::optional<Tokens> CandidateTokens(const vinput::result::Candidate& candidate,
+                                      const AudioTimeRange& audio) {
+  if (candidate.source != vinput::result::kSourceRaw || candidate.tokens.empty() ||
+      audio.start_ms < 0 || audio.end_ms <= audio.start_ms) {
+    return std::nullopt;
+  }
+  Tokens tokens = candidate.tokens;
+  std::string_view remaining(candidate.text);
+  int64_t last = -1;
+  for (auto& token : tokens) {
+    if (!ConsumeToken(remaining, token.text)) {
+      return std::nullopt;
+    }
+    token.text = SanitizeText(token.text);
+    if (token.offset_ms.has_value()) {
+      const auto ms = *token.offset_ms;
+      if (ms < 0 || ms >= audio.end_ms - audio.start_ms || ms < last) {
+        token.offset_ms.reset();
+      } else {
+        last = ms;
+      }
+    }
+  }
+  if (!remaining.empty() || last < 0) {
+    return std::nullopt;
+  }
+  return tokens;
+}
+
 struct CandidateWire {
   std::string text;
   std::string source;
+  std::optional<Tokens> tokens;
 };
 
 struct CommittedWire {
@@ -72,9 +113,15 @@ template <> struct glz::meta<vinput::client::PartialWire> {
   static constexpr auto value = object("type", &T::type, "text", &T::text, "ime", &T::ime);
 };
 
+template <> struct glz::meta<vinput::result::Token> {
+  using T = vinput::result::Token;
+  static constexpr auto value = object("text", &T::text, "offset_ms", &T::offset_ms);
+};
+
 template <> struct glz::meta<vinput::client::CandidateWire> {
   using T = vinput::client::CandidateWire;
-  static constexpr auto value = object("text", &T::text, "source", &T::source);
+  static constexpr auto value =
+      object("text", &T::text, "source", &T::source, "tokens", &T::tokens);
 };
 
 template <> struct glz::meta<vinput::client::CommittedWire> {
@@ -122,6 +169,7 @@ std::string SerializeCommittedEvent(const vinput::result::Payload& payload, bool
     wire.candidates.push_back(CandidateWire{
         .text = SanitizeText(cand.text),
         .source = cand.source,
+        .tokens = audio.has_value() ? CandidateTokens(cand, *audio) : std::nullopt,
     });
   }
   std::string out;
