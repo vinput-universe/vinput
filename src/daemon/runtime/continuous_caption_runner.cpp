@@ -438,7 +438,7 @@ void ContinuousCaptionRunner::ClearInFlight() {
 bool ContinuousCaptionRunner::RecognizeUtterance(
     const std::shared_ptr<vinput::daemon::asr::RecognitionSession>& session,
     const vinput::daemon::asr::BackendDescriptor& descriptor, std::vector<int16_t>& pcm,
-    std::string& final_text, std::string& recognition_error) {
+    vinput::daemon::asr::RecognitionEvent& final_event, std::string& recognition_error) {
   auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
   bool cancelled_before_start = false;
   {
@@ -462,7 +462,7 @@ bool ContinuousCaptionRunner::RecognizeUtterance(
                      settings_.asr.normalizeAudio, &recognition_error)) {
       std::string finish_error;
       ok = session->Finish(&finish_error);
-      CollectFinishEvents(session->PollEvents(), final_text, finish_error, ok);
+      CollectFinishEvents(session->PollEvents(), final_event, finish_error, ok);
       if (!ok || !finish_error.empty()) {
         recognition_error = finish_error.empty() ? _("Failed to finish recognition session.")
                                                  : std::move(finish_error);
@@ -505,9 +505,9 @@ void ContinuousCaptionRunner::ProcessUtterance(Utterance utt) {
     return;
   }
 
-  std::string final_text;
+  vinput::daemon::asr::RecognitionEvent final_event;
   std::string recognition_error;
-  const bool ok = RecognizeUtterance(session, descriptor, utt.pcm, final_text, recognition_error);
+  const bool ok = RecognizeUtterance(session, descriptor, utt.pcm, final_event, recognition_error);
   session.reset();
 
   if (stopping_.load(std::memory_order_acquire)) {
@@ -518,13 +518,13 @@ void ContinuousCaptionRunner::ProcessUtterance(Utterance utt) {
                                         : recognition_error);
     return;
   }
-  if (final_text.empty()) {
+  if (final_event.text.empty()) {
     return;
   }
-  CommitFinalText(std::move(final_text), range);
+  CommitFinalText(std::move(final_event), range);
 }
 
-void ContinuousCaptionRunner::CommitFinalText(std::string final_text,
+void ContinuousCaptionRunner::CommitFinalText(vinput::daemon::asr::RecognitionEvent final_event,
                                               const vinput::client::AudioTimeRange& range) {
   std::string scene_id;
   {
@@ -535,17 +535,20 @@ void ContinuousCaptionRunner::CommitFinalText(std::string final_text,
   RecognitionPipelineResult result;
   if (deps_.run_postprocess) {
     const PostprocessRequest req{
-        .text = std::move(final_text),
+        .text = std::move(final_event.text),
         .scene_id = std::move(scene_id),
         .is_command = (command_.mode == "command"),
         .selected_text = command_.selected_text,
     };
     result = deps_.run_postprocess(req, settings_, nullptr, &stopping_);
   } else {
-    result.payload.commitText = std::move(final_text);
+    result.payload.commitText = std::move(final_event.text);
   }
   if (stopping_.load(std::memory_order_acquire)) {
     return;
+  }
+  if (command_.mode != "command") {
+    result.payload.raw_tokens = std::move(final_event.tokens);
   }
   EmitNotifications(result.errors);
   if (!result.payload.commitText.empty()) {

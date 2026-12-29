@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/asr/recognition_result.h"
@@ -55,14 +56,12 @@ bool ConsumeToken(std::string_view& remaining, std::string_view piece) {
   return remaining.empty() || (static_cast<std::uint8_t>(remaining.front()) & 0xC0U) != 0x80U;
 }
 
-std::optional<Tokens> CandidateTokens(const vinput::result::Candidate& candidate,
+std::optional<Tokens> CandidateTokens(const Tokens& raw_tokens, std::string_view remaining,
                                       const AudioTimeRange& audio) {
-  if (candidate.source != vinput::result::kSourceRaw || candidate.tokens.empty() ||
-      audio.start_ms < 0 || audio.end_ms <= audio.start_ms) {
+  if (raw_tokens.empty() || audio.start_ms < 0 || audio.end_ms <= audio.start_ms) {
     return std::nullopt;
   }
-  Tokens tokens = candidate.tokens;
-  std::string_view remaining(candidate.text);
+  Tokens tokens = raw_tokens;
   int64_t last = -1;
   for (auto& token : tokens) {
     if (!ConsumeToken(remaining, token.text)) {
@@ -169,8 +168,18 @@ std::string SerializeCommittedEvent(const vinput::result::Payload& payload, bool
     wire.candidates.push_back(CandidateWire{
         .text = SanitizeText(cand.text),
         .source = cand.source,
-        .tokens = audio.has_value() ? CandidateTokens(cand, *audio) : std::nullopt,
+        .tokens = audio.has_value() && cand.source == vinput::result::kSourceRaw
+                      ? CandidateTokens(payload.raw_tokens, cand.text, *audio)
+                      : std::nullopt,
     });
+  }
+  // Plain dictation bypasses the postprocessor and has no candidates. Leave
+  // that legacy representation intact unless a timed raw transcript is available.
+  if (wire.candidates.empty() && audio.has_value()) {
+    auto tokens = CandidateTokens(payload.raw_tokens, payload.commitText, *audio);
+    if (tokens.has_value()) {
+      wire.candidates.push_back({wire.text, vinput::result::kSourceRaw, std::move(tokens)});
+    }
   }
   std::string out;
   if (bool(glz::write_json(wire, out))) {

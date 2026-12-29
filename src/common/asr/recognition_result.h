@@ -22,12 +22,13 @@ struct Token {
 struct Candidate {
   std::string text;
   std::string source;
-  std::vector<Token> tokens{};
 };
 
 struct Payload {
   std::string commitText;
   std::vector<Candidate> candidates;
+  // Only the client event serializer projects these onto a matching raw candidate.
+  std::vector<Token> raw_tokens{};
 };
 
 std::string Serialize(const Payload& payload);

@@ -65,22 +65,18 @@ void TestRawTokens() {
   const vinput::client::AudioTimeRange audio{.start_ms = 1000, .end_ms = 1500};
   vinput::result::Payload payload;
   payload.commitText = "周一";
-  payload.candidates = {
-      {.text = "周一", .source = "llm", .tokens = {{"周一", 0}}},
-      {.text = "Monday",
-       .source = "raw",
-       .tokens = {{"M", 0}, {"on", 80}, {"da", 320}, {"y", 500}}},
-  };
+  payload.candidates = {{.text = "周一", .source = "llm"}, {.text = "Monday", .source = "raw"}};
+  payload.raw_tokens = {{"M", 0}, {"on", 80}, {"da", 320}, {"y", 500}};
   ExpectEq(
       vinput::client::SerializeCommittedEvent(payload, false, audio),
       R"({"type":"committed","text":"周一","candidates":[{"text":"周一","source":"llm"},{"text":"Monday","source":"raw","tokens":[{"text":"M","offset_ms":0},{"text":"on","offset_ms":80},{"text":"da","offset_ms":320},{"text":"y"}]}],"ime":false,"start_ms":1000,"end_ms":1500})");
   const auto untimed = vinput::client::SerializeCommittedEvent(payload, false);
-  payload.candidates.back().tokens.clear();
+  payload.raw_tokens.clear();
   ExpectEq(vinput::client::SerializeCommittedEvent(payload, false), untimed);
   const auto legacy = vinput::client::SerializeCommittedEvent(payload, false, audio);
-  payload.candidates.back().tokens = {{"Mon", 0}};
+  payload.raw_tokens = {{"Mon", 0}};
   ExpectEq(vinput::client::SerializeCommittedEvent(payload, false, audio), legacy);
-  payload.candidates.back().tokens = {{"Monday", -1}};
+  payload.raw_tokens = {{"Monday", -1}};
   ExpectEq(vinput::client::SerializeCommittedEvent(payload, false, audio), legacy);
 }
 

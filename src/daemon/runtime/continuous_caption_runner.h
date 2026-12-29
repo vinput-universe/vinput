@@ -118,10 +118,12 @@ private:
   void ClearInFlight();
   bool RecognizeUtterance(const std::shared_ptr<vinput::daemon::asr::RecognitionSession>& session,
                           const vinput::daemon::asr::BackendDescriptor& descriptor,
-                          std::vector<int16_t>& pcm, std::string& final_text,
+                          std::vector<int16_t>& pcm,
+                          vinput::daemon::asr::RecognitionEvent& final_event,
                           std::string& recognition_error);
   void ProcessUtterance(Utterance utt);
-  void CommitFinalText(std::string final_text, const vinput::client::AudioTimeRange& range);
+  void CommitFinalText(vinput::daemon::asr::RecognitionEvent final_event,
+                       const vinput::client::AudioTimeRange& range);
   void PostError(const std::string& message);
   void EmitNotifications(const std::vector<std::string>& errors);
 

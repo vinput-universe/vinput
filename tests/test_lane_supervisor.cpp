@@ -72,7 +72,7 @@ public:
     if (finished_samples_ != nullptr) {
       *finished_samples_ = sample_count_;
     }
-    events_.push_back({RecognitionEventKind::FinalText, text_, {}});
+    events_.push_back({RecognitionEventKind::FinalText, text_, {}, {{text_, 40}}});
     events_.push_back({RecognitionEventKind::Completed, {}, {}});
     return true;
   }
@@ -778,6 +778,8 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
   const auto end = stamp(commits[0], R"("end_ms":)");
   TEST_ASSERT(end - stamp(commits[0], R"("start_ms":)") == 2500);
   TEST_ASSERT(stamp(commits[1], R"("start_ms":)") == end);
+  TEST_ASSERT(commits[0].find(R"("tokens":[{"text":"caption","offset_ms":40}])") !=
+              std::string::npos);
   TEST_ASSERT(stamp(commits[1], R"("end_ms":)") == end + 2200);
 
   mic->PushSamples(voice);
@@ -813,6 +815,7 @@ void TestContinuousHeadless(AudioDeliveryMode delivery) {
   TEST_ASSERT(commits.size() == 6);
   TEST_ASSERT(commits.back().find("hello") != std::string::npos);
   TEST_ASSERT(commits.back().find("start_ms") == std::string::npos);
+  TEST_ASSERT(commits.back().find("tokens") == std::string::npos);
   TEST_ASSERT(std::ranges::any_of(all_lines, [](const auto& line) {
     return line.find(R"("type":"partial")") != std::string::npos &&
            line.find("live") != std::string::npos;
