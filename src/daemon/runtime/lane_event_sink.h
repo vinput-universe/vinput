@@ -32,14 +32,18 @@ public:
   virtual void OnNotification(const vinput::notify::Notification& notification) = 0;
 
   void EmitImmediateText(vinput::client::InjectStage stage, std::string_view text, bool ime) {
-    if (stage == vinput::client::InjectStage::Partial) {
+    switch (stage) {
+    case vinput::client::InjectStage::Partial:
       OnPartialText(text, ime);
       return;
+    case vinput::client::InjectStage::Final: {
+      vinput::result::Payload payload;
+      payload.commitText = std::string(text);
+      payload.candidates = {{.text = payload.commitText, .source = vinput::result::kSourceRaw}};
+      OnRecognitionResult(payload, ime, std::nullopt);
+      return;
     }
-    vinput::result::Payload payload;
-    payload.commitText = std::string(text);
-    payload.candidates = {{.text = payload.commitText, .source = vinput::result::kSourceRaw}};
-    OnRecognitionResult(payload, ime, std::nullopt);
+    }
   }
 };
 

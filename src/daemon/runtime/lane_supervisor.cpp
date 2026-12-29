@@ -639,7 +639,7 @@ bool LaneSupervisor::DispatchContinuousCommand(std::string_view client_id,
     return false;
   }
   if (const auto* stop = std::get_if<vinput::client::StopCommand>(&command)) {
-    it->second.runner->RequestStop(stop->scene);
+    it->second->runner->RequestStop(stop->scene);
     return true;
   }
   if (std::holds_alternative<vinput::client::CancelCommand>(command)) {
@@ -664,11 +664,11 @@ bool LaneSupervisor::CanStartContinuousRunner(std::string_view client_id) {
   if (existing == continuous_runners_.end()) {
     return true;
   }
-  if (!existing->second.runner || !existing->second.runner->IsStopped() ||
-      !existing->second.runner->HasFinished()) {
+  if (!existing->second || !existing->second->runner || !existing->second->runner->IsStopped() ||
+      !existing->second->runner->HasFinished()) {
     return false;
   }
-  existing->second.runner->Poll();
+  existing->second->runner->Poll();
   continuous_runners_.erase(existing);
   return true;
 }
@@ -708,17 +708,19 @@ void LaneSupervisor::StartContinuousRunner(std::string_view client_id,
   });
 
   if (runner->Start(command, /*start_paused=*/!primary_lane_->IsIdle())) {
-    continuous_runners_.emplace(
-        key, ManagedContinuousRunner{.sink = std::move(sink), .runner = std::move(runner)});
+    auto managed = std::make_unique<ManagedContinuousRunner>();
+    managed->sink = std::move(sink);
+    managed->runner = std::move(runner);
+    continuous_runners_.emplace(key, std::move(managed));
   }
 }
 
 void LaneSupervisor::RetireContinuousRunner(
-    std::map<std::string, ManagedContinuousRunner, std::less<>>::iterator it) {
+    std::map<std::string, std::unique_ptr<ManagedContinuousRunner>, std::less<>>::iterator it) {
   auto managed = std::move(it->second);
   continuous_runners_.erase(it);
-  if (managed.runner) {
-    managed.runner->RequestCancel();
+  if (managed && managed->runner) {
+    managed->runner->RequestCancel();
     retired_continuous_runners_.push_back(std::move(managed));
   }
 }
@@ -732,7 +734,7 @@ void LaneSupervisor::PollContinuousRunners() {
       it = next;
       continue;
     }
-    auto& runner = *it->second.runner;
+    auto& runner = *it->second->runner;
     runner.SetPaused(ime_active);
     const bool finished = runner.HasFinished();
     runner.Poll();
@@ -747,7 +749,7 @@ void LaneSupervisor::PollContinuousRunners() {
 
 void LaneSupervisor::ReapRetiredContinuousRunners() {
   std::erase_if(retired_continuous_runners_, [](const auto& managed) {
-    return !managed.runner || managed.runner->HasFinished();
+    return !managed || !managed->runner || managed->runner->HasFinished();
   });
 }
 
@@ -855,15 +857,15 @@ void LaneSupervisor::Shutdown() {
 void LaneSupervisor::ShutdownContinuousRunners() {
   for (auto& [id, managed] : continuous_runners_) {
     (void)id;
-    if (managed.runner) {
-      managed.runner->Shutdown();
+    if (managed && managed->runner) {
+      managed->runner->Shutdown();
     }
   }
   continuous_runners_.clear();
 
   for (auto& managed : retired_continuous_runners_) {
-    if (managed.runner) {
-      managed.runner->Shutdown();
+    if (managed && managed->runner) {
+      managed->runner->Shutdown();
     }
   }
   retired_continuous_runners_.clear();
@@ -879,8 +881,8 @@ std::size_t LaneSupervisor::StreamLaneCount() const noexcept {
 
 std::string LaneSupervisor::GetHeadlessLaneStatus(std::string_view client_id) const {
   if (const auto it = continuous_runners_.find(client_id);
-      it != continuous_runners_.end() && it->second.runner) {
-    return it->second.runner->GetStatus();
+      it != continuous_runners_.end() && it->second && it->second->runner) {
+    return it->second->runner->GetStatus();
   }
   if (const auto it = headless_lanes_.find(client_id);
       it != headless_lanes_.end() && it->second && it->second->lane) {
