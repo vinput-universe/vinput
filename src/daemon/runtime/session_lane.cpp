@@ -40,7 +40,7 @@
 #include "daemon/notify/desktop_notification_sender.h"
 #include "daemon/runtime/audio_recording_buffer.h"
 #include "daemon/runtime/dbus_service.h"
-#include "daemon/runtime/recognition_order_helpers.h"
+#include "daemon/runtime/recognition_finalization.h"
 #include "daemon/runtime/recognition_pipeline.h"
 
 namespace vinput::daemon::runtime {
@@ -1132,26 +1132,17 @@ bool SessionLane::RunRecognitionOnWorker(ProcessOrderTask& task, std::string* er
     return true;
   }
 
-  if (!PushOrderPcm(*task.session, task.pcm, task.audio_delivery_mode,
-                    task.settings.asr.normalizeAudio, error_out)) {
+  auto result = FinishRecognition(*task.session, std::move(task.pcm), task.audio_delivery_mode,
+                                  task.settings.asr.normalizeAudio);
+  if (!result) {
+    *error_out = std::move(result.error());
     return false;
   }
-
-  std::string finish_error;
-  bool ok = task.session->Finish(&finish_error);
-  vinput::daemon::asr::RecognitionEvent final_event;
-  CollectFinishEvents(task.session->PollEvents(), final_event, finish_error, ok);
-  if (!ok || !finish_error.empty()) {
-    *error_out =
-        finish_error.empty() ? _("Failed to finish recognition session.") : std::move(finish_error);
-    return false;
-  }
-
-  if (!final_event.text.empty()) {
-    task.postprocess_request.text = std::move(final_event.text);
+  if (!result->text.empty()) {
+    task.postprocess_request.text = std::move(result->text);
     PostInboxEvent(RecognizedTextEvent{.session_id = task.session_id,
                                        .text = task.postprocess_request.text,
-                                       .tokens = std::move(final_event.tokens)});
+                                       .tokens = std::move(result->tokens)});
   }
   return true;
 }
