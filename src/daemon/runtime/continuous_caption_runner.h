@@ -90,6 +90,7 @@ private:
     int64_t start_ms = 0;
     int64_t end_ms = 0;
     std::vector<int16_t> pcm;
+    bool token_timing_valid = true;
   };
 
   struct ResultEvent {
@@ -133,6 +134,8 @@ private:
   std::optional<ContinuousCaptionGate> segmenter_;
   CaptureClock clock_;
   int64_t offered_samples_ = 0;
+  int64_t token_timing_valid_from_ = 0;
+  bool dropped_during_drain_ = false;
   std::shared_ptr<std::atomic<bool>> capture_failed_ = std::make_shared<std::atomic<bool>>(false);
   bool paused_ = true;
   bool capturing_ = false;

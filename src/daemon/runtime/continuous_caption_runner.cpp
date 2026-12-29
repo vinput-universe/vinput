@@ -211,6 +211,8 @@ bool ContinuousCaptionRunner::BeginCapture() {
   }
   clock_.Begin(vinput::time::CurrentUnixTimestampMs());
   offered_samples_ = 0;
+  token_timing_valid_from_ = 0;
+  dropped_during_drain_ = false;
   capture_failed_->store(false, std::memory_order_release);
   if (segmenter_) {
     segmenter_->Reset();
@@ -255,19 +257,18 @@ void ContinuousCaptionRunner::DrainCapture(bool stopping) {
   if (deps_.capture == nullptr || !segmenter_) {
     return;
   }
+  const auto dropped_before = deps_.capture->DroppedSamples();
   std::vector<int16_t> chunk;
-  deps_.capture->DrainAvailable([&chunk](std::span<const int16_t> pcm) {
-    chunk.insert(chunk.end(), pcm.begin(), pcm.end());
-  });
+  if (stopping) {
+    // Disconnect before draining so no new audio can arrive between two reads.
+    chunk = deps_.capture->StopAndDrain();
+  } else {
+    deps_.capture->DrainAvailable([&chunk](std::span<const int16_t> pcm) {
+      chunk.insert(chunk.end(), pcm.begin(), pcm.end());
+    });
+  }
   if (capture_failed_->load(std::memory_order_acquire)) {
     return;
-  }
-  if (stopping) {
-    auto tail = deps_.capture->StopAndDrain();
-    chunk.insert(chunk.end(), tail.begin(), tail.end());
-    if (capture_failed_->load(std::memory_order_acquire)) {
-      return;
-    }
   }
 
   const std::size_t dropped = deps_.capture->TakeDroppedSamples();
@@ -275,14 +276,20 @@ void ContinuousCaptionRunner::DrainCapture(bool stopping) {
     clock_.ApplyFirstBuffer(*first_ns);
   }
 
-  if (!chunk.empty()) {
-    auto segments = segmenter_->Feed(chunk, offered_samples_);
-    offered_samples_ += static_cast<int64_t>(chunk.size());
-    EnqueueSegments(std::move(segments));
-  }
+  const auto start = offered_samples_;
+  offered_samples_ += static_cast<int64_t>(chunk.size());
   if (dropped > 0) {
     VLOG_WARN("continuous capture dropped {} samples; advancing timeline cursor", dropped);
     offered_samples_ += static_cast<int64_t>(dropped);
+  }
+  // The counter gives no gap position. An overflow racing the read can also
+  // affect audio still buffered for the next drain.
+  if (dropped > 0 || dropped_during_drain_) {
+    token_timing_valid_from_ = offered_samples_;
+  }
+  dropped_during_drain_ = dropped > dropped_before;
+  if (!chunk.empty()) {
+    EnqueueSegments(segmenter_->Feed(chunk, start));
   }
 }
 
@@ -304,6 +311,7 @@ void ContinuousCaptionRunner::EnqueueSegments(
           .start_ms = clock_.Ms(seg.start_sample),
           .end_ms = clock_.Ms(seg.end_sample),
           .pcm = std::move(seg.pcm),
+          .token_timing_valid = seg.start_sample >= token_timing_valid_from_,
       };
       queued_samples_ += utt.pcm.size();
       queue_.push_back(std::move(utt));
@@ -520,6 +528,9 @@ void ContinuousCaptionRunner::ProcessUtterance(Utterance utt) {
   }
   if (final_event.text.empty()) {
     return;
+  }
+  if (!utt.token_timing_valid) {
+    final_event.tokens.clear();
   }
   CommitFinalText(std::move(final_event), range);
 }
