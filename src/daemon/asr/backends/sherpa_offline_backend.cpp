@@ -33,6 +33,7 @@
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/sherpa_capi.h"
 #include "daemon/asr/sherpa_json_helpers.h"
+#include "daemon/asr/vad_segmentation.h"
 #include "daemon/asr/vad_trimmer.h"
 
 namespace vinput::daemon::asr {
@@ -536,11 +537,11 @@ void AppendSegmentText(std::string& text, std::string_view seg_text) {
 }
 
 std::string TranscribeVadSegments(const sherpa::OfflineRecognizer* recognizer,
-                                  const std::vector<std::vector<float>>& segments) {
+                                  const std::vector<VadSegment>& segments) {
   std::string text;
   for (const auto& segment : segments) {
-    if (!segment.empty()) {
-      AppendSegmentText(text, InferOffline(recognizer, segment));
+    if (!segment.samples.empty()) {
+      AppendSegmentText(text, InferOffline(recognizer, segment.samples));
     }
   }
   return text;
