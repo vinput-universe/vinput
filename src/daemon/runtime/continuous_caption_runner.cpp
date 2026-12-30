@@ -27,7 +27,6 @@
 #include "common/utils/time_utils.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
-#include "daemon/asr/runtime/recognition_session_manager.h"
 #include "daemon/audio/audio_utils.h"
 #include "daemon/notify/desktop_notification_sender.h"
 #include "daemon/runtime/continuous_caption_gate.h"
@@ -70,9 +69,13 @@ ContinuousCaptionRunner::~ContinuousCaptionRunner() {
   Shutdown();
 }
 
-bool ContinuousCaptionRunner::Start(const vinput::client::StartCommand& command, bool start_paused,
-                                    std::unique_ptr<asr::SelectedAsr> selected) {
-  Configure(command, std::move(selected));
+bool ContinuousCaptionRunner::Start(const vinput::client::StartCommand& command,
+                                    bool start_paused) {
+  command_ = command;
+  settings_ = deps_.load_config ? deps_.load_config() : CoreConfig{};
+  if (command_.capture_device.empty()) {
+    command_.capture_device = settings_.global.captureDevice;
+  }
   segmenter_.emplace(static_cast<float>(settings_.asr.inputGain));
   const auto fail_start = [this](bool cancel_capture) {
     failed_ = true;
@@ -104,20 +107,6 @@ bool ContinuousCaptionRunner::Start(const vinput::client::StartCommand& command,
     return fail_start(true);
   }
   return true;
-}
-
-void ContinuousCaptionRunner::Configure(const vinput::client::StartCommand& command,
-                                        std::unique_ptr<asr::SelectedAsr> selected) {
-  command_ = command;
-  if (selected) {
-    settings_ = std::move(selected->settings);
-    binding_ = std::move(selected->binding);
-  } else {
-    settings_ = deps_.load_config ? deps_.load_config() : CoreConfig{};
-  }
-  if (command_.capture_device.empty()) {
-    command_.capture_device = settings_.global.captureDevice;
-  }
 }
 
 void ContinuousCaptionRunner::SetPaused(bool paused) {
@@ -177,19 +166,38 @@ void ContinuousCaptionRunner::RequestCancel() {
   }
 }
 
-void ContinuousCaptionRunner::Poll() {
-  // The worker can exit before a stop request if backend preparation fails.
-  if (HasFinished() && !IsStopped()) {
+void ContinuousCaptionRunner::FinishIfWorkerDone() {
+  const bool cancelled = stopping_.load(std::memory_order_acquire);
+  if (!IsStopped()) {
     failed_ = true;
     RequestCancel();
+  } else if (terminal_error_.has_value()) {
+    failed_ = true;
   }
-  if (capture_failed_->load(std::memory_order_acquire) && !failed_ && !stopped_) {
+  if (!terminal_error_.has_value()) {
+    return;
+  }
+  std::string message = std::move(*terminal_error_);
+  terminal_error_.reset();
+  if (!cancelled && deps_.event_sink != nullptr) {
+    deps_.event_sink->OnNotification(
+        vinput::daemon::notify::MakeDaemonErrorNotification(std::move(message)));
+    deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Error, /*ime=*/false);
+  }
+}
+
+void ContinuousCaptionRunner::Poll() {
+  const bool finished = HasFinished();
+  if (!finished && capture_failed_->load(std::memory_order_acquire) && !failed_ && !stopped_) {
     Fail("continuous audio capture failed");
   }
-  if (capturing_) {
+  if (capturing_ && !finished) {
     DrainCapture(/*stopping=*/false);
   }
   DrainOutbox();
+  if (finished) {
+    FinishIfWorkerDone();
+  }
 }
 
 void ContinuousCaptionRunner::Shutdown() {
@@ -390,39 +398,38 @@ void ContinuousCaptionRunner::Fail(const std::string& reason) {
 
 void ContinuousCaptionRunner::WorkerMain() {
   const auto finish = vinput::MakeScopeExit([this] {
-    binding_.reset();
+    deps_.create_asr_session = nullptr;
     done_.store(true, std::memory_order_release);
     if (deps_.wake_owner) {
       deps_.wake_owner();
     }
   });
-  std::string error;
-  if (!binding_ || binding_->Prepare(&error)) {
-    ProcessQueue();
-  } else if (!stopping_.load(std::memory_order_acquire)) {
-    PostError(std::move(error));
-  }
-}
-
-void ContinuousCaptionRunner::ProcessQueue() {
   while (auto utt = PopNextUtterance()) {
     if (stopping_.load(std::memory_order_acquire)) {
       break;
     }
-    active_work_.store(true, std::memory_order_release);
-    try {
-      ProcessUtterance(std::move(*utt));
-    } catch (const std::exception& e) {
-      if (!stopping_.load(std::memory_order_acquire)) {
-        PostError(e.what());
-      }
-    } catch (...) {
-      if (!stopping_.load(std::memory_order_acquire)) {
-        PostError({});
-      }
+    if (!RunUtterance(std::move(*utt))) {
+      break;
     }
-    active_work_.store(false, std::memory_order_release);
   }
+}
+
+bool ContinuousCaptionRunner::RunUtterance(Utterance utt) {
+  active_work_.store(true, std::memory_order_release);
+  const auto clear_active =
+      vinput::MakeScopeExit([this] { active_work_.store(false, std::memory_order_release); });
+  try {
+    return ProcessUtterance(std::move(utt));
+  } catch (const std::exception& e) {
+    if (!stopping_.load(std::memory_order_acquire)) {
+      PostError(e.what());
+    }
+  } catch (...) {
+    if (!stopping_.load(std::memory_order_acquire)) {
+      PostError({});
+    }
+  }
+  return true;
 }
 
 std::optional<ContinuousCaptionRunner::Utterance> ContinuousCaptionRunner::PopNextUtterance() {
@@ -478,9 +485,23 @@ ContinuousCaptionRunner::RecognizeUtterance(const std::shared_ptr<asr::Recogniti
   return FinishRecognition(*session, std::move(pcm), mode, settings_.asr.normalizeAudio);
 }
 
-void ContinuousCaptionRunner::ProcessUtterance(Utterance utt) {
+bool ContinuousCaptionRunner::HandleSessionOpenError(
+    const vinput::daemon::asr::SessionOpenError& err) {
+  const std::string message =
+      err.message.empty() ? _("Failed to start recognition session.") : err.message;
+  if (err.kind == vinput::daemon::asr::SessionOpenErrorKind::BackendLoadFailed) {
+    if (!stopping_.load(std::memory_order_acquire)) {
+      terminal_error_ = message;
+    }
+    return false;
+  }
+  PostError(message);
+  return true;
+}
+
+bool ContinuousCaptionRunner::ProcessUtterance(Utterance utt) {
   if (stopping_.load(std::memory_order_acquire)) {
-    return;
+    return true;
   }
   const auto range = vinput::client::AudioTimeRange{.start_ms = utt.start_ms, .end_ms = utt.end_ms};
   // Pad confirmed short utterances for backends enforcing a minimum input size
@@ -490,42 +511,39 @@ void ContinuousCaptionRunner::ProcessUtterance(Utterance utt) {
   }
   vinput::audio::ApplyGainI16(utt.pcm, static_cast<float>(settings_.asr.inputGain));
 
-  vinput::daemon::asr::BackendDescriptor descriptor;
-  std::string error;
-  std::shared_ptr<vinput::daemon::asr::RecognitionSession> session;
-  if (binding_) {
-    session = binding_->CreateSession(&descriptor, &error);
-  } else if (deps_.create_asr_session) {
-    session = deps_.create_asr_session(settings_, &descriptor, &error, {});
+  if (!deps_.create_asr_session) {
+    PostError(_("Failed to start recognition session."));
+    return true;
   }
-  if (!session) {
-    PostError(error.empty() ? _("Failed to start recognition session.") : error);
-    return;
+  auto opened = deps_.create_asr_session({});
+  if (!opened) {
+    return HandleSessionOpenError(opened.error());
   }
   if (stopping_.load(std::memory_order_acquire)) {
-    session->Cancel();
-    session.reset();
-    return;
+    opened->session->Cancel();
+    return true;
   }
 
-  auto result =
-      RecognizeUtterance(session, descriptor.capabilities.audio_delivery_mode, std::move(utt.pcm));
+  std::shared_ptr<vinput::daemon::asr::RecognitionSession> session = std::move(opened->session);
+  auto result = RecognizeUtterance(session, opened->descriptor.capabilities.audio_delivery_mode,
+                                   std::move(utt.pcm));
   session.reset();
 
   if (stopping_.load(std::memory_order_acquire)) {
-    return;
+    return true;
   }
   if (!result) {
     PostError(std::move(result.error()));
-    return;
+    return true;
   }
   if (result->text.empty()) {
-    return;
+    return true;
   }
   if (!utt.token_timing_valid) {
     result->tokens.clear();
   }
   CommitFinalText(std::move(*result), range);
+  return true;
 }
 
 void ContinuousCaptionRunner::CommitFinalText(FinalTranscript transcript,

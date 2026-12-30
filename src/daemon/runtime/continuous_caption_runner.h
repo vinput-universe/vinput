@@ -23,7 +23,6 @@
 #include "common/utils/expected.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
-#include "daemon/asr/runtime/recognition_session_manager.h"
 #include "daemon/audio/audio_input_source.h"
 #include "daemon/runtime/continuous_caption_gate.h"
 #include "daemon/runtime/lane_event_sink.h"
@@ -34,9 +33,7 @@ namespace vinput::daemon::runtime {
 
 struct ContinuousCaptionDependencies {
   using ConfigLoader = std::function<CoreConfig()>;
-  using AsrSessionFactory = std::function<std::unique_ptr<vinput::daemon::asr::RecognitionSession>(
-      const CoreConfig& settings, vinput::daemon::asr::BackendDescriptor* descriptor,
-      std::string* error, const std::function<void()>& wake_callback)>;
+  using AsrSessionFactory = vinput::daemon::asr::AsrSessionFactory;
   using PostprocessRunner = std::function<RecognitionPipelineResult(
       const PostprocessRequest& request, const CoreConfig& settings,
       const std::function<void()>& on_enter_postprocessing, const std::atomic<bool>* cancel_flag)>;
@@ -65,8 +62,7 @@ public:
   ContinuousCaptionRunner(ContinuousCaptionRunner&&) = delete;
   ContinuousCaptionRunner& operator=(ContinuousCaptionRunner&&) = delete;
 
-  bool Start(const vinput::client::StartCommand& command, bool start_paused,
-             std::unique_ptr<asr::SelectedAsr> selected = nullptr);
+  bool Start(const vinput::client::StartCommand& command, bool start_paused);
   void SetPaused(bool paused);
   void RequestStop(std::string scene);
   void RequestCancel();
@@ -107,8 +103,6 @@ private:
   };
   using OutboxEvent = std::variant<ResultEvent, StatusEvent, NotificationEvent>;
 
-  void Configure(const vinput::client::StartCommand& command,
-                 std::unique_ptr<asr::SelectedAsr> selected);
   bool BeginCapture();
   void StopCaptureAndFlush();
   void DrainCapture(bool stopping);
@@ -116,15 +110,17 @@ private:
   void CloseQueue();
   void PostOutbox(OutboxEvent event);
   void DrainOutbox();
+  void FinishIfWorkerDone();
   void Fail(const std::string& reason);
 
   void WorkerMain();
-  void ProcessQueue();
+  bool RunUtterance(Utterance utt);
   std::optional<Utterance> PopNextUtterance();
   vinput::Expected<FinalTranscript>
   RecognizeUtterance(const std::shared_ptr<asr::RecognitionSession>& session,
                      asr::AudioDeliveryMode mode, std::vector<int16_t> pcm);
-  void ProcessUtterance(Utterance utt);
+  bool HandleSessionOpenError(const vinput::daemon::asr::SessionOpenError& err);
+  bool ProcessUtterance(Utterance utt);
   void CommitFinalText(FinalTranscript transcript, const vinput::client::AudioTimeRange& range);
   void PostError(std::string message);
   void EmitNotifications(const std::vector<std::string>& errors);
@@ -132,7 +128,6 @@ private:
   ContinuousCaptionDependencies deps_;
   vinput::client::StartCommand command_;
   CoreConfig settings_;
-  std::shared_ptr<asr::RecognitionSessionManager::Binding> binding_;
   std::optional<ContinuousCaptionGate> segmenter_;
   CaptureClock clock_;
   int64_t offered_samples_ = 0;
@@ -144,6 +139,7 @@ private:
   bool stopped_ = false;
   bool failed_ = false;
   std::optional<std::string> stop_scene_;
+  std::optional<std::string> terminal_error_;
 
   std::mutex queue_mutex_;
   std::condition_variable queue_cv_;

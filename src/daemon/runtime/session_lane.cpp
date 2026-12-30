@@ -35,7 +35,6 @@
 #include "common/utils/unique_fd.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
-#include "daemon/asr/runtime/recognition_session_manager.h"
 #include "daemon/audio/audio_input_source.h"
 #include "daemon/audio/audio_utils.h"
 #include "daemon/notify/desktop_notification_sender.h"
@@ -174,7 +173,7 @@ DbusService::MethodResult
 SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
                    const std::string& capture_device, const std::string& default_scene_id,
                    std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override,
-                   std::unique_ptr<asr::SelectedAsr> selected) {
+                   std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override) {
   if (auto rejected = CheckWorkerAdmission()) {
     return std::move(*rejected);
   }
@@ -185,10 +184,15 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
   }
 
   CoreConfig settings;
-  if (selected) {
-    settings = std::move(selected->settings);
-  } else if (deps_.load_config) {
-    settings = deps_.load_config();
+  SessionLaneDependencies::AsrSessionFactory create_asr_session;
+  if (asr_override) {
+    settings = std::move(asr_override->settings);
+    create_asr_session = std::move(asr_override->create_session);
+  } else {
+    if (deps_.load_config) {
+      settings = deps_.load_config();
+    }
+    create_asr_session = deps_.create_asr_session;
   }
   const std::uint64_t session_id = ++next_session_id_;
   const TimePoint start_at = Clock::now();
@@ -218,18 +222,16 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
   attempt_.is_command = is_command;
   attempt_.selected_text = selected_text;
   attempt_.default_scene_id = default_scene_id;
-  if (selected) {
-    attempt_.binding = std::move(selected->binding);
-  }
-  attempt_.settings = settings;
+  attempt_.create_asr_session = create_asr_session;
+  attempt_.settings = std::move(settings);
   attempt_.warn_on_clipped_head = (audio_source_override == nullptr) && deps_.warn_on_clipped_head;
   attempt_.audio_source = std::move(audio_source_override);
   attempt_.start_received_at = start_at;
   attempt_.connect_returned_at = Clock::now();
   phase_ = LanePhase::Starting;
 
-  if (ime && settings.global.duckOutputWhileRecording && deps_.output_ducker != nullptr) {
-    deps_.output_ducker->Duck(settings.global.duckOutputVolume);
+  if (ime && attempt_.settings.global.duckOutputWhileRecording && deps_.output_ducker != nullptr) {
+    deps_.output_ducker->Duck(attempt_.settings.global.duckOutputVolume);
     attempt_.ducked = true;
   }
 
@@ -237,8 +239,8 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
     deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Starting, ime);
   }
 
-  SubmitWorkerTask(CreateAsrSessionTask{
-      .session_id = session_id, .settings = std::move(settings), .binding = attempt_.binding});
+  SubmitWorkerTask(CreateAsrSessionTask{.session_id = session_id,
+                                        .create_asr_session = std::move(create_asr_session)});
   return DbusService::MethodResult::Success();
 }
 
@@ -1093,11 +1095,15 @@ void SessionLane::ExecuteCreateAsrSession(const CreateAsrSessionTask& task) {
   vinput::daemon::asr::BackendDescriptor descriptor;
   std::string error;
   std::shared_ptr<vinput::daemon::asr::RecognitionSession> session;
-  if (task.binding || deps_.create_asr_session) {
+  if (task.create_asr_session) {
     try {
-      const auto wake = [this] { PostInboxEvent(WakeOnlyEvent{}); };
-      session = task.binding ? task.binding->CreateSession(&descriptor, &error, wake)
-                             : deps_.create_asr_session(task.settings, &descriptor, &error, wake);
+      auto opened = task.create_asr_session([this] { PostInboxEvent(WakeOnlyEvent{}); });
+      if (opened) {
+        session = std::move(opened->session);
+        descriptor = std::move(opened->descriptor);
+      } else {
+        error = std::move(opened.error().message);
+      }
     } catch (const std::exception& e) {
       session.reset();
       error = e.what();

@@ -22,7 +22,6 @@
 
 #include "common/asr/model_manager.h"
 #include "common/asr/recognition_result.h"
-#include "common/asr/selection.h"
 #include "common/client/client_command.h"
 #include "common/client/client_event.h"
 #include "common/client/client_manager.h"
@@ -166,12 +165,9 @@ void PopulateDefaultOptions(LaneSupervisorOptions& options,
     options.load_config = LoadNormalizedConfig;
   }
   if (!options.create_asr_session && recognition_manager != nullptr) {
-    options.create_asr_session =
-        [recognition_manager](const CoreConfig& settings,
-                              vinput::daemon::asr::BackendDescriptor* descriptor,
-                              std::string* error, const std::function<void()>& wake_callback) {
-          return recognition_manager->CreateSession(settings, descriptor, error, wake_callback);
-        };
+    options.create_asr_session = [recognition_manager](const std::function<void()>& wake_callback) {
+      return recognition_manager->OpenSession(wake_callback);
+    };
   }
   if (!options.run_postprocess && pipeline != nullptr) {
     options.run_postprocess = [pipeline](const PostprocessRequest& request,
@@ -545,40 +541,43 @@ void LaneSupervisor::DrainClientCommands() {
   }
 }
 
-std::unique_ptr<asr::SelectedAsr>
+std::optional<vinput::daemon::asr::SessionAsrOverride>
 LaneSupervisor::SelectAsr(std::string_view client_id, const vinput::client::StartCommand& command) {
-  auto settings = options_.load_config();
-  const ModelManager models;
-  auto selected = vinput::asr::ApplySelection(settings, command.asr, models);
-  if (!selected || recognition_manager_ == nullptr) {
-    const std::string error =
-        selected ? _("ASR session factory is not configured.") : std::move(selected).error();
-    VLOG_WARN("client ASR selection rejected: {}", error);
-    if (command.ime || client_id.empty()) {
-      primary_sink_->OnStatusChanged(vinput::dbus::Status::Error, command.ime);
-    } else {
-      const auto status =
-          vinput::client::SerializeStatusEvent(vinput::dbus::kStatusError, command.ime);
-      options_.client_send_to(client_id, status);
+  std::string error;
+  if (recognition_manager_ == nullptr) {
+    error = _("ASR session factory is not configured.");
+  } else {
+    const ModelManager models;
+    auto selected =
+        recognition_manager_->SelectSession(options_.load_config(), command.asr, models);
+    if (selected) {
+      return std::move(*selected);
     }
-    if (dbus_ != nullptr) {
-      dbus_->EmitDesktopNotification(vinput::daemon::notify::MakeDaemonErrorNotification(error));
-    }
-    return nullptr;
+    error = std::move(selected).error();
   }
-  auto binding = recognition_manager_->BindBackend(settings);
-  return std::make_unique<asr::SelectedAsr>(std::move(settings), std::move(binding));
+  VLOG_WARN("client ASR selection rejected: {}", error);
+  if (command.ime || client_id.empty()) {
+    primary_sink_->OnStatusChanged(vinput::dbus::Status::Error, command.ime);
+  } else {
+    const auto status =
+        vinput::client::SerializeStatusEvent(vinput::dbus::kStatusError, command.ime);
+    options_.client_send_to(client_id, status);
+  }
+  if (dbus_ != nullptr) {
+    dbus_->EmitDesktopNotification(vinput::daemon::notify::MakeDaemonErrorNotification(error));
+  }
+  return std::nullopt;
 }
 
-void LaneSupervisor::DispatchCommandToLane(SessionLane& lane,
-                                           const vinput::client::ClientCommand& command,
-                                           std::unique_ptr<asr::SelectedAsr> selected) {
+void LaneSupervisor::DispatchCommandToLane(
+    SessionLane& lane, const vinput::client::ClientCommand& command,
+    std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override) {
   const auto result = std::visit(
       Overloaded{
-          [&lane, &selected](const vinput::client::StartCommand& cmd) {
+          [&lane, &asr_override](const vinput::client::StartCommand& cmd) {
             const bool is_command = (cmd.mode == "command");
             return lane.Start(cmd.ime, is_command, cmd.selected_text, cmd.capture_device, {},
-                              nullptr, std::move(selected));
+                              nullptr, std::move(asr_override));
           },
           [&lane](const vinput::client::StopCommand& cmd) { return lane.Stop(cmd.ime, cmd.scene); },
           [&lane](const vinput::client::CancelCommand& cmd) {
@@ -614,17 +613,17 @@ bool LaneSupervisor::DispatchImmediateInject(std::string_view client_id,
 
 void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
                                            const vinput::client::ClientCommand& command) {
-  std::unique_ptr<asr::SelectedAsr> selected;
+  std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override;
   const auto* start = std::get_if<vinput::client::StartCommand>(&command);
   if (start != nullptr && !start->asr.empty()) {
-    selected = SelectAsr(client_id, *start);
-    if (!selected) {
+    asr_override = SelectAsr(client_id, *start);
+    if (!asr_override) {
       return;
     }
   }
   if (start != nullptr && start->continuous) {
     if (!start->ime && !client_id.empty()) {
-      StartContinuousRunner(client_id, *start, std::move(selected));
+      StartContinuousRunner(client_id, *start, std::move(asr_override));
     }
     return;
   }
@@ -634,7 +633,7 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
     return;
   }
   if (primary) {
-    DispatchCommandToLane(*primary_lane_, command, std::move(selected));
+    DispatchCommandToLane(*primary_lane_, command, std::move(asr_override));
     return;
   }
 
@@ -643,7 +642,7 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
   }
 
   if (auto* managed = GetOrCreateHeadlessLane(client_id)) {
-    DispatchCommandToLane(*managed->lane, command, std::move(selected));
+    DispatchCommandToLane(*managed->lane, command, std::move(asr_override));
   }
 }
 
@@ -706,18 +705,24 @@ bool LaneSupervisor::CanStartContinuousRunner(std::string_view client_id) {
   if (existing == continuous_runners_.end()) {
     return true;
   }
-  if (!existing->second || !existing->second->runner || !existing->second->runner->IsStopped() ||
-      !existing->second->runner->HasFinished()) {
+  if (!existing->second || !existing->second->runner) {
+    continuous_runners_.erase(existing);
+    return true;
+  }
+  if (!existing->second->runner->HasFinished()) {
     return false;
   }
   existing->second->runner->Poll();
+  if (!existing->second->runner->IsStopped()) {
+    return false;
+  }
   continuous_runners_.erase(existing);
   return true;
 }
 
-void LaneSupervisor::StartContinuousRunner(std::string_view client_id,
-                                           const vinput::client::StartCommand& command,
-                                           std::unique_ptr<asr::SelectedAsr> selected) {
+void LaneSupervisor::StartContinuousRunner(
+    std::string_view client_id, const vinput::client::StartCommand& command,
+    std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override) {
   if (!CanStartContinuousRunner(client_id)) {
     VLOG_WARN("continuous start ignored for '{}': previous runner is still active", client_id);
     return;
@@ -739,18 +744,23 @@ void LaneSupervisor::StartContinuousRunner(std::string_view client_id,
   }
   capture->SetNotifyFd(notify_fd_.Get());
 
+  auto load_config = asr_override
+                         ? [settings = std::move(asr_override->settings)] { return settings; }
+                         : options_.load_config;
+  auto create_asr_session =
+      asr_override ? std::move(asr_override->create_session) : options_.create_asr_session;
   auto sink = std::make_unique<HeadlessClientSink>(key, dbus_, options_.client_send_to);
   auto runner = std::make_unique<ContinuousCaptionRunner>(ContinuousCaptionDependencies{
       .capture = std::move(capture),
       .event_sink = sink.get(),
-      .load_config = options_.load_config,
-      .create_asr_session = options_.create_asr_session,
+      .load_config = std::move(load_config),
+      .create_asr_session = std::move(create_asr_session),
       .run_postprocess = options_.run_postprocess,
       .vad_model_path = options_.vad_model_path,
       .wake_owner = [fd = notify_fd_.Get()] { vinput::file::SignalEventFd(fd); },
   });
 
-  if (runner->Start(command, /*start_paused=*/!primary_lane_->IsIdle(), std::move(selected))) {
+  if (runner->Start(command, /*start_paused=*/!primary_lane_->IsIdle())) {
     auto managed = std::make_unique<ManagedContinuousRunner>();
     managed->sink = std::move(sink);
     managed->runner = std::move(runner);

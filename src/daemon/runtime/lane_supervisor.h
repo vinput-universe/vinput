@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "common/dbus/dbus_interface.h"
 #include "common/utils/unique_fd.h"
 
+#include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/runtime/recognition_session_manager.h"
 #include "daemon/audio/audio_input_source.h"
 #include "daemon/audio/output_ducker.h"
@@ -124,17 +126,18 @@ private:
                                const vinput::client::ClientCommand& command, bool primary);
   void DispatchClientCommand(std::string_view client_id,
                              const vinput::client::ClientCommand& command);
-  std::unique_ptr<asr::SelectedAsr> SelectAsr(std::string_view client_id,
-                                              const vinput::client::StartCommand& command);
-  static void DispatchCommandToLane(SessionLane& lane, const vinput::client::ClientCommand& command,
-                                    std::unique_ptr<asr::SelectedAsr> selected = nullptr);
+  std::optional<vinput::daemon::asr::SessionAsrOverride>
+  SelectAsr(std::string_view client_id, const vinput::client::StartCommand& command);
+  static void DispatchCommandToLane(
+      SessionLane& lane, const vinput::client::ClientCommand& command,
+      std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override = std::nullopt);
   ManagedLane* GetOrCreateHeadlessLane(std::string_view client_id);
   bool DispatchContinuousCommand(std::string_view client_id,
                                  const vinput::client::ClientCommand& command);
   bool CanStartContinuousRunner(std::string_view client_id);
   void StartContinuousRunner(std::string_view client_id,
                              const vinput::client::StartCommand& command,
-                             std::unique_ptr<asr::SelectedAsr> selected);
+                             std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override);
   void PollContinuousRunners();
   void RetireContinuousRunner(
       std::map<std::string, std::unique_ptr<ManagedContinuousRunner>, std::less<>>::iterator it);
