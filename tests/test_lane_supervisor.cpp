@@ -1518,7 +1518,8 @@ void TestContinuousLazyLoadCancelAndRetry() {
 
   // Cancel before any utterance never triggers backend loading.
   send(start);
-  TEST_ASSERT(mic != nullptr && mic->IsRecording());
+  TEST_ASSERT(mic != nullptr);
+  TEST_ASSERT(mic->IsRecording());
   send(R"({"type":"cancel","ime":false})");
   WaitUntilHeadlessLaneCount(supervisor, 0);
   TEST_ASSERT(open_calls.load() == 0);
@@ -1526,22 +1527,19 @@ void TestContinuousLazyLoadCancelAndRetry() {
   // BackendLoadFailed terminates the continuous session; retry succeeds once the worker exits.
   send(start);
   const int before_retry = capture_creations;
-  TEST_ASSERT(mic != nullptr && mic->IsRecording());
+  TEST_ASSERT(mic != nullptr);
+  TEST_ASSERT(mic->IsRecording());
   mic->PushSamples(voice);
   mic->PushSamples(silence);
-  for (int i = 0; i < 200 && !load_failed_returned.load(std::memory_order_acquire); ++i) {
-    supervisor.FlushDeferredActions();
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
-  TEST_ASSERT(load_failed_returned.load(std::memory_order_acquire));
+  wait([&] { return load_failed_returned.load(std::memory_order_acquire); });
   mode.store(1, std::memory_order_release);
   for (int i = 0; i < 200 && capture_creations == before_retry; ++i) {
     send(start);
-    if (capture_creations == before_retry) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  TEST_ASSERT(capture_creations == before_retry + 1 && mic != nullptr && mic->IsRecording());
+  TEST_ASSERT(capture_creations == before_retry + 1);
+  TEST_ASSERT(mic != nullptr);
+  TEST_ASSERT(mic->IsRecording());
   TEST_ASSERT(ContainsBroadcast(replies, R"("status":"error")"));
 
   // Transient open failure reports error but keeps continuous capture alive for the next utterance.
