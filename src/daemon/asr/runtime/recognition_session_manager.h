@@ -67,6 +67,8 @@ public:
 
   private:
     friend class RecognitionSessionManager;
+    Binding(std::function<std::shared_ptr<AsrBackend>(std::string*)> load,
+            std::shared_ptr<AsrBackend> backend);
     std::once_flag once_;
     std::function<std::shared_ptr<AsrBackend>(std::string*)> load_;
     std::shared_ptr<AsrBackend> backend_;

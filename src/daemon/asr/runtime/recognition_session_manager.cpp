@@ -71,6 +71,10 @@ std::string BuildRuntimeSignature(const CoreConfig& config) {
     provider_json["model"] = local->model;
     provider_json["hotwords_file"] = local->hotwordsFile;
     provider_json["vad_enabled"] = config.asr.vad.enabled;
+    provider_json["vad_threshold"] = config.asr.vad.threshold;
+    provider_json["vad_min_speech_duration"] = config.asr.vad.minSpeechDuration;
+    provider_json["vad_min_silence_duration"] = config.asr.vad.minSilenceDuration;
+    provider_json["vad_speech_pad_ms"] = config.asr.vad.speechPadMs;
     provider_json["non_streaming_preview_enabled"] = config.preview.nonStreaming.enabled;
     provider_json["non_streaming_preview_interval_ms"] = config.preview.nonStreaming.intervalMs;
     provider_json["non_streaming_preview_window_secs"] = config.preview.nonStreaming.windowSecs;
@@ -240,12 +244,13 @@ RecognitionSessionManager::BindBackend(CoreConfig settings) {
     return existing;
   }
 
-  auto binding = std::make_shared<Binding>();
+  std::shared_ptr<AsrBackend> backend;
+  std::function<std::shared_ptr<AsrBackend>(std::string*)> load;
   if (effective_backend_ && effective_backend_->signature == signature) {
-    binding->backend_ = effective_backend_->backend;
+    backend = effective_backend_->backend;
   } else {
-    binding->load_ = [settings = std::move(settings), bridge = notification_bridge_,
-                      sink = daemon_notification_sink_](std::string* error) {
+    load = [settings = std::move(settings), bridge = notification_bridge_,
+            sink = daemon_notification_sink_](std::string* error) {
       PreparedBackend prepared;
       if (!CreatePreparedBackend(settings, &prepared, error, bridge, sink)) {
         return std::shared_ptr<AsrBackend>{};
@@ -253,21 +258,27 @@ RecognitionSessionManager::BindBackend(CoreConfig settings) {
       return prepared.backend;
     };
   }
+  auto binding = std::shared_ptr<Binding>(new Binding(std::move(load), std::move(backend)));
   slot = binding;
   return binding;
 }
 
+RecognitionSessionManager::Binding::Binding(
+    std::function<std::shared_ptr<AsrBackend>(std::string*)> load,
+    std::shared_ptr<AsrBackend> backend)
+    : load_(std::move(load)), backend_(std::move(backend)) {}
+
 bool RecognitionSessionManager::Binding::Prepare(std::string* error) {
   std::call_once(once_, [this] {
-    auto load = std::move(load_);
-    if (load) {
-      try {
-        backend_ = load(&error_);
-      } catch (const std::exception& e) {
-        error_ = e.what();
-      } catch (...) {
-        error_ = _("Unknown error during processing.");
-      }
+    if (backend_) {
+      return;
+    }
+    try {
+      backend_ = load_(&error_);
+    } catch (const std::exception& e) {
+      error_ = e.what();
+    } catch (...) {
+      error_ = _("Unknown error during processing.");
     }
   });
   if (error != nullptr) {

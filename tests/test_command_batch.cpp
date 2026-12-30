@@ -56,6 +56,26 @@ void TestSessionBindings() {
   open(second);
   concurrent.join();
 
+  CoreConfig local = config;
+  LocalAsrProvider local_provider;
+  local_provider.id = "local";
+  local_provider.model = "model.sherpa.test";
+  local.asr.providers = {local_provider};
+  local.asr.activeProvider = local_provider.id;
+  auto previous = manager.BindBackend(local);
+  const auto expect_new = [&](auto change, const char* message) {
+    change(local);
+    auto next = manager.BindBackend(local);
+    ExpectTrue(next != previous, message);
+    previous = std::move(next);
+  };
+  expect_new([](CoreConfig& c) { c.asr.vad.threshold = 0.8; }, "VAD threshold changes binding");
+  expect_new([](CoreConfig& c) { c.asr.vad.minSpeechDuration = 0.4; },
+             "VAD minimum speech changes binding");
+  expect_new([](CoreConfig& c) { c.asr.vad.minSilenceDuration = 0.6; },
+             "VAD minimum silence changes binding");
+  expect_new([](CoreConfig& c) { c.asr.vad.speechPadMs = 200; },
+             "VAD speech padding changes binding");
   command.env["VINPUT_ASR_TOKEN_TIMESTAMPS"] = "true";
   config.asr.providers = {command};
   ExpectTrue(manager.BindBackend(config) != first, "New environment requires a new binding");

@@ -392,16 +392,18 @@ void ContinuousCaptionRunner::Fail(const std::string& reason) {
 }
 
 void ContinuousCaptionRunner::WorkerMain() {
+  const auto finish = vinput::MakeScopeExit([this] {
+    binding_.reset();
+    done_.store(true, std::memory_order_release);
+    if (deps_.wake_owner) {
+      deps_.wake_owner();
+    }
+  });
   std::string error;
   if (!binding_ || binding_->Prepare(&error)) {
     ProcessQueue();
   } else if (!stopping_.load(std::memory_order_acquire)) {
     PostError(std::move(error));
-  }
-  binding_.reset();
-  done_.store(true, std::memory_order_release);
-  if (deps_.wake_owner) {
-    deps_.wake_owner();
   }
 }
 
