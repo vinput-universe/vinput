@@ -1451,6 +1451,7 @@ void TestDualContinuousUnicastAndSceneInject() {
 void TestContinuousLazyLoadCancelAndRetry() {
   MockAudioInputSource primary;
   MockAudioInputSource* mic = nullptr;
+  int capture_creations = 0;
   std::atomic<int> open_calls{0};
   std::atomic<int> mode{0}; // 0: BackendLoadFailed, 1: Transient, 2: Ok
   std::atomic<bool> load_failed_returned{false};
@@ -1461,6 +1462,7 @@ void TestContinuousLazyLoadCancelAndRetry() {
   opts.client_is_running = [](std::string_view) { return true; };
   opts.vad_model_path.clear();
   opts.create_headless_capture = [&](std::string*) {
+    ++capture_creations;
     auto source = std::make_unique<MockAudioInputSource>();
     mic = source.get();
     return source;
@@ -1521,21 +1523,25 @@ void TestContinuousLazyLoadCancelAndRetry() {
   WaitUntilHeadlessLaneCount(supervisor, 0);
   TEST_ASSERT(open_calls.load() == 0);
 
-  // BackendLoadFailed terminates the continuous session; retry enqueued before Poll succeeds.
+  // BackendLoadFailed terminates the continuous session; retry succeeds once the worker exits.
   send(start);
-  auto* first_mic = mic;
-  first_mic->PushSamples(voice);
-  first_mic->PushSamples(silence);
+  const int before_retry = capture_creations;
+  TEST_ASSERT(mic != nullptr && mic->IsRecording());
+  mic->PushSamples(voice);
+  mic->PushSamples(silence);
   for (int i = 0; i < 200 && !load_failed_returned.load(std::memory_order_acquire); ++i) {
     supervisor.FlushDeferredActions();
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   TEST_ASSERT(load_failed_returned.load(std::memory_order_acquire));
-  // Wait briefly for WorkerMain's ScopeExit to publish done_ without polling yet.
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
   mode.store(1, std::memory_order_release);
-  send(start);
-  TEST_ASSERT(mic != nullptr && mic != first_mic && mic->IsRecording());
+  for (int i = 0; i < 200 && capture_creations == before_retry; ++i) {
+    send(start);
+    if (capture_creations == before_retry) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
+  TEST_ASSERT(capture_creations == before_retry + 1 && mic != nullptr && mic->IsRecording());
   TEST_ASSERT(ContainsBroadcast(replies, R"("status":"error")"));
 
   // Transient open failure reports error but keeps continuous capture alive for the next utterance.
