@@ -609,6 +609,7 @@ void RenderAvailableModelsJson(const std::vector<RemoteModelEntry>& remoteModels
         {"model_type", model.model_type()},
         {"language", model.language},
         {"supports_hotwords", model.supports_hotwords()},
+        {"supports_token_timestamps", model.supports_token_timestamps()},
         {"size_bytes", model.size_bytes},
         {"size", vinput::file::FormatFileSize(model.size_bytes)},
         {"status", isInstalled(model.id) ? "installed" : "available"},
@@ -622,8 +623,9 @@ void RenderAvailableModelsTable(const std::vector<RemoteModelEntry>& remoteModel
                                 const vinput::cli::ResourceDisplayMap& display_map,
                                 const std::function<bool(const std::string&)>& isInstalled,
                                 Formatter& fmt) {
-  const std::vector<std::string> headers = {_("ID"),   _("TITLE"),    _("TYPE"),  _("LANGUAGE"),
-                                            _("SIZE"), _("HOTWORDS"), _("STATUS")};
+  const std::vector<std::string> headers = {_("ID"),         _("TITLE"), _("TYPE"),
+                                            _("LANGUAGE"),   _("SIZE"),  _("HOTWORDS"),
+                                            _("TIMESTAMPS"), _("STATUS")};
   std::vector<std::vector<std::string>> rows;
   rows.reserve(remoteModels.size());
   for (const auto& model : remoteModels) {
@@ -631,6 +633,7 @@ void RenderAvailableModelsTable(const std::vector<RemoteModelEntry>& remoteModel
                     display_map.at(model.id).title, model.model_type(), model.language,
                     vinput::file::FormatFileSize(model.size_bytes),
                     model.supports_hotwords() ? _("yes") : _("no"),
+                    model.supports_token_timestamps() ? _("yes") : _("no"),
                     isInstalled(model.id) ? _("installed") : _("available")});
   }
   fmt.PrintTable(headers, rows);
@@ -656,6 +659,7 @@ void RenderInstalledModelsJson(const std::vector<ModelSummary>& models,
         {"model_type", model.model_type},
         {"language", model.language},
         {"supports_hotwords", model.supports_hotwords},
+        {"supports_token_timestamps", model.supports_token_timestamps},
         {"size_bytes", model.size_bytes},
         {"size", vinput::file::FormatFileSize(model.size_bytes)},
         {"status", status},
@@ -668,8 +672,9 @@ void RenderInstalledModelsJson(const std::vector<ModelSummary>& models,
 void RenderInstalledModelsTable(const std::vector<ModelSummary>& models,
                                 const vinput::cli::ResourceDisplayMap& installed_display_map,
                                 Formatter& fmt) {
-  const std::vector<std::string> headers = {_("ID"),   _("TITLE"),    _("TYPE"),  _("LANGUAGE"),
-                                            _("SIZE"), _("HOTWORDS"), _("STATUS")};
+  const std::vector<std::string> headers = {_("ID"),         _("TITLE"), _("TYPE"),
+                                            _("LANGUAGE"),   _("SIZE"),  _("HOTWORDS"),
+                                            _("TIMESTAMPS"), _("STATUS")};
   std::vector<std::vector<std::string>> rows;
   for (const auto& model : models) {
     std::string status = _("Installed");
@@ -683,7 +688,8 @@ void RenderInstalledModelsTable(const std::vector<ModelSummary>& models,
                     display_it == installed_display_map.end() ? model.id : display_it->second.title,
                     model.model_type, model.language,
                     vinput::file::FormatFileSize(model.size_bytes),
-                    model.supports_hotwords ? _("yes") : _("no"), status});
+                    model.supports_hotwords ? _("yes") : _("no"),
+                    model.supports_token_timestamps ? _("yes") : _("no"), status});
   }
   fmt.PrintTable(headers, rows);
 }
@@ -870,6 +876,7 @@ int RunAsrConfigModelInfo(const std::string& selector, Formatter& fmt, const Cli
   obj["family"] = info.family;
   obj["language"] = info.language;
   obj["supports_hotwords"] = info.supports_hotwords;
+  obj["supports_token_timestamps"] = info.supports_token_timestamps;
   obj["size_bytes"] = info.size_bytes;
   obj["recognizer"] = info.recognizer_config;
   obj["model"] = info.model_config;
@@ -888,6 +895,7 @@ int RunAsrConfigModelInfo(const std::string& selector, Formatter& fmt, const Cli
       {"family", info.family},
       {"language", info.language},
       {"supports_hotwords", info.supports_hotwords ? "true" : "false"},
+      {"supports_token_timestamps", info.supports_token_timestamps ? "true" : "false"},
       {"size_bytes", std::to_string(info.size_bytes)},
   };
   for (const auto& [key, value] : info.files) {
