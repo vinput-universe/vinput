@@ -2,6 +2,7 @@
 
 #include <condition_variable>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -55,6 +56,24 @@ public:
   std::unique_ptr<RecognitionSession>
   CreateSession(const CoreConfig& settings, BackendDescriptor* descriptor, std::string* error,
                 const std::function<void()>& wake_callback = {});
+  // Each explicit start holds a binding. The first worker prepares it, and
+  // overlapping starts with the same runtime signature share that work.
+  class Binding {
+  public:
+    bool Prepare(std::string* error);
+    std::unique_ptr<RecognitionSession>
+    CreateSession(BackendDescriptor* descriptor, std::string* error,
+                  const std::function<void()>& wake_callback = {});
+
+  private:
+    friend class RecognitionSessionManager;
+    std::once_flag once_;
+    std::function<std::shared_ptr<AsrBackend>(std::string*)> load_;
+    std::shared_ptr<AsrBackend> backend_;
+    std::string error_;
+  };
+
+  [[nodiscard]] std::shared_ptr<Binding> BindBackend(CoreConfig settings);
   ReloadSnapshot GetReloadSnapshot() const;
   void
   SetReloadResultCallback(std::function<void(bool success, const std::string& message)> callback);
@@ -63,7 +82,6 @@ public:
 private:
   struct PreparedBackend {
     std::shared_ptr<AsrBackend> backend;
-    BackendDescriptor descriptor;
     std::string provider_id;
     std::string model_id;
     std::string signature;
@@ -79,10 +97,6 @@ private:
                                  PreparedBackend* prepared, std::string* error,
                                  vinput::notify::NotificationBridge* notification_bridge = nullptr,
                                  vinput::notify::NotificationSink daemon_notification_sink = {});
-  bool CreateSessionFromEffectiveBackend(BackendDescriptor* descriptor,
-                                         std::unique_ptr<RecognitionSession>* session,
-                                         std::string* error,
-                                         const std::function<void()>& wake_callback);
   void EnsureReloadWorkerStarted();
   void ReloadWorkerMain();
   void ApplyPreparedBackendLocked(PreparedBackend prepared, bool sync_targets);
@@ -100,6 +114,7 @@ private:
   std::string target_model_id_;
   std::string target_backend_signature_;
   std::optional<PreparedBackend> effective_backend_;
+  std::map<std::string, std::weak_ptr<Binding>> bindings_;
   std::string last_reload_error_;
   vinput::notify::NotificationBridge* notification_bridge_ = nullptr;
   vinput::notify::NotificationSink daemon_notification_sink_;

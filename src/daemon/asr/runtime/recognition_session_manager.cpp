@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <glaze/json/json_t.hpp>
 #include <memory>
@@ -93,16 +94,18 @@ std::string ResolveBackendNotReadyError(std::string_view last_error, bool reload
   return _("ASR backend is not ready.");
 }
 
-void LogActiveBackend(const CoreConfig& config) {
-  BackendDescriptor descriptor;
-  std::string error;
-  if (!DescribeActiveBackend(config, &descriptor, &error)) {
-    VLOG_DEBUG("ASR provider=(missing)");
-    return;
+std::unique_ptr<RecognitionSession> OpenSession(const std::shared_ptr<AsrBackend>& backend,
+                                                BackendDescriptor* descriptor, std::string* error,
+                                                const std::function<void()>& wake_callback) {
+  const auto info = backend->Describe();
+  if (descriptor != nullptr) {
+    *descriptor = info;
   }
-
-  VLOG_DEBUG("ASR provider={} type={} backend={}", descriptor.provider_id, descriptor.provider_type,
-             descriptor.backend_id);
+  auto session = backend->CreateSession(error);
+  if (session && info.capabilities.audio_delivery_mode == AudioDeliveryMode::Chunked) {
+    return WrapChunkedSession(std::move(session), backend, wake_callback);
+  }
+  return session;
 }
 
 } // namespace
@@ -213,16 +216,73 @@ RecognitionSessionManager::CreateSession(const CoreConfig& settings, BackendDesc
                                          std::string* error,
                                          const std::function<void()>& wake_callback) {
   (void)settings;
+  std::shared_ptr<AsrBackend> backend;
+  {
+    const std::scoped_lock lock(state_mutex_);
+    if (!effective_backend_ || !effective_backend_->backend) {
+      if (error != nullptr) {
+        *error = ResolveBackendNotReadyError(last_reload_error_, reload_in_progress_);
+      }
+      return nullptr;
+    }
+    backend = effective_backend_->backend;
+  }
+  return OpenSession(backend, descriptor, error, wake_callback);
+}
 
-  std::unique_ptr<RecognitionSession> session;
-  if (!CreateSessionFromEffectiveBackend(descriptor, &session, error, wake_callback)) {
+std::shared_ptr<RecognitionSessionManager::Binding>
+RecognitionSessionManager::BindBackend(CoreConfig settings) {
+  const auto signature = BuildRuntimeSignature(settings);
+  const std::scoped_lock lock(state_mutex_);
+  std::erase_if(bindings_, [](const auto& item) { return item.second.expired(); });
+  auto& slot = bindings_[signature];
+  if (auto existing = slot.lock()) {
+    return existing;
+  }
+
+  auto binding = std::make_shared<Binding>();
+  if (effective_backend_ && effective_backend_->signature == signature) {
+    binding->backend_ = effective_backend_->backend;
+  } else {
+    binding->load_ = [settings = std::move(settings), bridge = notification_bridge_,
+                      sink = daemon_notification_sink_](std::string* error) {
+      PreparedBackend prepared;
+      if (!CreatePreparedBackend(settings, &prepared, error, bridge, sink)) {
+        return std::shared_ptr<AsrBackend>{};
+      }
+      return prepared.backend;
+    };
+  }
+  slot = binding;
+  return binding;
+}
+
+bool RecognitionSessionManager::Binding::Prepare(std::string* error) {
+  std::call_once(once_, [this] {
+    auto load = std::move(load_);
+    if (load) {
+      try {
+        backend_ = load(&error_);
+      } catch (const std::exception& e) {
+        error_ = e.what();
+      } catch (...) {
+        error_ = _("Unknown error during processing.");
+      }
+    }
+  });
+  if (error != nullptr) {
+    *error = error_;
+  }
+  return backend_ != nullptr;
+}
+
+std::unique_ptr<RecognitionSession>
+RecognitionSessionManager::Binding::CreateSession(BackendDescriptor* descriptor, std::string* error,
+                                                  const std::function<void()>& wake_callback) {
+  if (!Prepare(error)) {
     return nullptr;
   }
-
-  if (error != nullptr) {
-    error->clear();
-  }
-  return session;
+  return OpenSession(backend_, descriptor, error, wake_callback);
 }
 
 RecognitionSessionManager::ReloadSnapshot RecognitionSessionManager::GetReloadSnapshot() const {
@@ -263,6 +323,7 @@ void RecognitionSessionManager::Shutdown() {
 
   const std::scoped_lock lock(state_mutex_);
   ResetEffectiveBackendLocked();
+  bindings_.clear();
   target_provider_id_.clear();
   target_model_id_.clear();
   target_backend_signature_.clear();
@@ -280,7 +341,6 @@ bool RecognitionSessionManager::CreatePreparedBackend(
     return false;
   }
 
-  LogActiveBackend(settings);
   const auto prepare_started_at = std::chrono::steady_clock::now();
   std::string create_error;
   auto backend =
@@ -295,6 +355,8 @@ bool RecognitionSessionManager::CreatePreparedBackend(
   }
 
   const BackendDescriptor descriptor = backend->Describe();
+  VLOG_DEBUG("ASR provider={} type={} backend={}", descriptor.provider_id, descriptor.provider_type,
+             descriptor.backend_id);
 
   // Force backend preparation during startup so recording does not become the
   // hidden fallback path for expensive model load. Warmup() performs
@@ -312,7 +374,6 @@ bool RecognitionSessionManager::CreatePreparedBackend(
   VLOG_DEBUG("ASR backend prepared and warmed up in {} ms", prepare_elapsed_ms);
 
   prepared->backend = std::move(backend);
-  prepared->descriptor = descriptor;
   prepared->provider_id = descriptor.provider_id;
   prepared->model_id = CoreConfigView(settings).PreferredLocalModel();
   prepared->signature = BuildRuntimeSignature(settings);
@@ -362,49 +423,6 @@ bool RecognitionSessionManager::CreatePreparedBackendForReload(
     return false;
   }
   prepared->signature = signature;
-  return true;
-}
-
-bool RecognitionSessionManager::CreateSessionFromEffectiveBackend(
-    BackendDescriptor* descriptor, std::unique_ptr<RecognitionSession>* session, std::string* error,
-    const std::function<void()>& wake_callback) {
-  if (session == nullptr) {
-    if (error != nullptr) {
-      *error = _("Recognition session output is not available.");
-    }
-    return false;
-  }
-
-  std::shared_ptr<AsrBackend> backend;
-  bool chunked = false;
-  {
-    const std::scoped_lock lock(state_mutex_);
-    if (!effective_backend_.has_value() || !effective_backend_->backend) {
-      if (error != nullptr) {
-        *error = ResolveBackendNotReadyError(last_reload_error_, reload_in_progress_);
-      }
-      return false;
-    }
-
-    if (descriptor != nullptr) {
-      *descriptor = effective_backend_->descriptor;
-    }
-    chunked = effective_backend_->descriptor.capabilities.audio_delivery_mode ==
-              AudioDeliveryMode::Chunked;
-    backend = effective_backend_->backend;
-  }
-
-  auto backend_session = backend->CreateSession(error);
-  if (!backend_session) {
-    return false;
-  }
-
-  if (chunked) {
-    *session = WrapChunkedSession(std::move(backend_session), std::move(backend), wake_callback);
-    return true;
-  }
-
-  *session = std::move(backend_session);
   return true;
 }
 

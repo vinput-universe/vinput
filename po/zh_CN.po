@@ -1798,10 +1798,6 @@ msgstr "识别会话已取消。"
 msgid "Recognition session already finished."
 msgstr "识别会话已结束。"
 
-#: src/daemon/asr/runtime/recognition_session_manager.cpp:365
-msgid "Recognition session output is not available."
-msgstr "识别会话输出暂不可用。"
-
 #: src/daemon/asr/backends/command_streaming_backend.cpp:116
 msgid "Recognition session was cancelled."
 msgstr "识别会话已取消。"

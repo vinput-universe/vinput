@@ -1,8 +1,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "common/config/core_config_types.h"
@@ -10,6 +12,7 @@
 
 #include "daemon/asr/backends/command_batch_backend.h"
 #include "daemon/asr/runtime/recognition_contract.h"
+#include "daemon/asr/runtime/recognition_session_manager.h"
 
 #include "scoped_xdg_config.h"
 
@@ -20,6 +23,58 @@ void ExpectTrue(bool condition, const std::string& message) {
     std::cerr << "ExpectTrue failed: " << message << "\n";
     std::abort();
   }
+}
+
+void TestSessionBindings() {
+  using vinput::daemon::asr::BackendDescriptor;
+  using vinput::daemon::asr::RecognitionSessionManager;
+  RecognitionSessionManager manager;
+  CoreConfig config;
+  CommandAsrProvider command;
+  command.id = "primary";
+  command.command = "/bin/true";
+  config.asr.providers = {command};
+  config.asr.activeProvider = command.id;
+  std::string error;
+  ExpectTrue(manager.Initialize(config, &error), "Initialize primary backend");
+  const auto before = manager.GetReloadSnapshot();
+  auto primary = manager.BindBackend(config);
+
+  command.id = "secondary";
+  config.asr.providers = {command};
+  config.asr.activeProvider = command.id;
+  auto first = manager.BindBackend(config);
+  auto second = manager.BindBackend(config);
+  ExpectTrue(first == second && first != primary, "Share only matching selections");
+  const auto open = [](const auto& binding) {
+    BackendDescriptor descriptor;
+    std::string session_error;
+    auto session = binding->CreateSession(&descriptor, &session_error);
+    ExpectTrue(session && descriptor.provider_id == "secondary", "Open independent session");
+  };
+  std::thread concurrent([&] { open(first); });
+  open(second);
+  concurrent.join();
+
+  command.env["VINPUT_ASR_TOKEN_TIMESTAMPS"] = "true";
+  config.asr.providers = {command};
+  ExpectTrue(manager.BindBackend(config) != first, "New environment requires a new binding");
+  config.asr.providers.clear();
+  auto invalid = manager.BindBackend(config);
+  ExpectTrue(!invalid->Prepare(&error) && !error.empty(), "Report failed override");
+  BackendDescriptor descriptor;
+  auto session = manager.CreateSession(config, &descriptor, &error);
+  ExpectTrue(session && descriptor.provider_id == "primary", "Keep effective backend");
+  const auto after = manager.GetReloadSnapshot();
+  ExpectTrue(before.target_signature == after.target_signature &&
+                 before.effective_signature == after.effective_signature &&
+                 after.last_error.empty(),
+             "Overrides must leave global reload state alone");
+  std::weak_ptr<RecognitionSessionManager::Binding> weak = first;
+  first.reset();
+  open(second);
+  second.reset();
+  ExpectTrue(weak.expired(), "Drop bindings when their last owner exits");
 }
 
 void TestEmptyCommandRejected() {
@@ -251,6 +306,7 @@ void TestStderrLocalizedTitleFromCache() {
 
 int main() {
   std::cout << "Running command batch tests...\n";
+  TestSessionBindings();
   TestEmptyCommandRejected();
   TestNormalExecution();
   TestStderrPipedToNotificationBridge();
