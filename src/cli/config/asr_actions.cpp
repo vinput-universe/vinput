@@ -619,13 +619,15 @@ void RenderAvailableModelsJson(const std::vector<RemoteModelEntry>& remoteModels
   fmt.PrintJson(glz::json_t(std::move(arr)));
 }
 
+std::vector<std::string> ModelTableHeaders() {
+  return {_("ID"),   _("TITLE"),    _("TYPE"),       _("LANGUAGE"),
+          _("SIZE"), _("HOTWORDS"), _("TIMESTAMPS"), _("STATUS")};
+}
+
 void RenderAvailableModelsTable(const std::vector<RemoteModelEntry>& remoteModels,
                                 const vinput::cli::ResourceDisplayMap& display_map,
                                 const std::function<bool(const std::string&)>& isInstalled,
                                 Formatter& fmt) {
-  const std::vector<std::string> headers = {_("ID"),         _("TITLE"), _("TYPE"),
-                                            _("LANGUAGE"),   _("SIZE"),  _("HOTWORDS"),
-                                            _("TIMESTAMPS"), _("STATUS")};
   std::vector<std::vector<std::string>> rows;
   rows.reserve(remoteModels.size());
   for (const auto& model : remoteModels) {
@@ -636,7 +638,7 @@ void RenderAvailableModelsTable(const std::vector<RemoteModelEntry>& remoteModel
                     model.supports_token_timestamps() ? _("yes") : _("no"),
                     isInstalled(model.id) ? _("installed") : _("available")});
   }
-  fmt.PrintTable(headers, rows);
+  fmt.PrintTable(ModelTableHeaders(), rows);
 }
 
 void RenderInstalledModelsJson(const std::vector<ModelSummary>& models,
@@ -672,9 +674,6 @@ void RenderInstalledModelsJson(const std::vector<ModelSummary>& models,
 void RenderInstalledModelsTable(const std::vector<ModelSummary>& models,
                                 const vinput::cli::ResourceDisplayMap& installed_display_map,
                                 Formatter& fmt) {
-  const std::vector<std::string> headers = {_("ID"),         _("TITLE"), _("TYPE"),
-                                            _("LANGUAGE"),   _("SIZE"),  _("HOTWORDS"),
-                                            _("TIMESTAMPS"), _("STATUS")};
   std::vector<std::vector<std::string>> rows;
   for (const auto& model : models) {
     std::string status = _("Installed");
@@ -691,7 +690,7 @@ void RenderInstalledModelsTable(const std::vector<ModelSummary>& models,
                     model.supports_hotwords ? _("yes") : _("no"),
                     model.supports_token_timestamps ? _("yes") : _("no"), status});
   }
-  fmt.PrintTable(headers, rows);
+  fmt.PrintTable(ModelTableHeaders(), rows);
 }
 
 } // namespace
