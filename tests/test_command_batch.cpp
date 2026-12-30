@@ -5,7 +5,6 @@
 #include <span>
 #include <string>
 #include <thread>
-#include <utility>
 #include <vector>
 
 #include "common/asr/model_manager.h"
