@@ -235,28 +235,20 @@ void TestFinalJsonEmptyTextIsError() {
 }
 
 void TestNonFinalJsonFallsBackToPlainText() {
-  bool ok = false;
-  std::string error;
-  const auto partial_events =
-      RunBatchScript("test-batch-non-final-json",
-                     R"(printf '%s\n' '{"type":"partial","text":"hello"}')", &ok, &error);
-  ExpectTrue(ok && error.empty(), "Non-final JSON must succeed via plain-text fallback");
-  ExpectTrue(!partial_events.empty() &&
-                 partial_events[0].kind == vinput::daemon::asr::RecognitionEventKind::FinalText &&
-                 partial_events[0].text == R"({"type":"partial","text":"hello"})" &&
-                 partial_events[0].tokens.empty(),
-             "Non-final JSON must be delivered verbatim as plain text");
-
-  const auto non_string_text_events =
-      RunBatchScript("test-batch-non-string-final-text",
-                     R"(printf '%s\n' '{"type":"final","text":123}')", &ok, &error);
-  ExpectTrue(ok && error.empty(), "Non-string final.text must fall back to plain text");
-  ExpectTrue(!non_string_text_events.empty() &&
-                 non_string_text_events[0].kind ==
-                     vinput::daemon::asr::RecognitionEventKind::FinalText &&
-                 non_string_text_events[0].text == R"({"type":"final","text":123})" &&
-                 non_string_text_events[0].tokens.empty(),
-             "Non-string final.text JSON must be delivered verbatim as plain text");
+  for (const std::string text :
+       {R"({"type":"partial","text":"hello"})", R"({"type":"final","text":123})",
+        R"({"type":"final","text":"first"} trailing text)",
+        R"({"type":"final","text":"first"}{"type":"final","text":"second"})"}) {
+    bool ok = false;
+    std::string error;
+    const auto events =
+        RunBatchScript("test-batch-fallback", "printf '  %s  ' '" + text + "'", &ok, &error);
+    ExpectTrue(ok && error.empty(), "Plain-text fallback must succeed: " + text);
+    ExpectTrue(events.size() == 2 &&
+                   events[0].kind == vinput::daemon::asr::RecognitionEventKind::FinalText &&
+                   events[0].text == text && events[0].tokens.empty(),
+               "Only a single valid final event may replace the original output: " + text);
+  }
 }
 
 void TestStderrPipedToNotificationBridge() {

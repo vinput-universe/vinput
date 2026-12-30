@@ -1,8 +1,9 @@
 #include "daemon/asr/backends/command_batch_backend.h"
 
 #include <cstdint>
+#include <glaze/core/opts.hpp>
+#include <glaze/core/read.hpp>
 #include <glaze/json/json_t.hpp>
-#include <glaze/json/read.hpp>
 #include <memory>
 #include <span>
 #include <string>
@@ -38,39 +39,31 @@ vinput::process::CommandSpec BuildCommandSpec(const CommandAsrProvider& provider
 
 RecognitionEvent ParseBatchStdout(std::string_view stdout_text) {
   const std::string_view trimmed = vinput::str::Trim(stdout_text);
-  if (trimmed.empty()) {
+  glz::json_t payload;
+  // A JSON prefix followed by more output is still a plain-text transcript.
+  constexpr glz::opts strict{.force_conformance = uint8_t{1}};
+  const std::string* raw = nullptr;
+  if (trimmed.starts_with('{') && !bool(glz::read<strict>(payload, trimmed)) &&
+      vinput::json::String(payload, "type") == "final") {
+    const auto* node = vinput::json::Find(payload, "text");
+    raw = node == nullptr ? nullptr : node->get_if<std::string>();
+  }
+  const auto text = raw == nullptr ? trimmed : vinput::str::Trim(*raw);
+  if (text.empty()) {
     return {.kind = RecognitionEventKind::Error,
             .text = {},
             .error = _("Command ASR provider returned no text."),
             .tokens = {}};
   }
 
-  glz::json_t payload;
-  if (!bool(glz::read_json(payload, trimmed)) && payload.is_object()) {
-    const auto* type_node = vinput::json::Find(payload, "type");
-    const auto* text_node = vinput::json::Find(payload, "text");
-    if (type_node != nullptr && type_node->is_string() &&
-        type_node->get<std::string>() == "final" && text_node != nullptr &&
-        text_node->is_string()) {
-      const std::string& raw_text = text_node->get<std::string>();
-      std::string text(vinput::str::Trim(raw_text));
-      if (text.empty()) {
-        return {.kind = RecognitionEventKind::Error,
-                .text = {},
-                .error = _("Command ASR provider returned no text."),
-                .tokens = {}};
-      }
-      return {.kind = RecognitionEventKind::FinalText,
-              .text = std::move(text),
-              .error = {},
-              .tokens = ReadFinalTokens(payload, raw_text)};
-    }
+  RecognitionEvent event{.kind = RecognitionEventKind::FinalText,
+                         .text = std::string(text),
+                         .error = {},
+                         .tokens = {}};
+  if (raw != nullptr) {
+    event.tokens = ReadFinalTokens(payload, *raw);
   }
-
-  return {.kind = RecognitionEventKind::FinalText,
-          .text = std::string(trimmed),
-          .error = {},
-          .tokens = {}};
+  return event;
 }
 
 RecognitionEvent BuildResultEvent(const vinput::process::CommandResult& command_result,
