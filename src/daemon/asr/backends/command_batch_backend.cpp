@@ -1,6 +1,8 @@
 #include "daemon/asr/backends/command_batch_backend.h"
 
 #include <cstdint>
+#include <glaze/json/json_t.hpp>
+#include <glaze/json/read.hpp>
 #include <memory>
 #include <span>
 #include <string>
@@ -10,6 +12,7 @@
 
 #include "common/config/core_config_types.h"
 #include "common/i18n.h"
+#include "common/json/json_access.h"
 #include "common/notify/notification_bridge.h"
 #include "common/registry/registry_i18n.h"
 #include "common/utils/debug_log.h"
@@ -17,6 +20,7 @@
 #include "common/utils/string_utils.h"
 
 #include "daemon/asr/backends/command_backend_factory.h"
+#include "daemon/asr/backends/command_final_tokens.h"
 #include "daemon/asr/runtime/recognition_contract.h"
 
 namespace vinput::daemon::asr {
@@ -30,6 +34,43 @@ vinput::process::CommandSpec BuildCommandSpec(const CommandAsrProvider& provider
   spec.env = provider.env;
   spec.timeout_ms = provider.timeoutMs;
   return spec;
+}
+
+RecognitionEvent ParseBatchStdout(std::string_view stdout_text) {
+  const std::string_view trimmed = vinput::str::Trim(stdout_text);
+  if (trimmed.empty()) {
+    return {.kind = RecognitionEventKind::Error,
+            .text = {},
+            .error = _("Command ASR provider returned no text."),
+            .tokens = {}};
+  }
+
+  glz::json_t payload;
+  if (!bool(glz::read_json(payload, trimmed)) && payload.is_object()) {
+    const auto* type_node = vinput::json::Find(payload, "type");
+    const auto* text_node = vinput::json::Find(payload, "text");
+    if (type_node != nullptr && type_node->is_string() &&
+        type_node->get<std::string>() == "final" && text_node != nullptr &&
+        text_node->is_string()) {
+      const std::string& raw_text = text_node->get<std::string>();
+      std::string text(vinput::str::Trim(raw_text));
+      if (text.empty()) {
+        return {.kind = RecognitionEventKind::Error,
+                .text = {},
+                .error = _("Command ASR provider returned no text."),
+                .tokens = {}};
+      }
+      return {.kind = RecognitionEventKind::FinalText,
+              .text = std::move(text),
+              .error = {},
+              .tokens = ReadFinalTokens(payload, raw_text)};
+    }
+  }
+
+  return {.kind = RecognitionEventKind::FinalText,
+          .text = std::string(trimmed),
+          .error = {},
+          .tokens = {}};
 }
 
 RecognitionEvent BuildResultEvent(const vinput::process::CommandResult& command_result,
@@ -54,15 +95,7 @@ RecognitionEvent BuildResultEvent(const vinput::process::CommandResult& command_
             .error = _("Command ASR provider exited abnormally."),
             .tokens = {}};
   }
-  std::string text = std::string(vinput::str::Trim(command_result.stdout_text));
-  if (text.empty()) {
-    return {.kind = RecognitionEventKind::Error,
-            .text = {},
-            .error = _("Command ASR provider returned no text."),
-            .tokens = {}};
-  }
-  return {
-      .kind = RecognitionEventKind::FinalText, .text = std::move(text), .error = {}, .tokens = {}};
+  return ParseBatchStdout(command_result.stdout_text);
 }
 
 class CommandBatchSession : public RecognitionSession {
