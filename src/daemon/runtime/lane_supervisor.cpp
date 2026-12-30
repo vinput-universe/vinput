@@ -858,6 +858,25 @@ void LaneSupervisor::ReapRetiredContinuousRunners() {
   });
 }
 
+void LaneSupervisor::RetireLane(std::unique_ptr<ManagedLane> managed) {
+  if (!managed) {
+    return;
+  }
+  if (managed->lane) {
+    managed->lane->RequestShutdown();
+    if (!managed->lane->HasFinished()) {
+      retired_lanes_.push_back(std::move(managed));
+      return;
+    }
+  }
+}
+
+void LaneSupervisor::ReapRetiredLanes() {
+  std::erase_if(retired_lanes_, [](const auto& managed) {
+    return !managed || !managed->lane || managed->lane->HasFinished();
+  });
+}
+
 void LaneSupervisor::ReclaimIdleStreamLanes() {
   std::vector<std::string> to_reclaim;
   for (const auto& [id, managed] : stream_lanes_) {
@@ -890,6 +909,7 @@ void LaneSupervisor::FlushDeferredActions() {
   }
 
   ReapRetiredContinuousRunners();
+  ReapRetiredLanes();
   ReclaimIdleStreamLanes();
 }
 
@@ -914,16 +934,14 @@ void LaneSupervisor::ReclaimLane(std::string_view client_id) {
     RetireContinuousRunner(it);
   }
   if (const auto it = headless_lanes_.find(client_id); it != headless_lanes_.end()) {
-    if (it->second && it->second->lane) {
-      it->second->lane->Shutdown();
-    }
+    auto managed = std::move(it->second);
     headless_lanes_.erase(it);
+    RetireLane(std::move(managed));
   }
   if (const auto it = stream_lanes_.find(client_id); it != stream_lanes_.end()) {
-    if (it->second && it->second->lane) {
-      it->second->lane->Shutdown();
-    }
+    auto managed = std::move(it->second);
     stream_lanes_.erase(it);
+    RetireLane(std::move(managed));
   }
 }
 
@@ -948,6 +966,13 @@ void LaneSupervisor::Shutdown() {
     }
   }
   headless_lanes_.clear();
+
+  for (auto& managed : retired_lanes_) {
+    if (managed && managed->lane) {
+      managed->lane->Shutdown();
+    }
+  }
+  retired_lanes_.clear();
 
   ShutdownContinuousRunners();
 

@@ -100,6 +100,7 @@ private:
 
   struct ManagedLane {
     std::string client_id;
+    // Declared before lane so lane is destroyed (and joined) before sink and capture.
     std::unique_ptr<vinput::daemon::audio::AudioInputSource> owned_capture;
     std::unique_ptr<LaneEventSink> sink;
     std::unique_ptr<SessionLane> lane;
@@ -145,6 +146,8 @@ private:
       std::map<std::string, std::unique_ptr<ManagedContinuousRunner>, std::less<>>::iterator it);
   void ReapRetiredContinuousRunners();
   void ShutdownContinuousRunners();
+  void RetireLane(std::unique_ptr<ManagedLane> managed);
+  void ReapRetiredLanes();
   void ReclaimIdleStreamLanes();
 
   DbusService* dbus_ = nullptr;
@@ -163,6 +166,7 @@ private:
   std::map<std::string, std::unique_ptr<ManagedContinuousRunner>, std::less<>> continuous_runners_;
   std::vector<std::unique_ptr<ManagedContinuousRunner>> retired_continuous_runners_;
   std::map<std::string, std::unique_ptr<ManagedLane>, std::less<>> stream_lanes_;
+  std::vector<std::unique_ptr<ManagedLane>> retired_lanes_;
 
   std::mutex command_mutex_;
   std::deque<QueuedClientCommand> command_queue_;

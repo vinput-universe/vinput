@@ -31,6 +31,7 @@
 #include "common/dbus/dbus_interface.h"
 #include "common/i18n.h"
 #include "common/utils/debug_log.h"
+#include "common/utils/scope_guard.h"
 #include "common/utils/time_utils.h"
 #include "common/utils/unique_fd.h"
 
@@ -1024,7 +1025,13 @@ void SessionLane::EnsureWorkerStarted() {
   if (worker_state_ != WorkerState::Stopped) {
     return;
   }
-  worker_ = std::thread([this] { WorkerMain(); });
+  worker_finished_.store(false, std::memory_order_release);
+  try {
+    worker_ = std::thread([this] { WorkerMain(); });
+  } catch (...) {
+    worker_finished_.store(true, std::memory_order_release);
+    throw;
+  }
   worker_state_ = WorkerState::Idle;
 }
 
@@ -1064,6 +1071,10 @@ std::optional<SessionLane::WorkerTask> SessionLane::PopNextWorkerTask() {
 }
 
 void SessionLane::WorkerMain() {
+  const auto finish = vinput::MakeScopeExit([this] {
+    worker_finished_.store(true, std::memory_order_release);
+    WakeMainThread();
+  });
   while (auto task = PopNextWorkerTask()) {
     if (auto* create_task = std::get_if<CreateAsrSessionTask>(&*task)) {
       ExecuteCreateAsrSession(*create_task);
@@ -1122,15 +1133,20 @@ void SessionLane::ExecuteCreateAsrSession(const CreateAsrSessionTask& task) {
     error = _("ASR session factory is not configured.");
   }
 
+  bool shutting_down = false;
   {
     const std::scoped_lock lock(worker_mutex_);
     if (worker_state_ == WorkerState::ShuttingDown) {
-      if (session) {
-        session->Cancel();
-      }
-      return;
+      shutting_down = true;
+    } else {
+      worker_state_ = WorkerState::Idle;
     }
-    worker_state_ = WorkerState::Idle;
+  }
+  if (shutting_down) {
+    if (session) {
+      session->Cancel();
+    }
+    return;
   }
 
   PostInboxEvent(AsrSessionReadyEvent{
@@ -1190,13 +1206,19 @@ void SessionLane::ExecuteProcessOrder(ProcessOrderTask task) {
   }
   task.session.reset();
 
+  bool shutting_down = false;
   {
     const std::scoped_lock lock(worker_mutex_);
     in_flight_session_.reset();
     in_flight_cancel_flag_.reset();
-    if (worker_state_ != WorkerState::ShuttingDown) {
+    if (worker_state_ == WorkerState::ShuttingDown) {
+      shutting_down = true;
+    } else {
       worker_state_ = WorkerState::Idle;
     }
+  }
+  if (shutting_down) {
+    return;
   }
 
   PostInboxEvent(WorkerCompletedEvent{
@@ -1239,7 +1261,11 @@ void SessionLane::AbortActiveAttempt() {
   TransitionToIdle(true);
 }
 
-void SessionLane::Shutdown() {
+bool SessionLane::HasFinished() const noexcept {
+  return worker_finished_.load(std::memory_order_acquire);
+}
+
+void SessionLane::RequestShutdown() {
   std::shared_ptr<vinput::daemon::asr::RecognitionSession> in_flight_session;
   std::shared_ptr<std::atomic<bool>> in_flight_cancel;
   {
@@ -1260,8 +1286,10 @@ void SessionLane::Shutdown() {
   }
   RestoreDuckerIfNeeded();
   if (attempt_.asr_session) {
-    attempt_.asr_session->Cancel();
-    attempt_.asr_session.reset();
+    RetireSession(std::move(attempt_.asr_session));
+  }
+  if (attempt_.cancel_flag) {
+    attempt_.cancel_flag->store(true, std::memory_order_release);
   }
   if (in_flight_cancel) {
     in_flight_cancel->store(true, std::memory_order_release);
@@ -1271,6 +1299,13 @@ void SessionLane::Shutdown() {
   }
 
   worker_cv_.notify_all();
+  audio_buffer_.Clear();
+  attempt_.audio_source.reset();
+  phase_ = LanePhase::Idle;
+}
+
+void SessionLane::Shutdown() {
+  RequestShutdown();
   if (worker_.joinable()) {
     worker_.join();
   }
@@ -1284,7 +1319,6 @@ void SessionLane::Shutdown() {
   }
   discarded_inbox.clear();
   retired_sessions_.clear();
-  audio_buffer_.Clear();
   attempt_ = ActiveAttempt{};
   phase_ = LanePhase::Idle;
 }

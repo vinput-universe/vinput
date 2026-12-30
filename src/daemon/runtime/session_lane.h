@@ -110,6 +110,9 @@ public:
   // without shutting down the lane's worker thread.
   void AbortActiveAttempt();
 
+  // Requests worker shutdown and aborts active capture/session without joining.
+  void RequestShutdown();
+  [[nodiscard]] bool HasFinished() const noexcept;
   void Shutdown();
 
 private:
@@ -305,6 +308,7 @@ private:
   std::shared_ptr<vinput::daemon::asr::RecognitionSession> in_flight_session_;
   std::shared_ptr<std::atomic<bool>> in_flight_cancel_flag_;
   WorkerState worker_state_ = WorkerState::Stopped;
+  std::atomic<bool> worker_finished_{true};
   std::thread worker_;
 };
 

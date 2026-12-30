@@ -1652,6 +1652,107 @@ void TestInvalidAsrDoesNotCorruptBusySessions() {
   TEST_ASSERT(ContainsBroadcast(broadcasts, R"("status":"error")"));
 }
 
+void TestReclaimHeadlessLaneDefersBlockedCreateSession() {
+  class TrackedSource final : public MockAudioInputSource {
+  public:
+    explicit TrackedSource(std::atomic<bool>& destroyed) : destroyed_(destroyed) {}
+    TrackedSource(const TrackedSource&) = delete;
+    TrackedSource& operator=(const TrackedSource&) = delete;
+    TrackedSource(TrackedSource&&) = delete;
+    TrackedSource& operator=(TrackedSource&&) = delete;
+    ~TrackedSource() override { destroyed_.store(true, std::memory_order_release); }
+
+  private:
+    std::atomic<bool>& destroyed_;
+  };
+
+  MockAudioInputSource primary;
+  MockAudioInputSource* slow_mic = nullptr;
+  std::atomic<bool> destroyed{false};
+  std::mutex gate_mutex;
+  std::condition_variable gate_cv;
+  bool create_entered = false;
+  bool release_create = false;
+  std::atomic<int> calls{0};
+  std::vector<std::string> broadcasts;
+  std::vector<std::string> slow_replies;
+
+  LaneSupervisorOptions opts;
+  opts.load_config = [] { return MakeConfig(false); };
+  opts.client_is_running = [](std::string_view) { return true; };
+  opts.vad_model_path.clear();
+  opts.create_headless_capture = [&](std::string*) {
+    auto source = std::make_unique<TrackedSource>(destroyed);
+    slow_mic = source.get();
+    return source;
+  };
+  opts.create_asr_session = [&](const std::function<void()>&) {
+    if (++calls == 1) {
+      {
+        const std::scoped_lock lock(gate_mutex);
+        create_entered = true;
+      }
+      gate_cv.notify_all();
+      std::unique_lock<std::mutex> lock(gate_mutex);
+      gate_cv.wait(lock, [&] { return release_create; });
+      return MakeOpenedSession(std::make_unique<FakeSession>("slow"), AudioDeliveryMode::Buffered);
+    }
+    return MakeOpenedSession(std::make_unique<FakeSession>("fast"), AudioDeliveryMode::Buffered);
+  };
+  opts.run_postprocess = [](const PostprocessRequest& req, const CoreConfig&,
+                            const std::function<void()>&, const std::atomic<bool>*) {
+    RecognitionPipelineResult result;
+    result.payload.commitText = req.text;
+    return result;
+  };
+  opts.client_broadcast = [&](std::string_view line) { broadcasts.emplace_back(line); };
+  opts.client_send_to = [&](std::string_view id, std::string_view line) {
+    if (id == "slow-client") {
+      slow_replies.emplace_back(line);
+    }
+    return true;
+  };
+
+  LaneSupervisor supervisor(&primary, nullptr, nullptr, nullptr, std::move(opts));
+  supervisor.EnqueueClientLine("slow-client", R"({"type":"start","ime":false})");
+  supervisor.FlushDeferredActions();
+  TEST_ASSERT(slow_mic != nullptr && slow_mic->IsRecording());
+  {
+    std::unique_lock<std::mutex> lock(gate_mutex);
+    TEST_ASSERT(gate_cv.wait_for(lock, std::chrono::seconds(5), [&] { return create_entered; }));
+  }
+
+  // Reclaim must return immediately without joining the blocked model-loading worker.
+  slow_replies.clear();
+  supervisor.ReclaimLane("slow-client");
+  TEST_ASSERT(supervisor.HeadlessLaneCount() == 0);
+  TEST_ASSERT(!slow_mic->IsRecording());
+  TEST_ASSERT(!destroyed.load(std::memory_order_acquire));
+
+  // Primary IME continues working while the retired headless worker is still blocked.
+  TEST_ASSERT(supervisor.StartRecording().ok);
+  primary.PushSamples(std::vector<int16_t>(16000, 2048));
+  TEST_ASSERT(supervisor.StopRecording("").ok);
+  for (int i = 0; i < 200 && !ContainsBroadcast(broadcasts, "fast"); ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(ContainsBroadcast(broadcasts, "fast"));
+
+  // Once the retired worker finishes, FlushDeferredActions reaps the lane and capture.
+  {
+    const std::scoped_lock lock(gate_mutex);
+    release_create = true;
+  }
+  gate_cv.notify_all();
+  for (int i = 0; i < 200 && !destroyed.load(std::memory_order_acquire); ++i) {
+    supervisor.FlushDeferredActions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_ASSERT(destroyed.load(std::memory_order_acquire));
+  TEST_ASSERT(slow_replies.empty());
+}
+
 } // namespace
 
 int main() {
@@ -1659,6 +1760,7 @@ int main() {
   TestClientAsrSelection();
   TestContinuousLazyLoadCancelAndRetry();
   TestInvalidAsrDoesNotCorruptBusySessions();
+  TestReclaimHeadlessLaneDefersBlockedCreateSession();
   TestContinuousHeadless(AudioDeliveryMode::Buffered);
   TestContinuousHeadless(AudioDeliveryMode::Chunked);
   TestContinuousDroppedTokenTiming();
