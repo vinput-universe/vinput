@@ -376,12 +376,18 @@ void TestSupportsTokenTimestampsMetadata() {
 
   const fs::path bad_type_dir = temp.path / "sherpa" / "badts";
   fs::create_directories(bad_type_dir);
+  WriteFile(bad_type_dir / "tokens.txt", "<blk> 0\n");
+  WriteFile(bad_type_dir / "encoder.onnx", "fake-onnx-weights");
   WriteFile(bad_type_dir / "vinput-model.json",
             R"json({
   "backend": "sherpa-offline",
   "runtime": "offline",
   "family": "transducer",
-  "supports_token_timestamps": "yes"
+  "supports_token_timestamps": "yes",
+  "model": {
+    "tokens": "tokens.txt",
+    "transducer": {"encoder": "encoder.onnx"}
+  }
 })json");
 
   const ModelManager timed_mgr(temp.path.string(), "model.sherpa.timed");
@@ -389,16 +395,22 @@ void TestSupportsTokenTimestampsMetadata() {
   TEST_ASSERT(info.has_value());
   TEST_ASSERT(info->supports_token_timestamps);
 
-  const ModelManager manager(temp.path.string());
-  const auto detailed = manager.ListDetailed("");
+  const ModelManager manager(temp.path.string(), "model.sherpa.badts");
+  TEST_ASSERT(manager.Validate(manager.GetModelId()).has_value());
+  const auto bad_info = manager.GetModelInfo();
+  TEST_ASSERT(bad_info.has_value());
+  TEST_ASSERT(!bad_info->supports_token_timestamps);
+
+  const auto detailed = manager.ListDetailed(manager.GetModelId());
   TEST_ASSERT(detailed.size() == 2);
   for (const auto& summary : detailed) {
     if (summary.id == "model.sherpa.timed") {
       TEST_ASSERT(summary.state == ModelState::Installed);
       TEST_ASSERT(summary.supports_token_timestamps);
     } else {
-      TEST_ASSERT(summary.id == "model.sherpa.badts");
-      TEST_ASSERT(summary.state == ModelState::Broken);
+      TEST_ASSERT(summary.id == manager.GetModelId());
+      TEST_ASSERT(summary.state == ModelState::Active);
+      TEST_ASSERT(!summary.supports_token_timestamps);
     }
   }
 
