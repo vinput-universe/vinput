@@ -25,6 +25,7 @@
 #include "common/utils/unique_fd.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
+#include "daemon/asr/runtime/recognition_session_manager.h"
 #include "daemon/audio/audio_input_source.h"
 #include "daemon/audio/output_ducker.h"
 #include "daemon/runtime/audio_recording_buffer.h"
@@ -83,7 +84,8 @@ public:
   DbusService::MethodResult
   Start(bool ime, bool is_command, const std::string& selected_text = {},
         const std::string& capture_device = {}, const std::string& default_scene_id = {},
-        std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override = nullptr);
+        std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override = nullptr,
+        std::unique_ptr<asr::SelectedAsr> selected = nullptr);
   DbusService::MethodResult Stop(bool ime, const std::string& scene_id);
   DbusService::MethodResult Cancel(bool ime, bool commit_raw_text);
   DbusService::MethodResult InjectText(bool ime, vinput::client::InjectStage stage,
@@ -144,6 +146,7 @@ private:
     std::string selected_text;
     std::string default_scene_id;
     CoreConfig settings;
+    std::shared_ptr<asr::RecognitionSessionManager::Binding> binding;
     std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source;
     bool warn_on_clipped_head = false;
     bool ducked = false;
@@ -216,6 +219,7 @@ private:
   struct CreateAsrSessionTask {
     std::uint64_t session_id = 0;
     CoreConfig settings;
+    std::shared_ptr<asr::RecognitionSessionManager::Binding> binding;
   };
 
   struct PreviewTask {

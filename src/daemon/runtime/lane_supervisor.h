@@ -120,16 +120,21 @@ private:
   DbusService::MethodResult StartHeadlessStream(vinput::file::UniqueFd fd,
                                                 const std::string& scene_id);
   void DrainClientCommands();
+  bool DispatchImmediateInject(std::string_view client_id,
+                               const vinput::client::ClientCommand& command, bool primary);
   void DispatchClientCommand(std::string_view client_id,
                              const vinput::client::ClientCommand& command);
-  static void DispatchCommandToLane(SessionLane& lane,
-                                    const vinput::client::ClientCommand& command);
+  std::unique_ptr<asr::SelectedAsr> SelectAsr(std::string_view client_id,
+                                              const vinput::client::StartCommand& command);
+  static void DispatchCommandToLane(SessionLane& lane, const vinput::client::ClientCommand& command,
+                                    std::unique_ptr<asr::SelectedAsr> selected = nullptr);
   ManagedLane* GetOrCreateHeadlessLane(std::string_view client_id);
   bool DispatchContinuousCommand(std::string_view client_id,
                                  const vinput::client::ClientCommand& command);
   bool CanStartContinuousRunner(std::string_view client_id);
   void StartContinuousRunner(std::string_view client_id,
-                             const vinput::client::StartCommand& command);
+                             const vinput::client::StartCommand& command,
+                             std::unique_ptr<asr::SelectedAsr> selected);
   void PollContinuousRunners();
   void RetireContinuousRunner(
       std::map<std::string, std::unique_ptr<ManagedContinuousRunner>, std::less<>>::iterator it);

@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "common/asr/recognition_result.h"
+#include "common/asr/selection.h"
 #include "common/client/client_command.h"
 #include "common/client/client_event.h"
 #include "common/client/client_manager.h"
@@ -543,13 +544,35 @@ void LaneSupervisor::DrainClientCommands() {
   }
 }
 
+std::unique_ptr<asr::SelectedAsr>
+LaneSupervisor::SelectAsr(std::string_view client_id, const vinput::client::StartCommand& command) {
+  auto settings = options_.load_config();
+  auto selected = vinput::asr::ApplySelection(settings, command.asr);
+  if (!selected || recognition_manager_ == nullptr) {
+    const std::string error =
+        selected ? _("ASR session factory is not configured.") : std::move(selected).error();
+    VLOG_WARN("client ASR selection rejected: {}", error);
+    const auto status =
+        vinput::client::SerializeStatusEvent(vinput::dbus::kStatusError, command.ime);
+    options_.client_send_to(client_id, status);
+    if (dbus_ != nullptr) {
+      dbus_->EmitDesktopNotification(vinput::daemon::notify::MakeDaemonErrorNotification(error));
+    }
+    return nullptr;
+  }
+  auto binding = recognition_manager_->BindBackend(settings);
+  return std::make_unique<asr::SelectedAsr>(std::move(settings), std::move(binding));
+}
+
 void LaneSupervisor::DispatchCommandToLane(SessionLane& lane,
-                                           const vinput::client::ClientCommand& command) {
+                                           const vinput::client::ClientCommand& command,
+                                           std::unique_ptr<asr::SelectedAsr> selected) {
   const auto result = std::visit(
       Overloaded{
-          [&lane](const vinput::client::StartCommand& cmd) {
+          [&lane, &selected](const vinput::client::StartCommand& cmd) {
             const bool is_command = (cmd.mode == "command");
-            return lane.Start(cmd.ime, is_command, cmd.selected_text, cmd.capture_device);
+            return lane.Start(cmd.ime, is_command, cmd.selected_text, cmd.capture_device, {},
+                              nullptr, std::move(selected));
           },
           [&lane](const vinput::client::StopCommand& cmd) { return lane.Stop(cmd.ime, cmd.scene); },
           [&lane](const vinput::client::CancelCommand& cmd) {
@@ -565,29 +588,47 @@ void LaneSupervisor::DispatchCommandToLane(SessionLane& lane,
   }
 }
 
-void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
-                                           const vinput::client::ClientCommand& command) {
-  const bool is_ime = std::visit([](const auto& cmd) { return cmd.ime; }, command);
-  if (is_ime || client_id.empty()) {
-    if (const auto* start = std::get_if<vinput::client::StartCommand>(&command);
-        start != nullptr && start->continuous) {
-      return;
-    }
-    // Stateless injections belong to the desktop, never to a pipe's private StreamEvent feed.
-    const auto* inject = std::get_if<vinput::client::InjectCommand>(&command);
-    if (inject != nullptr && SessionLane::IsImmediateInject(inject->stage, inject->scene)) {
-      const PrimaryImeSink::ScopedSuppressStreamMirror suppress(*primary_sink_);
-      DispatchCommandToLane(*primary_lane_, command);
-      return;
-    }
-    DispatchCommandToLane(*primary_lane_, command);
-    return;
+bool LaneSupervisor::DispatchImmediateInject(std::string_view client_id,
+                                             const vinput::client::ClientCommand& command,
+                                             bool primary) {
+  const auto* inject = std::get_if<vinput::client::InjectCommand>(&command);
+  if (inject == nullptr || !SessionLane::IsImmediateInject(inject->stage, inject->scene)) {
+    return false;
   }
-
-  if (const auto* inject = std::get_if<vinput::client::InjectCommand>(&command);
-      inject != nullptr && SessionLane::IsImmediateInject(inject->stage, inject->scene)) {
+  if (primary) {
+    // Stateless injections must not reach a pipe's private StreamEvent feed.
+    const PrimaryImeSink::ScopedSuppressStreamMirror suppress(*primary_sink_);
+    DispatchCommandToLane(*primary_lane_, command);
+  } else {
     HeadlessClientSink sink(std::string(client_id), dbus_, options_.client_send_to);
     sink.EmitImmediateText(inject->stage, inject->text, /*ime=*/false);
+  }
+  return true;
+}
+
+void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
+                                           const vinput::client::ClientCommand& command) {
+  std::unique_ptr<asr::SelectedAsr> selected;
+  const auto* start = std::get_if<vinput::client::StartCommand>(&command);
+  if (start != nullptr && !start->asr.empty()) {
+    selected = SelectAsr(client_id, *start);
+    if (!selected) {
+      return;
+    }
+  }
+  if (start != nullptr && start->continuous) {
+    if (!start->ime && !client_id.empty()) {
+      StartContinuousRunner(client_id, *start, std::move(selected));
+    }
+    return;
+  }
+  const bool is_ime = std::visit([](const auto& cmd) { return cmd.ime; }, command);
+  const bool primary = is_ime || client_id.empty();
+  if (DispatchImmediateInject(client_id, command, primary)) {
+    return;
+  }
+  if (primary) {
+    DispatchCommandToLane(*primary_lane_, command, std::move(selected));
     return;
   }
 
@@ -596,7 +637,7 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
   }
 
   if (auto* managed = GetOrCreateHeadlessLane(client_id)) {
-    DispatchCommandToLane(*managed->lane, command);
+    DispatchCommandToLane(*managed->lane, command, std::move(selected));
   }
 }
 
@@ -629,11 +670,6 @@ LaneSupervisor::ManagedLane* LaneSupervisor::GetOrCreateHeadlessLane(std::string
 
 bool LaneSupervisor::DispatchContinuousCommand(std::string_view client_id,
                                                const vinput::client::ClientCommand& command) {
-  if (const auto* start = std::get_if<vinput::client::StartCommand>(&command);
-      start != nullptr && start->continuous) {
-    StartContinuousRunner(client_id, *start);
-    return true;
-  }
   const auto it = continuous_runners_.find(client_id);
   if (it == continuous_runners_.end()) {
     return false;
@@ -674,7 +710,8 @@ bool LaneSupervisor::CanStartContinuousRunner(std::string_view client_id) {
 }
 
 void LaneSupervisor::StartContinuousRunner(std::string_view client_id,
-                                           const vinput::client::StartCommand& command) {
+                                           const vinput::client::StartCommand& command,
+                                           std::unique_ptr<asr::SelectedAsr> selected) {
   if (!CanStartContinuousRunner(client_id)) {
     VLOG_WARN("continuous start ignored for '{}': previous runner is still active", client_id);
     return;
@@ -707,7 +744,7 @@ void LaneSupervisor::StartContinuousRunner(std::string_view client_id,
       .wake_owner = [fd = notify_fd_.Get()] { vinput::file::SignalEventFd(fd); },
   });
 
-  if (runner->Start(command, /*start_paused=*/!primary_lane_->IsIdle())) {
+  if (runner->Start(command, /*start_paused=*/!primary_lane_->IsIdle(), std::move(selected))) {
     auto managed = std::make_unique<ManagedContinuousRunner>();
     managed->sink = std::move(sink);
     managed->runner = std::move(runner);

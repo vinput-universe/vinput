@@ -122,4 +122,10 @@ private:
   std::function<void(bool success, const std::string& message)> reload_result_callback_;
 };
 
+// A start owns its configuration snapshot even when other starts share the backend.
+struct SelectedAsr {
+  CoreConfig settings;
+  std::shared_ptr<RecognitionSessionManager::Binding> binding;
+};
+
 } // namespace vinput::daemon::asr

@@ -709,6 +709,98 @@ void TestPrimaryImeStatusAndClientBroadcastSequence() {
   }
 }
 
+void TestClientAsrSelection() {
+  CoreConfig config = MakeConfig(false);
+  CommandAsrProvider primary;
+  primary.id = "primary";
+  primary.command = "/bin/sh";
+  primary.args = {"-c", "cat >/dev/null && echo primary-result"};
+  primary.timeoutMs = 5000;
+  auto override_provider = primary;
+  override_provider.id = "provider.captions.batch";
+  override_provider.args.back() = "cat >/dev/null && echo original-result";
+  config.asr.activeProvider = primary.id;
+  config.asr.providers = {primary, override_provider};
+  RecognitionSessionManager manager;
+  std::string error;
+  TEST_ASSERT(manager.Initialize(config, &error));
+
+  MockAudioInputSource ime;
+  MockAudioInputSource* mic = nullptr;
+  std::vector<std::string> broadcasts;
+  std::vector<std::string> replies;
+  LaneSupervisorOptions opts;
+  opts.load_config = [&] { return config; };
+  opts.client_is_running = [](std::string_view) { return true; };
+  opts.vad_model_path.clear();
+  opts.create_headless_capture = [&](std::string*) {
+    auto source = std::make_unique<MockAudioInputSource>();
+    mic = source.get();
+    return source;
+  };
+  opts.client_broadcast = [&](std::string_view line) { broadcasts.emplace_back(line); };
+  opts.client_send_to = [&](std::string_view id, std::string_view line) {
+    TEST_ASSERT(id == "client");
+    replies.emplace_back(line);
+    return true;
+  };
+  opts.run_postprocess = [](const PostprocessRequest& req, const CoreConfig&,
+                            const std::function<void()>&, const std::atomic<bool>*) {
+    RecognitionPipelineResult result;
+    result.payload.commitText = req.text;
+    return result;
+  };
+  LaneSupervisor supervisor(&ime, nullptr, &manager, nullptr, std::move(opts));
+  const auto send = [&](std::string_view line) {
+    supervisor.EnqueueClientLine("client", line);
+    supervisor.FlushDeferredActions();
+  };
+  const auto wait = [&](const auto& ready) {
+    for (int i = 0; i < 500 && !ready(); ++i) {
+      supervisor.FlushDeferredActions();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    TEST_ASSERT(ready());
+  };
+  send(R"({"type":"start","ime":false,"asr":"missing"})");
+  send(R"({"type":"start","ime":false,"continuous":true,"asr":"missing"})");
+  send(R"({"type":"start","asr":"missing"})");
+  TEST_ASSERT(!mic && !ime.IsRecording() && broadcasts.empty());
+  TEST_ASSERT(replies.size() == 3 && ContainsBroadcast(replies, R"("status":"error")"));
+
+  const std::vector<int16_t> voice(16000, 2048);
+  const std::vector<int16_t> silence(19200, 0);
+  send(R"({"type":"start","ime":false,"continuous":true,"asr":"provider.captions.batch"})");
+  TEST_ASSERT(mic && mic->IsRecording());
+  for (int i = 0; i < 2; ++i) {
+    replies.clear();
+    mic->PushSamples(voice);
+    mic->PushSamples(silence);
+    wait([&] { return ContainsBroadcast(replies, "original-result"); });
+    override_provider.args.back() = "cat >/dev/null && echo updated-result";
+    config.asr.providers = {primary, override_provider};
+  }
+  send(R"({"type":"stop","ime":false})");
+  WaitUntilHeadlessLaneCount(supervisor, 0);
+  send(R"({"type":"start","ime":false,"asr":"provider.captions.batch"})");
+  TEST_ASSERT(mic && mic->IsRecording());
+  mic->PushSamples(voice);
+  send(R"({"type":"stop","ime":false})");
+  wait([&] { return ContainsBroadcast(replies, "updated-result"); });
+
+  const auto dictate = [&](std::string_view start, std::string_view text) {
+    broadcasts.clear();
+    send(start);
+    TEST_ASSERT(ime.IsRecording());
+    ime.PushSamples(voice);
+    send(R"({"type":"stop"})");
+    wait([&] { return ContainsBroadcast(broadcasts, text); });
+  };
+  dictate(R"({"type":"start","asr":"provider.captions.batch"})", "updated-result");
+  dictate(R"({"type":"start","asr":""})", "primary-result");
+  TEST_ASSERT(manager.GetReloadSnapshot().effective_provider_id == primary.id);
+}
+
 void TestContinuousHeadless(AudioDeliveryMode delivery) {
   MockAudioInputSource primary;
   MockAudioInputSource* mic = nullptr;
@@ -1356,6 +1448,7 @@ void TestDualContinuousUnicastAndSceneInject() {
 
 int main() {
   std::printf("Running test_lane_supervisor...\n");
+  TestClientAsrSelection();
   TestContinuousHeadless(AudioDeliveryMode::Buffered);
   TestContinuousHeadless(AudioDeliveryMode::Chunked);
   TestContinuousDroppedTokenTiming();

@@ -69,13 +69,9 @@ ContinuousCaptionRunner::~ContinuousCaptionRunner() {
   Shutdown();
 }
 
-bool ContinuousCaptionRunner::Start(const vinput::client::StartCommand& command,
-                                    bool start_paused) {
-  command_ = command;
-  settings_ = deps_.load_config ? deps_.load_config() : CoreConfig{};
-  if (command_.capture_device.empty()) {
-    command_.capture_device = settings_.global.captureDevice;
-  }
+bool ContinuousCaptionRunner::Start(const vinput::client::StartCommand& command, bool start_paused,
+                                    std::unique_ptr<asr::SelectedAsr> selected) {
+  Configure(command, std::move(selected));
   segmenter_.emplace(static_cast<float>(settings_.asr.inputGain));
 #if VINPUT_ENABLE_LOCAL_ASR
   if (!deps_.vad_model_path.empty() && !segmenter_->LoadSilero(deps_.vad_model_path)) {
@@ -111,6 +107,20 @@ bool ContinuousCaptionRunner::Start(const vinput::client::StartCommand& command,
     return false;
   }
   return true;
+}
+
+void ContinuousCaptionRunner::Configure(const vinput::client::StartCommand& command,
+                                        std::unique_ptr<asr::SelectedAsr> selected) {
+  command_ = command;
+  if (selected) {
+    settings_ = std::move(selected->settings);
+    binding_ = std::move(selected->binding);
+  } else {
+    settings_ = deps_.load_config ? deps_.load_config() : CoreConfig{};
+  }
+  if (command_.capture_device.empty()) {
+    command_.capture_device = settings_.global.captureDevice;
+  }
 }
 
 void ContinuousCaptionRunner::SetPaused(bool paused) {
@@ -171,6 +181,11 @@ void ContinuousCaptionRunner::RequestCancel() {
 }
 
 void ContinuousCaptionRunner::Poll() {
+  // The worker can exit before a stop request if backend preparation fails.
+  if (HasFinished() && !IsStopped()) {
+    failed_ = true;
+    RequestCancel();
+  }
   if (capture_failed_->load(std::memory_order_acquire) && !failed_ && !stopped_) {
     Fail("continuous audio capture failed");
   }
@@ -377,6 +392,20 @@ void ContinuousCaptionRunner::Fail(const std::string& reason) {
 }
 
 void ContinuousCaptionRunner::WorkerMain() {
+  std::string error;
+  if (!binding_ || binding_->Prepare(&error)) {
+    ProcessQueue();
+  } else if (!stopping_.load(std::memory_order_acquire)) {
+    PostError(std::move(error));
+  }
+  binding_.reset();
+  done_.store(true, std::memory_order_release);
+  if (deps_.wake_owner) {
+    deps_.wake_owner();
+  }
+}
+
+void ContinuousCaptionRunner::ProcessQueue() {
   while (auto utt = PopNextUtterance()) {
     if (stopping_.load(std::memory_order_acquire)) {
       break;
@@ -394,10 +423,6 @@ void ContinuousCaptionRunner::WorkerMain() {
       }
     }
     active_work_.store(false, std::memory_order_release);
-  }
-  done_.store(true, std::memory_order_release);
-  if (deps_.wake_owner) {
-    deps_.wake_owner();
   }
 }
 
@@ -469,7 +494,9 @@ void ContinuousCaptionRunner::ProcessUtterance(Utterance utt) {
   vinput::daemon::asr::BackendDescriptor descriptor;
   std::string error;
   std::shared_ptr<vinput::daemon::asr::RecognitionSession> session;
-  if (deps_.create_asr_session) {
+  if (binding_) {
+    session = binding_->CreateSession(&descriptor, &error);
+  } else if (deps_.create_asr_session) {
     session = deps_.create_asr_session(settings_, &descriptor, &error, {});
   }
   if (!session) {

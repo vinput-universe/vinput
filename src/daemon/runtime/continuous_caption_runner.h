@@ -23,6 +23,7 @@
 #include "common/utils/expected.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
+#include "daemon/asr/runtime/recognition_session_manager.h"
 #include "daemon/audio/audio_input_source.h"
 #include "daemon/runtime/continuous_caption_gate.h"
 #include "daemon/runtime/lane_event_sink.h"
@@ -64,7 +65,8 @@ public:
   ContinuousCaptionRunner(ContinuousCaptionRunner&&) = delete;
   ContinuousCaptionRunner& operator=(ContinuousCaptionRunner&&) = delete;
 
-  bool Start(const vinput::client::StartCommand& command, bool start_paused);
+  bool Start(const vinput::client::StartCommand& command, bool start_paused,
+             std::unique_ptr<asr::SelectedAsr> selected = nullptr);
   void SetPaused(bool paused);
   void RequestStop(std::string scene);
   void RequestCancel();
@@ -105,6 +107,8 @@ private:
   };
   using OutboxEvent = std::variant<ResultEvent, StatusEvent, NotificationEvent>;
 
+  void Configure(const vinput::client::StartCommand& command,
+                 std::unique_ptr<asr::SelectedAsr> selected);
   bool BeginCapture();
   void StopCaptureAndFlush();
   void DrainCapture(bool stopping);
@@ -115,6 +119,7 @@ private:
   void Fail(const std::string& reason);
 
   void WorkerMain();
+  void ProcessQueue();
   std::optional<Utterance> PopNextUtterance();
   vinput::Expected<FinalTranscript>
   RecognizeUtterance(const std::shared_ptr<asr::RecognitionSession>& session,
@@ -127,6 +132,7 @@ private:
   ContinuousCaptionDependencies deps_;
   vinput::client::StartCommand command_;
   CoreConfig settings_;
+  std::shared_ptr<asr::RecognitionSessionManager::Binding> binding_;
   std::optional<ContinuousCaptionGate> segmenter_;
   CaptureClock clock_;
   int64_t offered_samples_ = 0;

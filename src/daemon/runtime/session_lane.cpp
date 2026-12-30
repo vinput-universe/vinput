@@ -172,7 +172,8 @@ bool SessionLane::BeginAudioCapture(vinput::daemon::audio::AudioInputSource* sou
 DbusService::MethodResult
 SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
                    const std::string& capture_device, const std::string& default_scene_id,
-                   std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override) {
+                   std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override,
+                   std::unique_ptr<asr::SelectedAsr> selected) {
   if (auto rejected = CheckWorkerAdmission()) {
     return std::move(*rejected);
   }
@@ -182,7 +183,8 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
         _("Voice input daemon is busy. Please wait for the current request to finish."));
   }
 
-  CoreConfig settings = deps_.load_config ? deps_.load_config() : CoreConfig{};
+  CoreConfig settings = selected ? std::move(selected->settings)
+                                 : (deps_.load_config ? deps_.load_config() : CoreConfig{});
   const std::uint64_t session_id = ++next_session_id_;
   const TimePoint start_at = Clock::now();
 
@@ -211,6 +213,9 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
   attempt_.is_command = is_command;
   attempt_.selected_text = selected_text;
   attempt_.default_scene_id = default_scene_id;
+  if (selected) {
+    attempt_.binding = std::move(selected->binding);
+  }
   attempt_.settings = settings;
   attempt_.warn_on_clipped_head = (audio_source_override == nullptr) && deps_.warn_on_clipped_head;
   attempt_.audio_source = std::move(audio_source_override);
@@ -227,7 +232,8 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
     deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Starting, ime);
   }
 
-  SubmitWorkerTask(CreateAsrSessionTask{.session_id = session_id, .settings = std::move(settings)});
+  SubmitWorkerTask(CreateAsrSessionTask{
+      .session_id = session_id, .settings = std::move(settings), .binding = attempt_.binding});
   return DbusService::MethodResult::Success();
 }
 
@@ -1082,10 +1088,11 @@ void SessionLane::ExecuteCreateAsrSession(const CreateAsrSessionTask& task) {
   vinput::daemon::asr::BackendDescriptor descriptor;
   std::string error;
   std::shared_ptr<vinput::daemon::asr::RecognitionSession> session;
-  if (deps_.create_asr_session) {
+  if (task.binding || deps_.create_asr_session) {
     try {
-      session = deps_.create_asr_session(task.settings, &descriptor, &error,
-                                         [this] { PostInboxEvent(WakeOnlyEvent{}); });
+      const auto wake = [this] { PostInboxEvent(WakeOnlyEvent{}); };
+      session = task.binding ? task.binding->CreateSession(&descriptor, &error, wake)
+                             : deps_.create_asr_session(task.settings, &descriptor, &error, wake);
     } catch (const std::exception& e) {
       session.reset();
       error = e.what();
