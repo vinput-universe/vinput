@@ -27,6 +27,7 @@
 #include "common/utils/time_utils.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
+#include "daemon/asr/runtime/recognition_session_manager.h"
 #include "daemon/audio/audio_utils.h"
 #include "daemon/notify/desktop_notification_sender.h"
 #include "daemon/runtime/continuous_caption_gate.h"
