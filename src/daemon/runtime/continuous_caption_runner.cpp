@@ -86,10 +86,7 @@ bool ContinuousCaptionRunner::Start(const vinput::client::StartCommand& command,
 #endif
 
   paused_ = start_paused;
-  try {
-    worker_ = std::thread([this] { WorkerMain(); });
-  } catch (const std::exception& e) {
-    VLOG_ERROR("failed to start continuous caption worker: {}", e.what());
+  if (!paused_ && !BeginCapture()) {
     failed_ = true;
     done_.store(true, std::memory_order_release);
     if (deps_.event_sink != nullptr) {
@@ -98,9 +95,13 @@ bool ContinuousCaptionRunner::Start(const vinput::client::StartCommand& command,
     return false;
   }
 
-  if (!paused_ && !BeginCapture()) {
+  try {
+    worker_ = std::thread([this] { WorkerMain(); });
+  } catch (const std::exception& e) {
+    VLOG_ERROR("failed to start continuous caption worker: {}", e.what());
     failed_ = true;
-    Shutdown();
+    RequestCancel();
+    done_.store(true, std::memory_order_release);
     if (deps_.event_sink != nullptr) {
       deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Error, /*ime=*/false);
     }

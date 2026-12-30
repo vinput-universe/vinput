@@ -83,7 +83,9 @@ void TestSessionBindings() {
   auto invalid = manager.BindBackend(config);
   ExpectTrue(!invalid->Prepare(&error) && !error.empty(), "Report failed override");
   BackendDescriptor descriptor;
+  error = "stale error";
   auto session = manager.CreateSession(config, &descriptor, &error);
+  ExpectTrue(error.empty(), "Successful session opening clears previous errors");
   ExpectTrue(session && descriptor.provider_id == "primary", "Keep effective backend");
   const auto after = manager.GetReloadSnapshot();
   ExpectTrue(before.target_signature == after.target_signature &&

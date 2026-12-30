@@ -231,7 +231,11 @@ RecognitionSessionManager::CreateSession(const CoreConfig& settings, BackendDesc
     }
     backend = effective_backend_->backend;
   }
-  return OpenSession(backend, descriptor, error, wake_callback);
+  auto session = OpenSession(backend, descriptor, error, wake_callback);
+  if (session && error != nullptr) {
+    error->clear();
+  }
+  return session;
 }
 
 std::shared_ptr<RecognitionSessionManager::Binding>
