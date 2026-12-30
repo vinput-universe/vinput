@@ -53,7 +53,7 @@ bool ShouldDisableAsr(const CoreConfig& config, std::string* reason) {
   return false;
 }
 
-std::string BuildRuntimeSignature(const CoreConfig& config) {
+std::string BuildRuntimeSignature(const CoreConfig& config, bool detailed = false) {
   glz::json_t j = glz::json_t(glz::json_t::object_t{});
   j["active_provider"] = config.asr.activeProvider;
 
@@ -71,10 +71,12 @@ std::string BuildRuntimeSignature(const CoreConfig& config) {
     provider_json["model"] = local->model;
     provider_json["hotwords_file"] = local->hotwordsFile;
     provider_json["vad_enabled"] = config.asr.vad.enabled;
-    provider_json["vad_threshold"] = config.asr.vad.threshold;
-    provider_json["vad_min_speech_duration"] = config.asr.vad.minSpeechDuration;
-    provider_json["vad_min_silence_duration"] = config.asr.vad.minSilenceDuration;
-    provider_json["vad_speech_pad_ms"] = config.asr.vad.speechPadMs;
+    if (detailed) {
+      provider_json["vad_threshold"] = config.asr.vad.threshold;
+      provider_json["vad_min_speech_duration"] = config.asr.vad.minSpeechDuration;
+      provider_json["vad_min_silence_duration"] = config.asr.vad.minSilenceDuration;
+      provider_json["vad_speech_pad_ms"] = config.asr.vad.speechPadMs;
+    }
     provider_json["non_streaming_preview_enabled"] = config.preview.nonStreaming.enabled;
     provider_json["non_streaming_preview_interval_ms"] = config.preview.nonStreaming.intervalMs;
     provider_json["non_streaming_preview_window_secs"] = config.preview.nonStreaming.windowSecs;
@@ -240,7 +242,7 @@ RecognitionSessionManager::CreateSession(const CoreConfig& settings, BackendDesc
 
 std::shared_ptr<RecognitionSessionManager::Binding>
 RecognitionSessionManager::BindBackend(CoreConfig settings) {
-  const auto signature = BuildRuntimeSignature(settings);
+  const auto signature = BuildRuntimeSignature(settings, /*detailed=*/true);
   const std::scoped_lock lock(state_mutex_);
   std::erase_if(bindings_, [](const auto& item) { return item.second.expired(); });
   auto& slot = bindings_[signature];
@@ -250,7 +252,7 @@ RecognitionSessionManager::BindBackend(CoreConfig settings) {
 
   std::shared_ptr<AsrBackend> backend;
   std::function<std::shared_ptr<AsrBackend>(std::string*)> load;
-  if (effective_backend_ && effective_backend_->signature == signature) {
+  if (effective_backend_ && effective_backend_->binding_signature == signature) {
     backend = effective_backend_->backend;
   } else {
     load = [settings = std::move(settings), bridge = notification_bridge_,
@@ -297,7 +299,11 @@ RecognitionSessionManager::Binding::CreateSession(BackendDescriptor* descriptor,
   if (!Prepare(error)) {
     return nullptr;
   }
-  return OpenSession(backend_, descriptor, error, wake_callback);
+  auto session = OpenSession(backend_, descriptor, error, wake_callback);
+  if (session && error != nullptr) {
+    error->clear();
+  }
+  return session;
 }
 
 RecognitionSessionManager::ReloadSnapshot RecognitionSessionManager::GetReloadSnapshot() const {
@@ -392,6 +398,7 @@ bool RecognitionSessionManager::CreatePreparedBackend(
   prepared->provider_id = descriptor.provider_id;
   prepared->model_id = CoreConfigView(settings).PreferredLocalModel();
   prepared->signature = BuildRuntimeSignature(settings);
+  prepared->binding_signature = BuildRuntimeSignature(settings, /*detailed=*/true);
   if (error != nullptr) {
     error->clear();
   }

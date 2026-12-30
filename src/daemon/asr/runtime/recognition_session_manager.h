@@ -87,6 +87,7 @@ private:
     std::string provider_id;
     std::string model_id;
     std::string signature;
+    std::string binding_signature;
   };
 
   static bool

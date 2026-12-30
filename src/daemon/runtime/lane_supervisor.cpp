@@ -552,9 +552,13 @@ LaneSupervisor::SelectAsr(std::string_view client_id, const vinput::client::Star
     const std::string error =
         selected ? _("ASR session factory is not configured.") : std::move(selected).error();
     VLOG_WARN("client ASR selection rejected: {}", error);
-    const auto status =
-        vinput::client::SerializeStatusEvent(vinput::dbus::kStatusError, command.ime);
-    options_.client_send_to(client_id, status);
+    if (command.ime || client_id.empty()) {
+      primary_sink_->OnStatusChanged(vinput::dbus::Status::Error, command.ime);
+    } else {
+      const auto status =
+          vinput::client::SerializeStatusEvent(vinput::dbus::kStatusError, command.ime);
+      options_.client_send_to(client_id, status);
+    }
     if (dbus_ != nullptr) {
       dbus_->EmitDesktopNotification(vinput::daemon::notify::MakeDaemonErrorNotification(error));
     }

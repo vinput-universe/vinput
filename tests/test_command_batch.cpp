@@ -48,9 +48,10 @@ void TestSessionBindings() {
   ExpectTrue(first == second && first != primary, "Share only matching selections");
   const auto open = [](const auto& binding) {
     BackendDescriptor descriptor;
-    std::string session_error;
+    std::string session_error = "stale error";
     auto session = binding->CreateSession(&descriptor, &session_error);
-    ExpectTrue(session && descriptor.provider_id == "secondary", "Open independent session");
+    ExpectTrue(session && descriptor.provider_id == "secondary" && session_error.empty(),
+               "Open independent session and clear previous errors");
   };
   std::thread concurrent([&] { open(first); });
   open(second);

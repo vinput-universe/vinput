@@ -98,6 +98,8 @@ void TestAsrSelection() {
   TEST_ASSERT(ApplySelection(config, command.id, models).has_value());
   TEST_ASSERT(!ApplySelection(config, local.id, models));
   TEST_ASSERT(!ApplySelection(config, "unknown", models));
+  TEST_ASSERT(!ApplySelection(config, "sherpa-onnx", models));
+  TEST_ASSERT(!ApplySelection(config, "model.sherpa", models));
   TEST_ASSERT(!ApplySelection(config, "model.sherpa.missing", models));
   TEST_ASSERT(config.asr.activeProvider == command.id);
   TEST_ASSERT(CoreConfigView(config).PreferredLocalModel() == "previous");
@@ -112,6 +114,19 @@ void TestAsrSelection() {
   command.id = id;
   config.asr.providers.emplace_back(command);
   TEST_ASSERT(!ApplySelection(config, id, models));
+}
+
+void TestBrokenModelSelection() {
+  const TempBaseDir temp;
+  const ModelManager models(temp.path.string());
+  const auto id = CreateValidModel(temp.path, "sherpa", "broken");
+  WriteFile(temp.path / "sherpa" / "broken" / "vinput-model.json", "{}");
+  CoreConfig config;
+  LocalAsrProvider local;
+  local.id = "local";
+  config.asr.providers = {local};
+  TEST_ASSERT(!vinput::asr::ApplySelection(config, id, models));
+  TEST_ASSERT(config.asr.activeProvider.empty());
 }
 
 void TestModelIdPathMapping() {
@@ -352,6 +367,7 @@ void TestAndThenChainingAcrossOperations() {
 
 int main() {
   TestAsrSelection();
+  TestBrokenModelSelection();
   TestModelIdPathMapping();
   TestModelDirComposition();
   TestEnsureModelsAndGetModelInfoSuccess();

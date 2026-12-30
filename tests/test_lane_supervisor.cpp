@@ -724,6 +724,14 @@ void TestClientAsrSelection() {
   RecognitionSessionManager manager;
   std::string error;
   TEST_ASSERT(manager.Initialize(config, &error));
+  const auto before = manager.GetReloadSnapshot();
+  auto vad_variant = config;
+  vad_variant.asr.vad.threshold = 0.9;
+  ExpectTrue(manager.SynchronizeBackend(vad_variant, &error), "Sync VAD variant");
+  const auto synced = manager.GetReloadSnapshot();
+  ExpectTrue(synced.target_signature == before.target_signature &&
+                 synced.effective_signature == before.effective_signature,
+             "Global signatures ignore detailed binding fields");
 
   MockAudioInputSource ime;
   MockAudioInputSource* mic = nullptr;
@@ -764,9 +772,12 @@ void TestClientAsrSelection() {
   };
   send(R"({"type":"start","ime":false,"asr":"missing"})");
   send(R"({"type":"start","ime":false,"continuous":true,"asr":"missing"})");
-  send(R"({"type":"start","asr":"missing"})");
   TEST_ASSERT(!mic && !ime.IsRecording() && broadcasts.empty());
-  TEST_ASSERT(replies.size() == 3 && ContainsBroadcast(replies, R"("status":"error")"));
+  TEST_ASSERT(replies.size() == 2 && ContainsBroadcast(replies, R"("status":"error")"));
+  send(R"({"type":"start","asr":"missing"})");
+  TEST_ASSERT(!ime.IsRecording() && replies.size() == 2);
+  TEST_ASSERT(ContainsBroadcast(broadcasts, R"("status":"error")"));
+  TEST_ASSERT(ContainsBroadcast(broadcasts, R"("ime":true)"));
 
   const std::vector<int16_t> voice(16000, 2048);
   const std::vector<int16_t> silence(19200, 0);
