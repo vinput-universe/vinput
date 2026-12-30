@@ -328,6 +328,7 @@ vinput::Expected<ModelInfo> ParseModelJson(const fs::path& dir, const fs::path& 
   info.model_type = info.family;
   info.language = vinput::json::String(j, "language", "auto");
   info.supports_hotwords = vinput::json::Bool(j, "supports_hotwords");
+  info.supports_token_timestamps = vinput::json::Bool(j, "supports_token_timestamps");
   info.size_bytes = static_cast<uint64_t>(vinput::json::Int64(j, "size_bytes", 0));
   if (const auto* recognizer = vinput::json::Find(j, "recognizer");
       recognizer != nullptr && recognizer->is_object()) {
@@ -550,10 +551,12 @@ std::vector<ModelSummary> ModelManager::ListDetailed(const std::string& active_m
           const auto* family = vinput::json::Find(j, "family");
           const auto* language = vinput::json::Find(j, "language");
           const auto* hotwords = vinput::json::Find(j, "supports_hotwords");
+          const auto* token_timestamps = vinput::json::Find(j, "supports_token_timestamps");
           const auto* size = vinput::json::Find(j, "size_bytes");
           return (family == nullptr || family->is_string()) &&
                  (language == nullptr || language->is_string()) &&
                  (hotwords == nullptr || hotwords->is_boolean()) &&
+                 (token_timestamps == nullptr || token_timestamps->is_boolean()) &&
                  (size == nullptr || size->is_number());
         }();
         if (!typed_ok) {
@@ -564,6 +567,7 @@ std::vector<ModelSummary> ModelManager::ListDetailed(const std::string& active_m
         s.model_type = vinput::json::String(j, "family");
         s.language = vinput::json::String(j, "language", "auto");
         s.supports_hotwords = vinput::json::Bool(j, "supports_hotwords");
+        s.supports_token_timestamps = vinput::json::Bool(j, "supports_token_timestamps");
         s.size_bytes = static_cast<uint64_t>(vinput::json::Int64(j, "size_bytes", 0));
 
         s.state = (model_id == active_model) ? ModelState::Active : ModelState::Installed;
