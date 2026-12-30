@@ -574,6 +574,15 @@ msgid "No hotwords file configured."
 msgstr "未配置热词文件。"
 
 #: src/cli/config/asr_actions.cpp:954 src/cli/config/asr_actions.cpp:970
+msgid "ASR command provider ID conflicts with the model namespace."
+msgstr "命令型 ASR 提供方的 ID 与模型命名空间冲突。"
+
+msgid "Invalid ASR model ID."
+msgstr "无效的 ASR 模型 ID。"
+
+msgid "Select a configured ASR command provider or an installed model."
+msgstr "请选择已配置的命令型 ASR 提供方或已安装的模型。"
+
 msgid "No local ASR provider configured."
 msgstr "未配置本地 ASR 提供商。"
 
