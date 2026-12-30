@@ -548,7 +548,7 @@ void LaneSupervisor::DrainClientCommands() {
 std::unique_ptr<asr::SelectedAsr>
 LaneSupervisor::SelectAsr(std::string_view client_id, const vinput::client::StartCommand& command) {
   auto settings = options_.load_config();
-  const vinput::asr::ModelManager models;
+  const ModelManager models;
   auto selected = vinput::asr::ApplySelection(settings, command.asr, models);
   if (!selected || recognition_manager_ == nullptr) {
     const std::string error =

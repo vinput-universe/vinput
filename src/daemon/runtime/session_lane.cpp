@@ -35,6 +35,7 @@
 #include "common/utils/unique_fd.h"
 
 #include "daemon/asr/runtime/recognition_contract.h"
+#include "daemon/asr/runtime/recognition_session_manager.h"
 #include "daemon/audio/audio_input_source.h"
 #include "daemon/audio/audio_utils.h"
 #include "daemon/notify/desktop_notification_sender.h"
@@ -183,8 +184,12 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
         _("Voice input daemon is busy. Please wait for the current request to finish."));
   }
 
-  CoreConfig settings = selected ? std::move(selected->settings)
-                                 : (deps_.load_config ? deps_.load_config() : CoreConfig{});
+  CoreConfig settings;
+  if (selected) {
+    settings = std::move(selected->settings);
+  } else if (deps_.load_config) {
+    settings = deps_.load_config();
+  }
   const std::uint64_t session_id = ++next_session_id_;
   const TimePoint start_at = Clock::now();
 

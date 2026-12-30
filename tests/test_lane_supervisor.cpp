@@ -727,11 +727,10 @@ void TestClientAsrSelection() {
   const auto before = manager.GetReloadSnapshot();
   auto vad_variant = config;
   vad_variant.asr.vad.threshold = 0.9;
-  ExpectTrue(manager.SynchronizeBackend(vad_variant, &error), "Sync VAD variant");
+  TEST_ASSERT(manager.SynchronizeBackend(vad_variant, &error));
   const auto synced = manager.GetReloadSnapshot();
-  ExpectTrue(synced.target_signature == before.target_signature &&
-                 synced.effective_signature == before.effective_signature,
-             "Global signatures ignore detailed binding fields");
+  TEST_ASSERT(synced.target_signature == before.target_signature &&
+              synced.effective_signature == before.effective_signature);
 
   MockAudioInputSource ime;
   MockAudioInputSource* mic = nullptr;

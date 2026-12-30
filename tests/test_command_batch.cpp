@@ -5,6 +5,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "common/config/core_config_types.h"
@@ -93,7 +94,7 @@ void TestSessionBindings() {
                  before.effective_signature == after.effective_signature &&
                  after.last_error.empty(),
              "Overrides must leave global reload state alone");
-  std::weak_ptr<RecognitionSessionManager::Binding> weak = first;
+  const std::weak_ptr<RecognitionSessionManager::Binding> weak = first;
   first.reset();
   open(second);
   second.reset();
