@@ -131,6 +131,18 @@ bool SessionLane::IsIdle() const noexcept {
   return phase_ == LanePhase::Idle;
 }
 
+std::optional<DbusService::MethodResult> SessionLane::CheckStartAdmission() {
+  if (auto rejected = CheckWorkerAdmission()) {
+    return rejected;
+  }
+  if (phase_ != LanePhase::Idle) {
+    VLOG_DEBUG("start rejected (phase: {})", GetStatus());
+    return DbusService::MethodResult::Failure(
+        _("Voice input daemon is busy. Please wait for the current request to finish."));
+  }
+  return std::nullopt;
+}
+
 vinput::daemon::audio::AudioInputSource* SessionLane::ActiveAudioSource() const noexcept {
   return attempt_.audio_source != nullptr ? attempt_.audio_source.get() : deps_.audio_source;
 }
@@ -174,13 +186,8 @@ SessionLane::Start(bool ime, bool is_command, const std::string& selected_text,
                    const std::string& capture_device, const std::string& default_scene_id,
                    std::unique_ptr<vinput::daemon::audio::AudioInputSource> audio_source_override,
                    std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override) {
-  if (auto rejected = CheckWorkerAdmission()) {
+  if (auto rejected = CheckStartAdmission()) {
     return std::move(*rejected);
-  }
-  if (phase_ != LanePhase::Idle) {
-    VLOG_DEBUG("start rejected (phase: {})", GetStatus());
-    return DbusService::MethodResult::Failure(
-        _("Voice input daemon is busy. Please wait for the current request to finish."));
   }
 
   CoreConfig settings;

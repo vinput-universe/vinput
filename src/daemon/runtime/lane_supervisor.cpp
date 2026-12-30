@@ -611,20 +611,65 @@ bool LaneSupervisor::DispatchImmediateInject(std::string_view client_id,
   return true;
 }
 
-void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
-                                           const vinput::client::ClientCommand& command) {
+void LaneSupervisor::DispatchPrimaryStart(std::string_view client_id,
+                                          const vinput::client::StartCommand& start) {
+  if (auto rejected = primary_lane_->CheckStartAdmission()) {
+    VLOG_WARN("client command rejected: {}", rejected->message);
+    return;
+  }
   std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override;
-  const auto* start = std::get_if<vinput::client::StartCommand>(&command);
-  if (start != nullptr && !start->asr.empty()) {
-    asr_override = SelectAsr(client_id, *start);
+  if (!start.asr.empty()) {
+    asr_override = SelectAsr(client_id, start);
     if (!asr_override) {
       return;
     }
   }
-  if (start != nullptr && start->continuous) {
-    if (!start->ime && !client_id.empty()) {
-      StartContinuousRunner(client_id, *start, std::move(asr_override));
+  DispatchCommandToLane(*primary_lane_, start, std::move(asr_override));
+}
+
+void LaneSupervisor::DispatchHeadlessStart(std::string_view client_id,
+                                           const vinput::client::StartCommand& start) {
+  if (!CanStartContinuousRunner(client_id)) {
+    return;
+  }
+  if (const auto it = headless_lanes_.find(client_id);
+      it != headless_lanes_.end() && it->second && it->second->lane) {
+    if (auto rejected = it->second->lane->CheckStartAdmission()) {
+      VLOG_WARN("client command rejected: {}", rejected->message);
+      return;
     }
+  }
+  std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override;
+  if (!start.asr.empty()) {
+    asr_override = SelectAsr(client_id, start);
+    if (!asr_override) {
+      return;
+    }
+  }
+  if (auto* managed = GetOrCreateHeadlessLane(client_id)) {
+    DispatchCommandToLane(*managed->lane, start, std::move(asr_override));
+  }
+}
+
+void LaneSupervisor::DispatchStartCommand(std::string_view client_id,
+                                          const vinput::client::StartCommand& start) {
+  if (start.continuous) {
+    if (!start.ime && !client_id.empty()) {
+      StartContinuousRunner(client_id, start);
+    }
+    return;
+  }
+  if (start.ime || client_id.empty()) {
+    DispatchPrimaryStart(client_id, start);
+    return;
+  }
+  DispatchHeadlessStart(client_id, start);
+}
+
+void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
+                                           const vinput::client::ClientCommand& command) {
+  if (const auto* start = std::get_if<vinput::client::StartCommand>(&command)) {
+    DispatchStartCommand(client_id, *start);
     return;
   }
   const bool is_ime = std::visit([](const auto& cmd) { return cmd.ime; }, command);
@@ -633,7 +678,7 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
     return;
   }
   if (primary) {
-    DispatchCommandToLane(*primary_lane_, command, std::move(asr_override));
+    DispatchCommandToLane(*primary_lane_, command);
     return;
   }
 
@@ -642,7 +687,7 @@ void LaneSupervisor::DispatchClientCommand(std::string_view client_id,
   }
 
   if (auto* managed = GetOrCreateHeadlessLane(client_id)) {
-    DispatchCommandToLane(*managed->lane, command, std::move(asr_override));
+    DispatchCommandToLane(*managed->lane, command);
   }
 }
 
@@ -720,18 +765,25 @@ bool LaneSupervisor::CanStartContinuousRunner(std::string_view client_id) {
   return true;
 }
 
-void LaneSupervisor::StartContinuousRunner(
-    std::string_view client_id, const vinput::client::StartCommand& command,
-    std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override) {
+void LaneSupervisor::StartContinuousRunner(std::string_view client_id,
+                                           const vinput::client::StartCommand& command) {
   if (!CanStartContinuousRunner(client_id)) {
     VLOG_WARN("continuous start ignored for '{}': previous runner is still active", client_id);
     return;
   }
   if (const auto it = headless_lanes_.find(client_id); it != headless_lanes_.end() && it->second &&
                                                        it->second->lane &&
-                                                       !it->second->lane->IsIdle()) {
+                                                       it->second->lane->CheckStartAdmission()) {
     VLOG_WARN("continuous start ignored for '{}': headless lane is still busy", client_id);
     return;
+  }
+
+  std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override;
+  if (!command.asr.empty()) {
+    asr_override = SelectAsr(client_id, command);
+    if (!asr_override) {
+      return;
+    }
   }
 
   const std::string key(client_id);

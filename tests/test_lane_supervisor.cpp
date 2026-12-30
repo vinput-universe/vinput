@@ -1553,12 +1553,112 @@ void TestContinuousLazyLoadCancelAndRetry() {
   TEST_ASSERT(mic->IsRecording());
 }
 
+void TestInvalidAsrDoesNotCorruptBusySessions() {
+  CoreConfig config = MakeConfig(false);
+  CommandAsrProvider primary;
+  primary.id = "primary";
+  primary.command = "/bin/sh";
+  primary.args = {"-c", "cat >/dev/null && echo busy-safe"};
+  primary.timeoutMs = 5000;
+  config.asr.activeProvider = primary.id;
+  config.asr.providers = {primary};
+  RecognitionSessionManager manager;
+  std::string error;
+  TEST_ASSERT(manager.Initialize(config, &error));
+
+  MockAudioInputSource ime;
+  MockAudioInputSource* mic = nullptr;
+  std::vector<std::string> broadcasts;
+  std::vector<std::string> replies;
+  LaneSupervisorOptions opts;
+  opts.load_config = [&] { return config; };
+  opts.client_is_running = [](std::string_view) { return true; };
+  opts.vad_model_path.clear();
+  opts.create_headless_capture = [&](std::string*) {
+    auto source = std::make_unique<MockAudioInputSource>();
+    mic = source.get();
+    return source;
+  };
+  opts.client_broadcast = [&](std::string_view line) { broadcasts.emplace_back(line); };
+  opts.client_send_to = [&](std::string_view, std::string_view line) {
+    replies.emplace_back(line);
+    return true;
+  };
+  opts.run_postprocess = [](const PostprocessRequest& req, const CoreConfig&,
+                            const std::function<void()>&, const std::atomic<bool>*) {
+    RecognitionPipelineResult result;
+    result.payload.commitText = req.text;
+    return result;
+  };
+
+  LaneSupervisor supervisor(&ime, nullptr, &manager, nullptr, std::move(opts));
+  const auto send = [&](std::string_view client_id, std::string_view line) {
+    supervisor.EnqueueClientLine(client_id, line);
+    supervisor.FlushDeferredActions();
+  };
+  const auto wait = [&](const auto& ready) {
+    for (int i = 0; i < 400 && !ready(); ++i) {
+      supervisor.FlushDeferredActions();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    TEST_ASSERT(ready());
+  };
+  const std::vector<int16_t> voice(16000, 2048);
+
+  // Active primary IME recording must not receive Status::Error from a busy invalid start.asr.
+  send("trigger", R"({"type":"start"})");
+  TEST_ASSERT(ime.IsRecording());
+  broadcasts.clear();
+  send("other", R"({"type":"start","asr":"missing"})");
+  TEST_ASSERT(ime.IsRecording());
+  TEST_ASSERT(!ContainsBroadcast(broadcasts, R"("status":"error")"));
+  ime.PushSamples(voice);
+  send("trigger", R"({"type":"stop"})");
+  wait([&] { return ContainsBroadcast(broadcasts, "busy-safe"); });
+  wait([&] { return supervisor.GetStatus() == vinput::dbus::kStatusIdle; });
+
+  // Active primary IME stream must not have an error mirrored to its private feed.
+  std::array<int, 2> fds = {-1, -1};
+  TEST_ASSERT(pipe(fds.data()) == 0);
+  vinput::file::UniqueFd writer(fds[1]);
+  broadcasts.clear();
+  replies.clear();
+  const auto stream_res = supervisor.TranscribeStream(fds[0], "", /*ime=*/true);
+  TEST_ASSERT(stream_res.ok);
+  send("other", R"({"type":"start","asr":"missing"})");
+  TEST_ASSERT(!ContainsBroadcast(broadcasts, R"("status":"error")"));
+  TEST_ASSERT(!ContainsBroadcast(replies, R"("status":"error")"));
+  const auto bytes = static_cast<ssize_t>(voice.size() * sizeof(int16_t));
+  TEST_ASSERT(write(writer.Get(), voice.data(), static_cast<std::size_t>(bytes)) == bytes);
+  writer.Reset();
+  wait([&] { return ContainsBroadcast(replies, "busy-safe"); });
+  wait([&] { return supervisor.GetStatus() == vinput::dbus::kStatusIdle; });
+
+  // Active headless single-shot recording ignores invalid start.asr without error disruption.
+  replies.clear();
+  send("bg", R"({"type":"start","ime":false})");
+  TEST_ASSERT(mic != nullptr && mic->IsRecording());
+  send("bg", R"({"type":"start","ime":false,"asr":"missing"})");
+  TEST_ASSERT(mic->IsRecording());
+  TEST_ASSERT(!ContainsBroadcast(replies, R"("status":"error")"));
+  mic->PushSamples(voice);
+  send("bg", R"({"type":"stop","ime":false})");
+  wait([&] { return ContainsBroadcast(replies, "busy-safe"); });
+  wait([&] { return supervisor.GetHeadlessLaneStatus("bg") == vinput::dbus::kStatusIdle; });
+
+  // Idle primary lane still reports selection error feedback.
+  broadcasts.clear();
+  send("trigger", R"({"type":"start","asr":"missing"})");
+  TEST_ASSERT(ContainsBroadcast(broadcasts, R"("status":"error")"));
+}
+
 } // namespace
 
 int main() {
   std::printf("Running test_lane_supervisor...\n");
   TestClientAsrSelection();
   TestContinuousLazyLoadCancelAndRetry();
+  TestInvalidAsrDoesNotCorruptBusySessions();
   TestContinuousHeadless(AudioDeliveryMode::Buffered);
   TestContinuousHeadless(AudioDeliveryMode::Chunked);
   TestContinuousDroppedTokenTiming();

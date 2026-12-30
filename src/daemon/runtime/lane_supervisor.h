@@ -126,6 +126,9 @@ private:
                                const vinput::client::ClientCommand& command, bool primary);
   void DispatchClientCommand(std::string_view client_id,
                              const vinput::client::ClientCommand& command);
+  void DispatchStartCommand(std::string_view client_id, const vinput::client::StartCommand& start);
+  void DispatchPrimaryStart(std::string_view client_id, const vinput::client::StartCommand& start);
+  void DispatchHeadlessStart(std::string_view client_id, const vinput::client::StartCommand& start);
   std::optional<vinput::daemon::asr::SessionAsrOverride>
   SelectAsr(std::string_view client_id, const vinput::client::StartCommand& command);
   static void DispatchCommandToLane(
@@ -136,8 +139,7 @@ private:
                                  const vinput::client::ClientCommand& command);
   bool CanStartContinuousRunner(std::string_view client_id);
   void StartContinuousRunner(std::string_view client_id,
-                             const vinput::client::StartCommand& command,
-                             std::optional<vinput::daemon::asr::SessionAsrOverride> asr_override);
+                             const vinput::client::StartCommand& command);
   void PollContinuousRunners();
   void RetireContinuousRunner(
       std::map<std::string, std::unique_ptr<ManagedContinuousRunner>, std::less<>>::iterator it);
