@@ -11,6 +11,6 @@ namespace vinput::asr {
 // Apply one explicit /asr resource ID to a caller-owned snapshot. Only the
 // palette persists it. The daemon keeps its effective backend for empty IDs.
 [[nodiscard]] Expected<void> ApplySelection(CoreConfig& config, const std::string& id,
-                                            const ModelManager& models = ModelManager{});
+                                            const ModelManager& models);
 
 } // namespace vinput::asr

@@ -16,7 +16,7 @@ Expected<void> ApplySelection(CoreConfig& config, const std::string& id,
                               const ModelManager& models) {
   const CoreConfigView view(config);
   const auto* provider = view.AsrProvider(id);
-  if (!id.starts_with("model.")) {
+  if (!ModelManager::IsModelNamespace(id)) {
     if (provider == nullptr || !std::holds_alternative<CommandAsrProvider>(*provider)) {
       return UnexpectedError(_("Select a configured ASR command provider or an installed model."));
     }

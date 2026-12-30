@@ -73,39 +73,34 @@ bool ContinuousCaptionRunner::Start(const vinput::client::StartCommand& command,
                                     std::unique_ptr<asr::SelectedAsr> selected) {
   Configure(command, std::move(selected));
   segmenter_.emplace(static_cast<float>(settings_.asr.inputGain));
-#if VINPUT_ENABLE_LOCAL_ASR
-  if (!deps_.vad_model_path.empty() && !segmenter_->LoadSilero(deps_.vad_model_path)) {
-    VLOG_ERROR("failed to initialize continuous VAD from {}", deps_.vad_model_path);
+  const auto fail_start = [this](bool cancel_capture) {
     failed_ = true;
+    if (cancel_capture) {
+      RequestCancel();
+    }
     done_.store(true, std::memory_order_release);
     if (deps_.event_sink != nullptr) {
       deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Error, /*ime=*/false);
     }
     return false;
+  };
+#if VINPUT_ENABLE_LOCAL_ASR
+  if (!deps_.vad_model_path.empty() && !segmenter_->LoadSilero(deps_.vad_model_path)) {
+    VLOG_ERROR("failed to initialize continuous VAD from {}", deps_.vad_model_path);
+    return fail_start(false);
   }
 #endif
 
   paused_ = start_paused;
   if (!paused_ && !BeginCapture()) {
-    failed_ = true;
-    done_.store(true, std::memory_order_release);
-    if (deps_.event_sink != nullptr) {
-      deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Error, /*ime=*/false);
-    }
-    return false;
+    return fail_start(false);
   }
 
   try {
     worker_ = std::thread([this] { WorkerMain(); });
   } catch (const std::exception& e) {
     VLOG_ERROR("failed to start continuous caption worker: {}", e.what());
-    failed_ = true;
-    RequestCancel();
-    done_.store(true, std::memory_order_release);
-    if (deps_.event_sink != nullptr) {
-      deps_.event_sink->OnStatusChanged(vinput::dbus::Status::Error, /*ime=*/false);
-    }
-    return false;
+    return fail_start(true);
   }
   return true;
 }

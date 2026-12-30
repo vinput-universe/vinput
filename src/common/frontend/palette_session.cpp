@@ -16,9 +16,9 @@
 
 #include "config.h"
 #if VINPUT_ENABLE_LOCAL_ASR
-#include "common/asr/model_manager.h"
 #include "common/frontend/palette_core.h"
 #endif
+#include "common/asr/model_manager.h"
 #include "common/asr/selection.h"
 #include "common/client/client_manager.h"
 #include "common/config/core_config.h"
@@ -307,7 +307,8 @@ void AppendClientGroup(const std::vector<ClientSpec>& clients, bool is_trigger,
 PaletteActionOutcome ExecuteAsr(const PaletteItem& item, const PaletteBackendOps& ops) {
   auto config = LoadCoreConfig();
   const std::string display_title = PaletteItemDisplayTitle(item);
-  if (auto selected = vinput::asr::ApplySelection(config, item.id); !selected) {
+  const ModelManager models;
+  if (auto selected = vinput::asr::ApplySelection(config, item.id, models); !selected) {
     return PaletteError{.message = std::move(selected).error()};
   }
   if (!SaveCoreConfig(config)) {

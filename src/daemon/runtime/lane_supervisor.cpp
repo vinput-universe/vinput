@@ -20,6 +20,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/asr/model_manager.h"
 #include "common/asr/recognition_result.h"
 #include "common/asr/selection.h"
 #include "common/client/client_command.h"
@@ -547,7 +548,8 @@ void LaneSupervisor::DrainClientCommands() {
 std::unique_ptr<asr::SelectedAsr>
 LaneSupervisor::SelectAsr(std::string_view client_id, const vinput::client::StartCommand& command) {
   auto settings = options_.load_config();
-  auto selected = vinput::asr::ApplySelection(settings, command.asr);
+  const vinput::asr::ModelManager models;
+  auto selected = vinput::asr::ApplySelection(settings, command.asr, models);
   if (!selected || recognition_manager_ == nullptr) {
     const std::string error =
         selected ? _("ASR session factory is not configured.") : std::move(selected).error();
