@@ -107,7 +107,7 @@ def run(binary, op, s):
         )
     raw = result.stdout
     first = None
-    if op in ("load", "script", "model"):
+    if op in ("load", "script", "model", "scenes"):
         first, raw = raw.split("\n", 1)
         first = json.loads(first)
     try:
@@ -120,6 +120,21 @@ def run(binary, op, s):
     return [first, obj]
 
 
+scenes = []
+for label, doc in [
+    (
+        "combined",
+        {"q": {"models": ["cmd", "cmd", 8, "ok"]}, "p": {"models": ["m", "m", ""]}, "z": {}},
+    ),
+    ("missing", {}),
+    ("bad time", {"q": {"models": ["x", "cmd"], "updated_at": "bad"}}),
+]:
+    s = json.dumps({"providers": doc, "future": True})
+    row = {k: run("/tmp/" + k + "/app", "scenes", s) for k in ["main", "draft", "lean"]}
+    assert row["main"] == row["lean"]
+    assert [m["full_id"] for m in row["lean"][0] if m["active_for_command"]] == ["q/cmd"]
+    scenes.append(dict(row, label=label, input=s))
+pathlib.Path("probe-results/scenes.json").write_text(json.dumps(scenes))
 records = []
 for kind, label, s in cases:
     a, b, c = [run(x, kind, s) for x in ["/tmp/main/app", "/tmp/draft/app", "/tmp/candidate"]]
@@ -127,12 +142,15 @@ for kind, label, s in cases:
         assert len(a[1]) == len(json.loads(s)["items"]) and a[0] == ""
         print("catalog", label, len(a[1]))
     typed = run("/tmp/typed", kind, s)
-    res = dict(kind=kind, label=label, main=a, draft=b, candidate=c, typed=typed, input=s)
+    lean = run("/tmp/lean/app", kind, s)
+    res = dict(
+        kind=kind, label=label, main=a, draft=b, candidate=c, typed=typed, lean=lean, input=s
+    )
     records.append(res)
     if a != c:
         print("MISMATCH", str(res)[:500])
 pathlib.Path("probe-results/matrix.json").write_text(json.dumps(records, ensure_ascii=False))
-for key in ["draft", "candidate", "typed"]:
+for key in ["draft", "candidate", "typed", "lean"]:
     mismatch = [r["kind"] + "/" + r["label"] for r in records if r[key] != r["main"]]
     print(key, len(records) - len(mismatch), "/", len(records), "mismatches", mismatch)
-assert all(r["main"] == r["candidate"] == r["typed"] for r in records)
+assert all(r["main"] == r["candidate"] == r["typed"] == r["lean"] for r in records)

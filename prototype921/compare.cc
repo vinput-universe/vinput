@@ -61,10 +61,20 @@ int main(int argc, char** argv) {
     CoreConfig c;
     c.llm.providers.emplace_back().id = "p";
     c.llm.providers.emplace_back().id = "q";
+    if (op == "scenes") {
+      for (auto id : {"__command__", "custom", "unknown"}) {
+        auto& def = c.scenes.definitions.emplace_back();
+        def.id = id;
+        def.provider_id = def.id == "unknown" ? "z" : "q";
+        def.model = def.id == "__command__" ? "cmd" : "extra";
+      }
+      std::cout << glz::write_json(vinput::llm::LoadActiveModels(c)).value() << '\n';
+    } else {
     std::vector<std::string> models;
     for (auto& m : vinput::llm::LoadActiveModels(c))
       models.push_back(m.full_id);
     std::cout << glz::write_json(models).value() << '\n';
+    }
   }
   if (std::filesystem::exists(path))
     std::cout << std::ifstream(path).rdbuf();
