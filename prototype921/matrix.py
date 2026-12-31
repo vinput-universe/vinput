@@ -126,12 +126,13 @@ for kind, label, s in cases:
     if label in ("models", "providers", "adapters", "triggers", "receivers"):
         assert len(a[1]) == len(json.loads(s)["items"]) and a[0] == ""
         print("catalog", label, len(a[1]))
-    res = dict(kind=kind, label=label, main=a, draft=b, candidate=c, input=s)
+    typed = run("/tmp/typed", kind, s)
+    res = dict(kind=kind, label=label, main=a, draft=b, candidate=c, typed=typed, input=s)
     records.append(res)
     if a != c:
         print("MISMATCH", str(res)[:500])
 pathlib.Path("probe-results/matrix.json").write_text(json.dumps(records, ensure_ascii=False))
-for key in ["draft", "candidate"]:
+for key in ["draft", "candidate", "typed"]:
     mismatch = [r["kind"] + "/" + r["label"] for r in records if r[key] != r["main"]]
     print(key, len(records) - len(mismatch), "/", len(records), "mismatches", mismatch)
-assert all(r["main"] == r["candidate"] for r in records)
+assert all(r["main"] == r["candidate"] == r["typed"] for r in records)

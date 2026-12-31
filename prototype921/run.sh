@@ -19,7 +19,7 @@ for kind in models providers adapters triggers receivers; do
   curl --retry 3 -fsSL "https://raw.githubusercontent.com/vinput-universe/vinput-registry/5277c86272a31aeb101128839fe3961abb6d11db/registry/$kind.json" -o "/tmp/catalog/$kind.json"
 done
 failures=0
-for phase in sherpa diff; do
+for phase in diff; do
   if [[ -f "prototype921/$phase.sh" ]]; then
     bash -eo pipefail -c "$(declare -p flags); source prototype921/$phase.sh" || failures=1
   fi

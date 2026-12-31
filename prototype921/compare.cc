@@ -7,7 +7,9 @@
 
 #include "common/config/core_config_types.h"
 #include "common/utils/path_utils.h"
-#ifdef CANDIDATE
+#ifdef TYPED
+#include "typed.hpp"
+#elif defined(CANDIDATE)
 #include "candidate.hpp"
 #else
 #include "common/llm/provider_model_cache.cpp"

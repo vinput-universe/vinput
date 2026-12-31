@@ -15,4 +15,7 @@ for name in main draft; do
   "$CXX" "-I/tmp/$name/src" "${flags[@]}" prototype921/compare.cc src/common/utils/{file_utils,path_utils,sandbox}.cpp -o "/tmp/$name/app"
 done
 "$CXX" "${flags[@]}" -DCANDIDATE prototype921/compare.cc -o /tmp/candidate
+"$CXX" "${flags[@]}" -DCANDIDATE -DTYPED prototype921/compare.cc -o /tmp/typed
 python3 prototype921/matrix.py
+"$CXX" "${flags[@]}" prototype921/custom.cc -o /tmp/custom
+/tmp/custom | tee probe-results/custom.txt
