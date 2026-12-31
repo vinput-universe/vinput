@@ -9,9 +9,12 @@
 
 #include "common/config/core_config_types.h"
 #include "common/registry/installed_manifest.h"
+#include "common/registry/registry_cache.h"
 #include "common/registry/registry_scripts.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/version_utils.h"
+
+#include "scoped_xdg_config.h"
 
 namespace {
 
@@ -346,6 +349,59 @@ void TestHierarchicalResourcePaths() {
       DefaultLocalScriptPath(Kind::kTrigger, "receiver.vendor.foo").empty()); // Mismatched kind
 }
 
+void TestFetchScriptRegistryFromCache() {
+  const vinput::test::ScopedXdgConfigDir cache_dir("vinput_test_script_registry", "XDG_CACHE_HOME");
+  const auto cache_path = vinput::registry::cache::AsrProviderRegistryPath();
+  std::filesystem::create_directories(cache_path.parent_path());
+  {
+    std::ofstream out(cache_path, std::ios::binary | std::ios::trunc);
+    out << R"json({
+  "extra_top_level": "ignored",
+  "items": [
+    {
+      "id": "provider.demo.streaming",
+      "short_id": "demo-stream",
+      "version": "1.2.0",
+      "sha256": "abc123",
+      "vinput_version": ">= 2.0.0",
+      "stream": true,
+      "supports_token_timestamps": true,
+      "command": "python3",
+      "script_urls": ["https://example.invalid/entry.py", ""],
+      "readme_url": "https://example.invalid/README.md",
+      "envs": [
+        {"name": "VINPUT_ASR_KEY", "required": true},
+        {"name": "", "required": false}
+      ],
+      "extra_field": 99
+    },
+    {
+      "id": "provider.demo.missing_urls",
+      "command": "python3",
+      "script_urls": []
+    },
+    "not-an-object"
+  ]
+})json";
+  }
+
+  const CoreConfig config;
+  std::string error;
+  const auto entries = vinput::script::FetchRegistry(config, vinput::script::Kind::kAsrProvider,
+                                                     {"invalid://offline"}, &error);
+  ExpectTrue(error.empty());
+  ExpectEq(std::to_string(entries.size()), "1");
+  ExpectEq(entries[0].id, "provider.demo.streaming");
+  ExpectEq(entries[0].short_id, "demo-stream");
+  ExpectTrue(entries[0].stream);
+  ExpectTrue(entries[0].supports_token_timestamps);
+  ExpectEq(std::to_string(entries[0].script_urls.size()), "1");
+  ExpectEq(entries[0].script_urls[0], "https://example.invalid/entry.py");
+  ExpectEq(std::to_string(entries[0].envs.size()), "1");
+  ExpectEq(entries[0].envs[0].name, "VINPUT_ASR_KEY");
+  ExpectTrue(entries[0].envs[0].required);
+}
+
 } // namespace
 
 int main() {
@@ -356,6 +412,7 @@ int main() {
   TestMaterializeTriggerAndReceiver();
   TestSemanticVersionComparison();
   TestHierarchicalResourcePaths();
+  TestFetchScriptRegistryFromCache();
   std::cout << "All installed_manifest tests passed!\n";
   return 0;
 }

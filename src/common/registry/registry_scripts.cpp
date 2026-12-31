@@ -4,9 +4,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <glaze/core/common.hpp>
-#include <glaze/json/json_t.hpp>
+#include <glaze/core/meta.hpp>
+#include <glaze/core/opts.hpp>
+#include <glaze/core/read.hpp>
 #include <glaze/json/read.hpp>
 #include <map>
 #include <optional>
@@ -18,7 +21,6 @@
 #include <vector>
 
 #include "common/config/core_config_types.h"
-#include "common/json/json_access.h"
 #include "common/registry/installed_manifest.h"
 #include "common/registry/registry_cache.h"
 #include "common/registry/registry_fetch.h"
@@ -33,6 +35,39 @@ namespace vinput::script {
 namespace {
 
 namespace fs = std::filesystem;
+
+constexpr auto kRegistryReadOpts = glz::opts{.error_on_unknown_keys = uint8_t{0}};
+
+struct RegistryListWire {
+  std::optional<std::vector<glz::raw_json>> items;
+};
+
+} // namespace
+
+} // namespace vinput::script
+
+template <> struct glz::meta<vinput::script::EnvSpec> {
+  using T = vinput::script::EnvSpec;
+  static constexpr auto value = object("name", &T::name, "required", &T::required);
+};
+
+template <> struct glz::meta<vinput::script::RegistryEntry> {
+  using T = vinput::script::RegistryEntry;
+  static constexpr auto value =
+      object("id", &T::id, "short_id", &T::short_id, "version", &T::version, "sha256", &T::sha256,
+             "vinput_version", &T::vinput_version, "stream", &T::stream,
+             "supports_token_timestamps", &T::supports_token_timestamps, "command", &T::command,
+             "script_urls", &T::script_urls, "readme_url", &T::readme_url, "envs", &T::envs);
+};
+
+template <> struct glz::meta<vinput::script::RegistryListWire> {
+  using T = vinput::script::RegistryListWire;
+  static constexpr auto value = object("items", &T::items);
+};
+
+namespace vinput::script {
+
+namespace {
 
 class TmpFileGuard {
 public:
@@ -155,43 +190,13 @@ std::filesystem::path RegistryCachePathForKind(Kind kind) {
   return {};
 }
 
-std::vector<EnvSpec> ParseEnvSpecs(const glz::json_t& item) {
-  const auto* envs = vinput::json::Find(item, "envs");
-  if (envs == nullptr || !envs->is_array()) {
-    return {};
-  }
-  std::vector<EnvSpec> result;
-  for (const auto& value : envs->get_array()) {
-    if (!value.is_object()) {
-      continue;
-    }
-    EnvSpec env;
-    env.name = vinput::json::String(value, "name");
-    env.required = vinput::json::Bool(value, "required");
-    if (!env.name.empty()) {
-      result.push_back(std::move(env));
-    }
-  }
-  return result;
-}
-
-std::optional<RegistryEntry> ParseRegistryEntry(const glz::json_t& item) {
+std::optional<RegistryEntry> ParseRegistryEntry(std::string_view raw_item) {
   RegistryEntry entry;
-  entry.id = vinput::json::String(item, "id");
-  entry.short_id = vinput::json::String(item, "short_id");
-  entry.version = vinput::json::String(item, "version");
-  entry.sha256 = vinput::json::String(item, "sha256");
-  entry.vinput_version = vinput::json::String(item, "vinput_version");
-  entry.stream = vinput::json::Bool(item, "stream");
-  entry.supports_token_timestamps = vinput::json::Bool(item, "supports_token_timestamps");
-  entry.command = vinput::json::String(item, "command");
-  entry.readme_url = vinput::json::String(item, "readme_url");
-  for (auto& url : vinput::json::Strings(item, "script_urls")) {
-    if (!url.empty()) {
-      entry.script_urls.push_back(std::move(url));
-    }
+  if (bool(glz::read<kRegistryReadOpts>(entry, raw_item))) {
+    return std::nullopt;
   }
-  entry.envs = ParseEnvSpecs(item);
+  std::erase_if(entry.script_urls, [](const std::string& url) { return url.empty(); });
+  std::erase_if(entry.envs, [](const EnvSpec& env) { return env.name.empty(); });
   if (entry.id.empty() || entry.command.empty() || entry.script_urls.empty()) {
     return std::nullopt;
   }
@@ -199,22 +204,14 @@ std::optional<RegistryEntry> ParseRegistryEntry(const glz::json_t& item) {
 }
 
 std::vector<RegistryEntry> ParseRegistryJson(const std::string& content, std::string* error) {
-  glz::json_t root;
-  if (const auto ec = glz::read_json(root, content); bool(ec)) {
+  RegistryListWire root;
+  if (const auto ec = glz::read<kRegistryReadOpts>(root, content); bool(ec)) {
     if (error != nullptr) {
       *error = "failed to parse script registry JSON: " + glz::format_error(ec, content);
     }
     return {};
   }
-  const auto* items = vinput::json::Find(root, "items");
-  if (items == nullptr) {
-    if (error != nullptr) {
-      *error = "script registry JSON is not an object or is missing array field 'items'";
-    }
-    return {};
-  }
-  const auto* item_array = items->get_if<glz::json_t::array_t>();
-  if (item_array == nullptr) {
+  if (!root.items.has_value()) {
     if (error != nullptr) {
       *error = "script registry JSON is missing array field 'items'";
     }
@@ -222,8 +219,9 @@ std::vector<RegistryEntry> ParseRegistryJson(const std::string& content, std::st
   }
 
   std::vector<RegistryEntry> entries;
-  for (const auto& item : *item_array) {
-    if (auto entry = ParseRegistryEntry(item)) {
+  entries.reserve(root.items->size());
+  for (const auto& item : *root.items) {
+    if (auto entry = ParseRegistryEntry(item.str)) {
       entries.push_back(std::move(*entry));
     }
   }
