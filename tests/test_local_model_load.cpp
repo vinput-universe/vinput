@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <glaze/json/json_t.hpp>
+#include <glaze/json/read.hpp>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -95,7 +96,7 @@ void TestDaemonConsumesLoadedMetadata() {
 void TestCliModelInfoPreservesJsonAndTable() {
   const LocalModelFixture fixture;
   std::ostringstream output;
-  std::ostringstream errors;
+  const std::ostringstream errors;
   auto* old_output = std::cout.rdbuf(output.rdbuf());
   auto* old_errors = std::cerr.rdbuf(errors.rdbuf());
   const auto restore_streams = vinput::MakeScopeExit([&]() {
