@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <ios>
 #include <iostream>
 #include <map>
 #include <string>
@@ -81,6 +82,59 @@ void TestManifestSaveLoad() {
     ExpectTrue(loaded.Remove("trigger.test.t1"));
     ExpectTrue(loaded.Get("trigger.test.t1") == nullptr);
   }
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
+}
+
+void TestManifestResilience() {
+  const auto tmp_dir = std::filesystem::temp_directory_path() / "vinput_test_manifest_resilience";
+  std::filesystem::create_directories(tmp_dir);
+  const auto manifest_path = tmp_dir / "installed.json";
+
+  {
+    std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
+    out << R"json({
+  "version": 1,
+  "unknown_top_level": true,
+  "resources": {
+    "provider.test.valid": {
+      "kind": "provider",
+      "version": "1.2.3",
+      "sha256": "deadbeef",
+      "installed_at": 1700000000.0,
+      "extra": "ignored"
+    },
+    "provider.test.not_object": 42,
+    "provider.test.bad_field": {
+      "kind": 123
+    }
+  }
+})json";
+  }
+
+  const auto loaded = vinput::registry::InstalledManifest::Load(manifest_path);
+  ExpectEq(std::to_string(loaded.List().size()), "1");
+  const auto* valid = loaded.Get("provider.test.valid");
+  ExpectTrue(valid != nullptr);
+  ExpectEq(valid->kind, "provider");
+  ExpectEq(valid->version, "1.2.3");
+  ExpectEq(valid->sha256, "deadbeef");
+  ExpectTrue(valid->installed_at == 1700000000ULL);
+  ExpectTrue(loaded.Get("provider.test.not_object") == nullptr);
+  ExpectTrue(loaded.Get("provider.test.bad_field") == nullptr);
+
+  {
+    std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
+    out << R"json({"version": 1})json";
+  }
+  ExpectTrue(vinput::registry::InstalledManifest::Load(manifest_path).List().empty());
+
+  {
+    std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
+    out << "{not json";
+  }
+  ExpectTrue(vinput::registry::InstalledManifest::Load(manifest_path).List().empty());
 
   std::error_code ec;
   std::filesystem::remove_all(tmp_dir, ec);
@@ -296,6 +350,7 @@ void TestHierarchicalResourcePaths() {
 
 int main() {
   TestManifestSaveLoad();
+  TestManifestResilience();
   TestComputeFileSha256();
   TestCheckResourceVersion();
   TestMaterializeTriggerAndReceiver();
