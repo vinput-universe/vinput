@@ -12,11 +12,13 @@
 #include "common/asr/selection.h"
 #include "common/config/core_config_types.h"
 #include "common/config/core_config_view.h"
+#include "common/registry/registry_cache.h"
 #include "common/registry/registry_models.h"
 #include "common/utils/expected.h"
 #include "common/utils/file_utils.h"
 
 #include "config.h"
+#include "scoped_xdg_config.h"
 
 namespace fs = std::filesystem;
 
@@ -460,6 +462,51 @@ void TestFunasrNanoAssetResolution() {
   TEST_ASSERT(info->File("tokenizer") == (dir / "tokenizer").string());
 }
 
+void TestFetchModelRegistryFromCache() {
+  const vinput::test::ScopedXdgConfigDir cache_dir("vinput_test_model_registry", "XDG_CACHE_HOME");
+  const auto cache_path = vinput::registry::cache::ModelRegistryPath();
+  fs::create_directories(cache_path.parent_path());
+  WriteFile(cache_path, R"json({
+  "unknown_root": true,
+  "items": [
+    {
+      "id": "model.sherpa.demo",
+      "short_id": "demo",
+      "urls": ["https://example.invalid/demo.tar.bz2", ""],
+      "sha256": "0123456789",
+      "size_bytes": 4096,
+      "language": "zh_en",
+      "vinput_model": {
+        "family": "transducer",
+        "supports_hotwords": true,
+        "supports_token_timestamps": true
+      },
+      "extra": "ignored"
+    },
+    {
+      "id": "model.sherpa.no_urls",
+      "urls": []
+    },
+    42
+  ]
+})json");
+
+  const CoreConfig config;
+  std::string error;
+  const auto entries = ModelRepository::FetchRegistry(config, {"invalid://offline"}, &error);
+  TEST_ASSERT(error.empty());
+  TEST_ASSERT(entries.size() == 1);
+  TEST_ASSERT(entries[0].id == "model.sherpa.demo");
+  TEST_ASSERT(entries[0].short_id == "demo");
+  TEST_ASSERT(entries[0].urls.size() == 1);
+  TEST_ASSERT(entries[0].urls[0] == "https://example.invalid/demo.tar.bz2");
+  TEST_ASSERT(entries[0].size_bytes == 4096);
+  TEST_ASSERT(entries[0].language == "zh_en");
+  TEST_ASSERT(entries[0].model_type() == "transducer");
+  TEST_ASSERT(entries[0].supports_hotwords());
+  TEST_ASSERT(entries[0].supports_token_timestamps());
+}
+
 void TestAndThenChainingAcrossOperations() {
   const TempBaseDir temp;
   const std::string id = CreateValidModel(temp.path, "sherpa", "zipformer");
@@ -493,6 +540,7 @@ int main() {
   TestListModelsAndListDetailed();
   TestSupportsTokenTimestampsMetadata();
   TestFunasrNanoAssetResolution();
+  TestFetchModelRegistryFromCache();
   TestRemoveModel();
   TestRemoveRejectsBaseDirEscape();
   TestAndThenChainingAcrossOperations();
