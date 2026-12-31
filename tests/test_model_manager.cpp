@@ -16,6 +16,7 @@
 #include "common/registry/registry_models.h"
 #include "common/utils/expected.h"
 #include "common/utils/file_utils.h"
+#include "common/utils/scope_guard.h"
 
 #include "config.h"
 #include "scoped_xdg_config.h"
@@ -333,6 +334,56 @@ void TestLoadById() {
   TEST_ASSERT(manager.Load(id).has_value());
   TEST_ASSERT(!manager.Load("model.sherpa.nonexistent").has_value());
   TEST_ASSERT(!manager.Load("not-a-model-id").has_value());
+}
+
+void TestLoadRejectsInvalidIds() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "working-directory");
+  const ModelManager manager(temp.path.string());
+  const auto previous_dir = fs::current_path();
+  const auto restore_dir = vinput::MakeScopeExit([&]() { fs::current_path(previous_dir); });
+  fs::current_path(manager.ModelDir(id));
+
+  // A metadata file in the working directory must not rescue an invalid model ID.
+  for (const auto* invalid_id : {"", "model", "model.only", "model.a..b", "model/a/b"}) {
+    const auto loaded = manager.Load(invalid_id);
+    TEST_ASSERT(!loaded.has_value());
+    TEST_ASSERT(loaded.error().starts_with("invalid model id:"));
+  }
+}
+
+void TestLoadRejectsMissingStructureAndResources() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "resources");
+  const ModelManager manager(temp.path.string());
+  const auto dir = manager.ModelDir(id);
+
+  fs::remove(dir / "vinput-model.json");
+  auto loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("vinput-model.json not found") != std::string::npos);
+  fs::create_directory(dir / "vinput-model.json");
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("vinput-model.json not found") != std::string::npos);
+  fs::remove(dir / "vinput-model.json");
+
+  WriteFile(dir / "vinput-model.json", R"({"family":"transducer","model":{}})");
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("model.tokens") != std::string::npos);
+
+  WriteFile(dir / "vinput-model.json",
+            R"({"family":"transducer","model":{"tokens":"tokens.txt"}})");
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("no model/encoder files") != std::string::npos);
+
+  fs::remove_all(dir);
+  WriteFile(dir, "not a directory");
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("model directory does not exist") != std::string::npos);
 }
 
 void TestListModelsAndListDetailed() {
@@ -672,6 +723,8 @@ int main() {
   TestLoadRejectsMissingAssets();
   TestLoadRejectsMissingFamily();
   TestLoadById();
+  TestLoadRejectsInvalidIds();
+  TestLoadRejectsMissingStructureAndResources();
   TestListModelsAndListDetailed();
   TestSupportsTokenTimestampsMetadata();
   TestSharedModelMetadataBehavior();

@@ -1,0 +1,187 @@
+#include <cstdlib>
+#include <filesystem>
+#include <glaze/json/json_t.hpp>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "common/asr/model_manager.h"
+#include "common/config/core_config_types.h"
+#include "common/json/json_access.h"
+#include "common/utils/file_utils.h"
+#include "common/utils/path_utils.h"
+#include "common/utils/scope_guard.h"
+
+#include "daemon/asr/local_asr_model_loader.h"
+
+#include "cli/config/asr_actions.h"
+#include "cli/utils/cli_context.h"
+#include "cli/utils/formatter.h"
+
+#include "scoped_xdg_config.h"
+
+namespace {
+
+void Expect(bool condition, const char* message) {
+  if (!condition) {
+    std::cerr << "Assertion failed: " << message << '\n';
+    std::abort();
+  }
+}
+
+struct LocalModelFixture {
+  vinput::test::ScopedXdgConfigDir config_dir{"vinput_model_load_config"};
+  vinput::test::ScopedXdgConfigDir data_dir{"vinput_model_load_data", "XDG_DATA_HOME"};
+  vinput::test::ScopedXdgConfigDir cache_dir{"vinput_model_load_cache", "XDG_CACHE_HOME"};
+  const std::string id = "model.sherpa.fixture";
+  const std::filesystem::path dir = vinput::path::DefaultModelBaseDir() / "sherpa" / "fixture";
+
+  LocalModelFixture() {
+    Expect(vinput::file::AtomicWriteTextFile(vinput::path::CoreConfigPath(),
+                                             R"({"registry":{"base_urls":[]}})")
+               .has_value(),
+           "Write an offline CLI configuration");
+    std::filesystem::create_directories(dir);
+    Expect(vinput::file::AtomicWriteTextFile(dir / "tokens.txt", "<blk> 0\n").has_value(),
+           "Write tokens fixture");
+    Expect(vinput::file::AtomicWriteTextFile(dir / "model.onnx", "fixture").has_value(),
+           "Only model-file presence is required; no inference is performed");
+    WriteMetadata(Metadata());
+    vinput::test::ScopedXdgConfigDir::WriteLocalI18n(
+        R"({"local.fixture.title":"Localized Local ASR"})");
+  }
+
+  static glz::json_t Metadata() {
+    glz::json_t metadata;
+    Expect(!bool(glz::read_json(metadata, R"({
+      "backend":"sherpa-offline","runtime":"offline","family":"sense_voice",
+      "language":"zh","supports_token_timestamps":true,"size_bytes":42,
+      "recognizer":{"decoding_method":"greedy_search"},
+      "model":{"tokens":"tokens.txt","sense_voice":{"model":"model.onnx","language":"en"}}
+    })")),
+           "Parse fixture metadata");
+    return metadata;
+  }
+
+  void WriteMetadata(const glz::json_t& metadata) const {
+    Expect(
+        vinput::file::AtomicWriteTextFile(dir / "vinput-model.json", vinput::json::ToText(metadata))
+            .has_value(),
+        "Write model metadata");
+  }
+};
+
+void TestDaemonConsumesLoadedMetadata() {
+  const LocalModelFixture fixture;
+  const CoreConfig config;
+  LocalAsrProvider provider;
+  provider.id = "local.fixture";
+  provider.model = fixture.id;
+  provider.hotwordsFile = "provider-hotwords.txt";
+
+  const auto loaded = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
+  Expect(loaded.has_value(), "Daemon must load the installed model without inference");
+  Expect(loaded->info.family == "sense_voice", "Preserve parsed model family");
+  Expect(loaded->info.supports_token_timestamps, "Preserve parsed capabilities");
+  Expect(loaded->info.size_bytes == 42, "Preserve metadata size");
+  Expect(loaded->asr_config.language == "en", "Use the model family language hint");
+  Expect(loaded->asr_config.hotwords_file == provider.hotwordsFile, "Preserve provider hotwords");
+  Expect(loaded->info.File("model") ==
+             std::filesystem::weakly_canonical(fixture.dir / "model.onnx").string(),
+         "Reuse resolved model assets");
+}
+
+void TestCliModelInfoPreservesJsonAndTable() {
+  const LocalModelFixture fixture;
+  std::ostringstream output;
+  std::ostringstream errors;
+  auto* old_output = std::cout.rdbuf(output.rdbuf());
+  auto* old_errors = std::cerr.rdbuf(errors.rdbuf());
+  const auto restore_streams = vinput::MakeScopeExit([&]() {
+    std::cout.rdbuf(old_output);
+    std::cerr.rdbuf(old_errors);
+  });
+  const CliContext json_context{.json_output = true};
+  const auto json_formatter = CreateFormatter(json_context);
+  Expect(RunAsrConfigModelInfo(fixture.id, *json_formatter, json_context) == 0,
+         "CLI must load and display the installed model");
+  glz::json_t info;
+  Expect(!bool(glz::read_json(info, output.str())), "Model info must remain valid JSON");
+  Expect(info.get<glz::json_t::object_t>().size() == 12, "Preserve the model info JSON schema");
+  Expect(vinput::json::String(info, "machine_id") == fixture.id, "Preserve machine model ID");
+  Expect(vinput::json::String(info, "family") == "sense_voice", "Preserve model family");
+  Expect(vinput::json::String(info, "language") == "zh",
+         "Show metadata language, not runtime hint");
+  Expect(vinput::json::Bool(info, "supports_token_timestamps"), "Preserve timestamp capability");
+  Expect(vinput::json::String(vinput::json::Object(info, "resolved_files"), "model") ==
+             std::filesystem::weakly_canonical(fixture.dir / "model.onnx").string(),
+         "Preserve resolved_files output");
+  Expect(vinput::json::String(vinput::json::Object(info, "recognizer"), "decoding_method") ==
+             "greedy_search",
+         "Preserve dynamic recognizer metadata");
+
+  output.str("");
+  const CliContext table_context;
+  const auto table_formatter = CreateFormatter(table_context);
+  Expect(RunAsrConfigModelInfo(fixture.id, *table_formatter, table_context) == 0,
+         "CLI table output must still succeed");
+  Expect(output.str().find("sense_voice") != std::string::npos, "Table includes family");
+  Expect(output.str().find("file.model") != std::string::npos, "Table includes resolved assets");
+  Expect(errors.str().empty(), "Valid model info must not report errors");
+}
+
+void ExpectSharedRejection(const LocalModelFixture& fixture) {
+  const ModelManager models;
+  const auto loaded = models.Load(fixture.id);
+  Expect(!loaded.has_value(), "Invalid model must fail the shared loading checks");
+  const CoreConfig config;
+  LocalAsrProvider provider;
+  provider.id = "local.fixture";
+  provider.model = fixture.id;
+  const auto context = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
+  Expect(!context.has_value(), "Daemon must reject the same model");
+  Expect(context.error().find(loaded.error()) != std::string::npos,
+         "Daemon retains the shared model diagnostic");
+  Expect(context.error().find("Localized Local ASR") != std::string::npos,
+         "Daemon retains localized provider context");
+
+  std::ostringstream errors;
+  auto* old_errors = std::cerr.rdbuf(errors.rdbuf());
+  const auto restore_errors = vinput::MakeScopeExit([&]() { std::cerr.rdbuf(old_errors); });
+  const CliContext cli_context;
+  const auto formatter = CreateFormatter(cli_context);
+  Expect(RunAsrConfigModelInfo(fixture.id, *formatter, cli_context) == 1,
+         "CLI info must reject the same model");
+  Expect(errors.str().find(loaded.error()) != std::string::npos,
+         "CLI retains the shared model diagnostic");
+  Expect(errors.str().find(fixture.id) != std::string::npos, "CLI retains model context");
+  errors.str("");
+  Expect(RunAsrConfigUseModel(fixture.id, *formatter, cli_context) == 1,
+         "CLI model selection must reject the same model before changing configuration");
+  Expect(errors.str().find(loaded.error()) != std::string::npos,
+         "CLI selection uses the same model diagnostic");
+}
+
+void TestDaemonAndCliShareValidation() {
+  const LocalModelFixture fixture;
+  std::vector<glz::json_t> invalid_models(4, LocalModelFixture::Metadata());
+  invalid_models[0]["family"] = "";
+  invalid_models[1]["model"]["tokens"] = "missing-tokens.txt";
+  invalid_models[2]["model"]["sense_voice"]["model"] = "missing-model.onnx";
+  invalid_models[3]["model"]["sense_voice"]["model"] = "../../outside.onnx";
+  for (const auto& metadata : invalid_models) {
+    fixture.WriteMetadata(metadata);
+    ExpectSharedRejection(fixture);
+  }
+}
+
+} // namespace
+
+int main() {
+  TestDaemonConsumesLoadedMetadata();
+  TestCliModelInfoPreservesJsonAndTable();
+  TestDaemonAndCliShareValidation();
+  std::cout << "All local model loading tests passed.\n";
+  return 0;
+}
