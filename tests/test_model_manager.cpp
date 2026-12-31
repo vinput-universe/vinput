@@ -428,6 +428,52 @@ void TestSupportsTokenTimestampsMetadata() {
   TEST_ASSERT(remote_timed.supports_token_timestamps());
 }
 
+void TestSharedModelMetadataBehavior() {
+  const TempBaseDir temp;
+  const fs::path dir = temp.path / "sherpa" / "metadata";
+  fs::create_directories(dir);
+  WriteFile(dir / "tokens.txt", "<blk> 0\n");
+  WriteFile(dir / "encoder.onnx", "fake-onnx-weights");
+  WriteFile(dir / "vinput-model.json", R"json({
+  "family": "transducer",
+  "model": {"tokens": "tokens.txt", "transducer": {"encoder": "encoder.onnx"}}
+})json");
+  const ModelManager manager(temp.path.string(), "model.sherpa.metadata");
+  const auto info = manager.GetModelInfo();
+  TEST_ASSERT(info.has_value());
+  TEST_ASSERT(info->language == "auto");
+  TEST_ASSERT(!info->supports_hotwords && !info->supports_token_timestamps);
+  TEST_ASSERT(info->size_bytes == 0);
+  const auto summaries = manager.ListDetailed("model.sherpa.metadata");
+  TEST_ASSERT(summaries.size() == 1);
+  TEST_ASSERT(summaries[0].state == ModelState::Active);
+  TEST_ASSERT(summaries[0].language == "auto");
+  TEST_ASSERT(summaries[0].size_bytes == 0);
+
+  WriteFile(dir / "vinput-model.json", R"json({
+  "family": "transducer",
+  "language": 42,
+  "supports_hotwords": 1,
+  "size_bytes": "bad",
+  "model": {"tokens": "tokens.txt", "transducer": {"encoder": "encoder.onnx"}}
+})json");
+  const auto broken = manager.ListDetailed("");
+  TEST_ASSERT(broken.size() == 1 && broken[0].state == ModelState::Broken);
+  const auto lenient = manager.GetModelInfo();
+  TEST_ASSERT(lenient.has_value());
+  TEST_ASSERT(lenient->language == "auto");
+  TEST_ASSERT(!lenient->supports_hotwords);
+  TEST_ASSERT(lenient->size_bytes == 0);
+
+  RemoteModelEntry legacy;
+  legacy.vinput_model = glz::json_t(glz::json_t::object_t{{"model_type", "legacy"}});
+  TEST_ASSERT(legacy.model_type() == "legacy");
+  RemoteModelEntry canonical;
+  canonical.vinput_model =
+      glz::json_t(glz::json_t::object_t{{"family", "transducer"}, {"model_type", "legacy"}});
+  TEST_ASSERT(canonical.model_type() == "transducer");
+}
+
 void TestFunasrNanoAssetResolution() {
   const TempBaseDir temp;
   const fs::path dir = temp.path / "sherpa" / "funasr-nano";
@@ -560,6 +606,7 @@ int main() {
   TestValidateSuccess();
   TestListModelsAndListDetailed();
   TestSupportsTokenTimestampsMetadata();
+  TestSharedModelMetadataBehavior();
   TestFunasrNanoAssetResolution();
   TestFetchModelRegistryFromCache();
   TestRemoveModel();

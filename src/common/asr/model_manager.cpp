@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/asr/model_manifest.h"
 #include "common/i18n.h"
 #include "common/json/json_access.h"
 #include "common/utils/expected.h"
@@ -249,14 +250,15 @@ vinput::Expected<ModelInfo> ParseModelJson(const fs::path& dir, const fs::path& 
                                    "': " + root_ec.message());
   }
 
-  info.backend = vinput::json::String(j, "backend");
-  info.runtime = vinput::json::String(j, "runtime");
-  info.family = vinput::json::String(j, "family");
-  info.model_type = info.family;
-  info.language = vinput::json::String(j, "language", "auto");
-  info.supports_hotwords = vinput::json::Bool(j, "supports_hotwords");
-  info.supports_token_timestamps = vinput::json::Bool(j, "supports_token_timestamps");
-  info.size_bytes = static_cast<uint64_t>(vinput::json::Int64(j, "size_bytes", 0));
+  const auto manifest = vinput::asr::ReadModelManifest(j);
+  info.backend = manifest.backend;
+  info.runtime = manifest.runtime;
+  info.family = manifest.family;
+  info.model_type = manifest.family;
+  info.language = manifest.language;
+  info.supports_hotwords = manifest.supports_hotwords;
+  info.supports_token_timestamps = manifest.supports_token_timestamps;
+  info.size_bytes = manifest.size_bytes;
   if (const auto* recognizer = vinput::json::Find(j, "recognizer");
       recognizer != nullptr && recognizer->is_object()) {
     info.recognizer_config = *recognizer;
@@ -473,26 +475,17 @@ std::vector<ModelSummary> ModelManager::ListDetailed(const std::string& active_m
         const std::string content{std::istreambuf_iterator<char>(file),
                                   std::istreambuf_iterator<char>()};
         glz::json_t j;
-        const bool typed_ok = !bool(glz::read_json(j, content)) && j.is_object() && [&j] {
-          const auto* family = vinput::json::Find(j, "family");
-          const auto* language = vinput::json::Find(j, "language");
-          const auto* hotwords = vinput::json::Find(j, "supports_hotwords");
-          const auto* size = vinput::json::Find(j, "size_bytes");
-          return (family == nullptr || family->is_string()) &&
-                 (language == nullptr || language->is_string()) &&
-                 (hotwords == nullptr || hotwords->is_boolean()) &&
-                 (size == nullptr || size->is_number());
-        }();
-        if (!typed_ok) {
+        if (bool(glz::read_json(j, content)) || !vinput::asr::HasValidSummaryMetadata(j)) {
           s.state = ModelState::Broken;
           summaries.push_back(std::move(s));
           return;
         }
-        s.model_type = vinput::json::String(j, "family");
-        s.language = vinput::json::String(j, "language", "auto");
-        s.supports_hotwords = vinput::json::Bool(j, "supports_hotwords");
-        s.supports_token_timestamps = vinput::json::Bool(j, "supports_token_timestamps");
-        s.size_bytes = static_cast<uint64_t>(vinput::json::Int64(j, "size_bytes", 0));
+        const auto manifest = vinput::asr::ReadModelManifest(j);
+        s.model_type = manifest.family;
+        s.language = manifest.language;
+        s.supports_hotwords = manifest.supports_hotwords;
+        s.supports_token_timestamps = manifest.supports_token_timestamps;
+        s.size_bytes = manifest.size_bytes;
 
         s.state = (model_id == active_model) ? ModelState::Active : ModelState::Installed;
         summaries.push_back(std::move(s));
