@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
 #include <fmt/printf.h>
 #include <fstream>
@@ -42,7 +41,7 @@ bool LooksLikeRuntimeLanguage(std::string_view value) {
 }
 
 std::optional<std::string> FamilyLanguageField(const glz::json_t& family_config) {
-  for (const auto field : {"language", "src_lang"}) {
+  for (const std::string_view field : {"language", "src_lang"}) {
     if (const auto* node = vinput::json::Find(family_config, field);
         node != nullptr && node->is_string()) {
       return node->get<std::string>();
