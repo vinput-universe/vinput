@@ -220,15 +220,29 @@ void PopulateRecognizerParams(const fs::path& dir, const fs::path& model_root, M
   }
 }
 
+// Family configs mix file paths with strings such as language, task and prompts.
+// Keep resolution on resource roles instead of guessing from the JSON value type.
+constexpr std::string_view kFamilyAssetFields[] = {
+    "model",           "encoder",
+    "decoder",         "joiner",
+    "preprocessor",    "uncached_decoder",
+    "cached_decoder",  "merged_decoder",
+    "encoder_adaptor", "llm",
+    "embedding",       "tokenizer",
+    "conv_frontend",   "telespeech_ctc",
+    "bpe_model",       "bpe_vocab",
+    "rule_fsts",       "rule_fars",
+    "graph",           "lm",
+    "hotwords_file",
+};
+
 void ApplyFamilyConfig(const fs::path& dir, const fs::path& model_root, ModelInfo* info) {
-  const auto& model_config = info->model_config;
-  if (const auto* family_config = vinput::json::Find(model_config, info->family);
-      family_config != nullptr && family_config->is_object()) {
-    for (const auto& [key, value] : family_config->get_object()) {
-      if (value.is_string()) {
-        ResolveModelFileField(dir, model_root, *family_config, key, key, info);
-      }
-    }
+  const auto* family_config = vinput::json::Find(info->model_config, info->family);
+  if (family_config == nullptr || !family_config->is_object()) {
+    return;
+  }
+  for (const auto field : kFamilyAssetFields) {
+    ResolveModelFileField(dir, model_root, *family_config, field, field, info);
   }
 }
 

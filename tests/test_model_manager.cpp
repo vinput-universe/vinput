@@ -244,6 +244,62 @@ void TestValidateRejectsPathEscape() {
   TEST_ASSERT(result.error().find("out-of-bounds") != std::string::npos);
 }
 
+void TestExplicitFamilyAssetFields() {
+  const TempBaseDir temp;
+  const fs::path sense_dir = temp.path / "sherpa" / "sense";
+  fs::create_directories(sense_dir);
+  WriteFile(sense_dir / "tokens.txt", "<blk> 0\n");
+  WriteFile(sense_dir / "model.onnx", "fake-onnx-weights");
+  WriteFile(sense_dir / "vinput-model.json", R"json({
+  "family": "sense_voice",
+  "language": "zh",
+  "model": {
+    "tokens": "tokens.txt",
+    "sense_voice": {
+      "model": "model.onnx",
+      "language": "zh",
+      "task": "transcribe",
+      "system_prompt": "transcribe verbatim",
+      "use_itn": true
+    }
+  }
+})json");
+  const ModelManager sense(temp.path.string(), "model.sherpa.sense");
+  const auto info = sense.GetModelInfo();
+  TEST_ASSERT(info.has_value() && info->rejected_files.empty());
+  TEST_ASSERT(info->File("model") == (sense_dir / "model.onnx").string());
+  TEST_ASSERT(!info->files.contains("language"));
+  TEST_ASSERT(!info->files.contains("task"));
+  TEST_ASSERT(!info->files.contains("system_prompt"));
+  TEST_ASSERT(!info->files.contains("use_itn"));
+  TEST_ASSERT(sense.Validate("model.sherpa.sense").has_value());
+
+  const fs::path escape_dir = temp.path / "sherpa" / "escape-family";
+  fs::create_directories(escape_dir);
+  WriteFile(escape_dir / "tokens.txt", "<blk> 0\n");
+  WriteFile(escape_dir / "decoder.onnx", "fake-decoder");
+  WriteFile(escape_dir / "joiner.onnx", "fake-joiner");
+  WriteFile(escape_dir / "vinput-model.json", R"json({
+  "family": "transducer",
+  "model": {
+    "tokens": "tokens.txt",
+    "transducer": {
+      "encoder": "../../outside.onnx",
+      "decoder": "decoder.onnx",
+      "joiner": "joiner.onnx"
+    }
+  }
+})json");
+  const ModelManager escape(temp.path.string(), "model.sherpa.escape-family");
+  const auto invalid = escape.GetModelInfo();
+  TEST_ASSERT(invalid.has_value());
+  TEST_ASSERT(invalid->rejected_files.contains("encoder"));
+  TEST_ASSERT(invalid->File("encoder").empty());
+  const auto validation = escape.Validate("model.sherpa.escape-family");
+  TEST_ASSERT(!validation.has_value());
+  TEST_ASSERT(validation.error().find("out-of-bounds") != std::string::npos);
+}
+
 void TestValidateRejectsMissingAssets() {
   const TempBaseDir temp;
 
@@ -601,6 +657,7 @@ int main() {
   TestEnsureModelsMissingMetadata();
   TestGetModelInfoInvalidJson();
   TestValidateRejectsPathEscape();
+  TestExplicitFamilyAssetFields();
   TestValidateRejectsMissingAssets();
   TestValidateRejectsMissingFamily();
   TestValidateSuccess();
