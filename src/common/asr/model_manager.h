@@ -51,18 +51,14 @@ struct ModelSummary {
 
 class ModelManager {
 public:
-  explicit ModelManager(const std::string& base_dir = "", std::string model_id = "");
+  explicit ModelManager(const std::string& base_dir = "");
 
-  [[nodiscard]] vinput::Expected<void> EnsureModels() const;
-  [[nodiscard]] vinput::Expected<ModelInfo> GetModelInfo() const;
+  // Read and validate an installed model, returning the metadata used by the checks.
+  [[nodiscard]] vinput::Expected<ModelInfo> Load(const std::string& model_id) const;
   [[nodiscard]] std::vector<std::string> ListModels() const;
-  [[nodiscard]] std::string GetBaseDir() const;
-  [[nodiscard]] std::string GetModelId() const;
 
   // List all local models with their states
   [[nodiscard]] std::vector<ModelSummary> ListDetailed(const std::string& active_model) const;
-  // Validate model directory integrity
-  [[nodiscard]] vinput::Expected<void> Validate(const std::string& model_id) const;
   // Remove a model directory
   [[nodiscard]] vinput::Expected<void> Remove(const std::string& model_id) const;
   // Normalize base_dir (expand ~)
@@ -74,7 +70,6 @@ public:
 
 private:
   std::string base_dir_;
-  std::string model_id_;
 };
 
 /**

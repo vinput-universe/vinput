@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <variant>
 
 #include "common/asr/model_manager.h"
@@ -39,8 +40,8 @@ Expected<void> ApplySelection(CoreConfig& config, const std::string& id,
     return UnexpectedError(_("Invalid ASR model ID."));
   }
   try {
-    if (auto valid = models.Validate(id); !valid) {
-      return valid;
+    if (auto loaded = models.Load(id); !loaded) {
+      return UnexpectedError(std::move(loaded).error());
     }
   } catch (const std::filesystem::filesystem_error& e) {
     return UnexpectedError(e.what());

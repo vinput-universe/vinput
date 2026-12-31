@@ -391,60 +391,8 @@ fs::path ModelManager::ModelDir(std::string_view model_id) const {
   return fs::path(base_dir_) / relative_path;
 }
 
-ModelManager::ModelManager(const std::string& base_dir, std::string model_id)
-    : base_dir_(NormalizeBaseDir(base_dir).string()), model_id_(std::move(model_id)) {}
-
-vinput::Expected<void> ModelManager::EnsureModels() const {
-  const auto dir = ModelDir(model_id_);
-  const auto json_path = dir / "vinput-model.json";
-
-  if (!fs::exists(json_path)) {
-    return vinput::UnexpectedError("missing 'vinput-model.json' in " + dir.string());
-  }
-
-  auto info_result = GetModelInfo();
-  if (!info_result) {
-    return vinput::UnexpectedError(std::move(info_result).error());
-  }
-  const auto& info = *info_result;
-
-  if (info.family.empty()) {
-    return vinput::UnexpectedError("'vinput-model.json' is missing family for model '" + model_id_ +
-                                   "'");
-  }
-
-  if (!info.rejected_files.empty()) {
-    const auto& [key, raw_path] = *info.rejected_files.begin();
-    return vinput::UnexpectedError("'vinput-model.json' contains invalid path for '" + key +
-                                   "': " + raw_path);
-  }
-
-  if (!HasRequiredTextAsset(info)) {
-    return vinput::UnexpectedError(RequiredTextAssetPathKey(info) + " file not found for model '" +
-                                   model_id_ + "'");
-  }
-
-  if (!HasModelFiles(info)) {
-    return vinput::UnexpectedError("no model files found for model '" + model_id_ + "'");
-  }
-
-  return {};
-}
-
-vinput::Expected<ModelInfo> ModelManager::GetModelInfo() const {
-  const auto dir = ModelDir(model_id_);
-  const auto json_path = dir / "vinput-model.json";
-
-  if (!fs::exists(json_path)) {
-    return vinput::UnexpectedError("missing 'vinput-model.json' in " + dir.string());
-  }
-
-  return ParseModelJson(dir, json_path);
-}
-
-std::string ModelManager::GetBaseDir() const {
-  return base_dir_;
-}
+ModelManager::ModelManager(const std::string& base_dir)
+    : base_dir_(NormalizeBaseDir(base_dir).string()) {}
 
 std::vector<std::string> ModelManager::ListModels() const {
   std::vector<std::string> models;
@@ -456,10 +404,6 @@ std::vector<std::string> ModelManager::ListModels() const {
   std::ranges::sort(models);
   models.erase(std::ranges::unique(models).begin(), models.end());
   return models;
-}
-
-std::string ModelManager::GetModelId() const {
-  return model_id_;
 }
 
 std::vector<ModelSummary> ModelManager::ListDetailed(const std::string& active_model) const {
@@ -494,7 +438,7 @@ std::vector<ModelSummary> ModelManager::ListDetailed(const std::string& active_m
   return summaries;
 }
 
-vinput::Expected<void> ModelManager::Validate(const std::string& model_id) const {
+vinput::Expected<ModelInfo> ModelManager::Load(const std::string& model_id) const {
   const auto dir = ModelDir(model_id);
   if (dir.empty()) {
     return vinput::UnexpectedError("invalid model id: " + model_id);
@@ -539,7 +483,7 @@ vinput::Expected<void> ModelManager::Validate(const std::string& model_id) const
     return vinput::UnexpectedError("no model/encoder files found in model directory");
   }
 
-  return {};
+  return info_result;
 }
 
 vinput::Expected<void> ModelManager::Remove(const std::string& model_id) const {
