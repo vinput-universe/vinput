@@ -7,11 +7,13 @@
 #include <ios>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "common/asr/model_manager.h"
 #include "common/asr/selection.h"
 #include "common/config/core_config_types.h"
 #include "common/config/core_config_view.h"
+#include "common/json/json_access.h"
 #include "common/registry/registry_cache.h"
 #include "common/registry/registry_models.h"
 #include "common/utils/expected.h"
@@ -595,6 +597,10 @@ void TestRuntimeLanguageHintCompatibility() {
   TEST_ASSERT(info.RuntimeLanguageHint() == "de");
   family_config("language", glz::json_t(""));
   TEST_ASSERT(info.RuntimeLanguageHint().empty());
+  info.model_config["sense_voice"]["src_lang"] = "fr";
+  TEST_ASSERT(info.RuntimeLanguageHint().empty());
+  info.model_config["sense_voice"] = 42;
+  TEST_ASSERT(info.RuntimeLanguageHint() == "zh");
 
   info.model_config = glz::json_t(glz::json_t::object_t{});
   info.language = "zh_en";
@@ -607,6 +613,179 @@ void TestRuntimeLanguageHintCompatibility() {
   TEST_ASSERT(info.RuntimeLanguageHint() == "auto");
   info.language = "ZH";
   TEST_ASSERT(info.RuntimeLanguageHint().empty());
+}
+
+void TestOptionalObjectMetadataFallbacks() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "optional-objects");
+  const ModelManager manager(temp.path.string());
+  const auto valid = manager.Load(id);
+  TEST_ASSERT(valid.has_value());
+  const auto metadata_path = manager.ModelDir(id) / "vinput-model.json";
+  glz::json_t metadata(
+      glz::json_t::object_t{{"family", "transducer"}, {"model", valid->model_config}});
+  const std::vector<glz::json_t> ignored_values = {glz::json_t(),
+                                                   glz::json_t(false),
+                                                   glz::json_t(42),
+                                                   glz::json_t("not an object"),
+                                                   glz::json_t(glz::json_t::array_t{}),
+                                                   glz::json_t(glz::json_t::object_t{})};
+
+  for (const auto& value : ignored_values) {
+    metadata["recognizer"] = value;
+    WriteFile(metadata_path, vinput::json::ToText(metadata));
+    const auto loaded = manager.Load(id);
+    TEST_ASSERT(loaded.has_value() && loaded->files == valid->files);
+    TEST_ASSERT(loaded->recognizer_config.is_object());
+    TEST_ASSERT(loaded->recognizer_config.get<glz::json_t::object_t>().empty());
+
+    metadata["recognizer"] = glz::json_t(glz::json_t::object_t{
+        {"lm_config", value}, {"ctc_fst_decoder_config", value}, {"hr", value}});
+    WriteFile(metadata_path, vinput::json::ToText(metadata));
+    const auto nested = manager.Load(id);
+    TEST_ASSERT(nested.has_value() && nested->files == valid->files);
+
+    metadata["model"] = value;
+    WriteFile(metadata_path, vinput::json::ToText(metadata));
+    const auto invalid = manager.Load(id);
+    TEST_ASSERT(!invalid.has_value());
+    TEST_ASSERT(invalid.error().find("model.tokens") != std::string::npos);
+    metadata["model"] = valid->model_config;
+
+    metadata["model"]["telespeech_ctc"] = "encoder.onnx";
+    metadata["model"]["transducer"] = value;
+    WriteFile(metadata_path, vinput::json::ToText(metadata));
+    const auto family = manager.Load(id);
+    TEST_ASSERT(family.has_value() && family->files.size() == 2);
+    TEST_ASSERT(family->File("encoder").empty());
+    TEST_ASSERT(family->File("telespeech_ctc") == (manager.ModelDir(id) / "encoder.onnx").string());
+    metadata["model"] = valid->model_config;
+  }
+}
+
+void TestOptionalResourceValueFallbacks() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "optional-files");
+  const ModelManager manager(temp.path.string());
+  const auto valid = manager.Load(id);
+  TEST_ASSERT(valid.has_value());
+  glz::json_t metadata(
+      glz::json_t::object_t{{"family", "transducer"}, {"model", valid->model_config}});
+  const std::vector<glz::json_t> ignored_values = {glz::json_t(),
+                                                   glz::json_t(false),
+                                                   glz::json_t(42),
+                                                   glz::json_t(""),
+                                                   glz::json_t(glz::json_t::array_t{}),
+                                                   glz::json_t(glz::json_t::object_t{})};
+
+  for (const auto& value : ignored_values) {
+    metadata["model"]["bpe_vocab"] = value;
+    metadata["model"]["bpe_model"] = value;
+    metadata["model"]["transducer"]["preprocessor"] = value;
+    metadata["recognizer"] = glz::json_t(glz::json_t::object_t{
+        {"hotwords_file", value},
+        {"rule_fsts", value},
+        {"rule_fars", value},
+        {"lm_config", glz::json_t(glz::json_t::object_t{{"model", value}})},
+        {"ctc_fst_decoder_config", glz::json_t(glz::json_t::object_t{{"graph", value}})},
+        {"hr", glz::json_t(glz::json_t::object_t{{"lexicon", value}, {"rule_fsts", value}})}});
+    WriteFile(manager.ModelDir(id) / "vinput-model.json", vinput::json::ToText(metadata));
+    const auto loaded = manager.Load(id);
+    TEST_ASSERT(loaded.has_value() && loaded->files == valid->files);
+    TEST_ASSERT(loaded->rejected_files.empty());
+    TEST_ASSERT(vinput::json::ToText(loaded->recognizer_config) ==
+                vinput::json::ToText(metadata["recognizer"]));
+  }
+}
+
+void TestRecognizerResourceRoles() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "recognizer-files");
+  const ModelManager manager(temp.path.string());
+  const auto valid = manager.Load(id);
+  TEST_ASSERT(valid.has_value());
+  glz::json_t metadata(
+      glz::json_t::object_t{{"family", "transducer"}, {"model", valid->model_config}});
+  metadata["recognizer"] = glz::json_t(glz::json_t::object_t{
+      {"hotwords_file", "tokens.txt"},
+      {"rule_fsts", "tokens.txt"},
+      {"rule_fars", "tokens.txt"},
+      {"lm_config", glz::json_t(glz::json_t::object_t{{"model", "tokens.txt"}})},
+      {"ctc_fst_decoder_config", glz::json_t(glz::json_t::object_t{{"graph", "tokens.txt"}})},
+      {"hr", glz::json_t(
+                 glz::json_t::object_t{{"lexicon", "tokens.txt"}, {"rule_fsts", "tokens.txt"}})}});
+  WriteFile(manager.ModelDir(id) / "vinput-model.json", vinput::json::ToText(metadata));
+  const auto loaded = manager.Load(id);
+  TEST_ASSERT(loaded.has_value());
+  for (const auto* role :
+       {"lm", "hotwords_file", "rule_fsts", "rule_fars", "graph", "hr_lexicon", "hr_rule_fsts"}) {
+    TEST_ASSERT(loaded->File(role) == (manager.ModelDir(id) / "tokens.txt").string());
+  }
+  TEST_ASSERT(loaded->File("model").empty());
+  TEST_ASSERT(loaded->File("lexicon").empty());
+}
+
+void TestAuxiliaryResourcesDoNotCountAsModel() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "auxiliary-files");
+  const ModelManager manager(temp.path.string());
+  WriteFile(manager.ModelDir(id) / "vinput-model.json", R"json({
+    "family": "transducer",
+    "model": {
+      "tokens": "tokens.txt", "bpe_vocab": "tokens.txt", "bpe_model": "tokens.txt",
+      "transducer": {"tokenizer": "tokens.txt"}
+    },
+    "recognizer": {
+      "hotwords_file": "tokens.txt", "rule_fsts": "tokens.txt", "rule_fars": "tokens.txt",
+      "lm_config": {"model": "tokens.txt"},
+      "ctc_fst_decoder_config": {"graph": "tokens.txt"},
+      "hr": {"lexicon": "tokens.txt", "rule_fsts": "tokens.txt"}
+    }
+  })json");
+  const auto loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("no model/encoder files") != std::string::npos);
+}
+
+void TestRequiredTokenizerFamilies() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "tokenizer-files");
+  const ModelManager manager(temp.path.string());
+  const auto dir = manager.ModelDir(id);
+  fs::create_directory(dir / "tokenizer");
+  const std::vector<glz::json_t> ignored_values = {glz::json_t(),
+                                                   glz::json_t(false),
+                                                   glz::json_t(42),
+                                                   glz::json_t(""),
+                                                   glz::json_t(glz::json_t::array_t{}),
+                                                   glz::json_t(glz::json_t::object_t{})};
+  for (const std::string family : {"funasr_nano", "qwen3_asr"}) {
+    const std::string weight_role = family == "funasr_nano" ? "encoder_adaptor" : "encoder";
+    glz::json_t metadata(glz::json_t::object_t{
+        {"family", family},
+        {"model",
+         glz::json_t(glz::json_t::object_t{
+             {family, glz::json_t(glz::json_t::object_t{{weight_role, "encoder.onnx"}})}})}});
+    for (const auto& value : ignored_values) {
+      metadata["model"][family]["tokenizer"] = value;
+      WriteFile(dir / "vinput-model.json", vinput::json::ToText(metadata));
+      const auto missing = manager.Load(id);
+      TEST_ASSERT(!missing.has_value());
+      TEST_ASSERT(missing.error().find("model.tokenizer") != std::string::npos);
+    }
+    metadata["model"][family]["tokenizer"] = "missing-tokenizer";
+    WriteFile(dir / "vinput-model.json", vinput::json::ToText(metadata));
+    const auto missing_file = manager.Load(id);
+    TEST_ASSERT(!missing_file.has_value());
+    TEST_ASSERT(missing_file.error().find("tokenizer file not found") != std::string::npos);
+
+    metadata["model"][family]["tokenizer"] = "tokenizer";
+    WriteFile(dir / "vinput-model.json", vinput::json::ToText(metadata));
+    const auto loaded = manager.Load(id);
+    TEST_ASSERT(loaded.has_value());
+    TEST_ASSERT(loaded->File("tokenizer") == (dir / "tokenizer").string());
+    TEST_ASSERT(loaded->File("tokens").empty());
+  }
 }
 
 void TestFunasrNanoAssetResolution() {
@@ -729,6 +908,11 @@ int main() {
   TestSupportsTokenTimestampsMetadata();
   TestSharedModelMetadataBehavior();
   TestRuntimeLanguageHintCompatibility();
+  TestOptionalObjectMetadataFallbacks();
+  TestOptionalResourceValueFallbacks();
+  TestRecognizerResourceRoles();
+  TestAuxiliaryResourcesDoNotCountAsModel();
+  TestRequiredTokenizerFamilies();
   TestFunasrNanoAssetResolution();
   TestFetchModelRegistryFromCache();
   TestRemoveModel();

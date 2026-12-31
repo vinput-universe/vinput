@@ -166,49 +166,32 @@ vinput::Expected<fs::path> ResolveModelMetadataPath(const fs::path& model_dir,
 }
 
 void ResolveModelFileField(const fs::path& dir, const fs::path& model_root, const glz::json_t& obj,
-                           std::string_view field, std::string_view file_key, ModelInfo* info) {
-  const auto* node = vinput::json::Find(obj, field);
-  if (info == nullptr || node == nullptr || !node->is_string()) {
-    return;
-  }
-  const std::string raw_path = node->get<std::string>();
+                           std::string_view field, std::string_view file_key, ModelInfo& info) {
+  const std::string raw_path = vinput::json::String(obj, field);
   if (raw_path.empty()) {
     return;
   }
   const auto resolved_path = ResolveModelMetadataPath(dir, model_root, raw_path);
   if (!resolved_path) {
-    info->rejected_files[std::string(file_key)] = raw_path;
+    info.rejected_files[std::string(file_key)] = raw_path;
     return;
   }
-  info->files[std::string(file_key)] = resolved_path->string();
+  info.files[std::string(file_key)] = resolved_path->string();
 }
 
-bool FamilyUsesTokenizerAsset(std::string_view family) {
-  return family == "funasr_nano" || family == "qwen3_asr";
-}
+void ResolveRecognizerFiles(const fs::path& dir, const fs::path& model_root, ModelInfo& info) {
+  const auto& recognizer = info.recognizer_config;
+  const auto& lm = vinput::json::Object(recognizer, "lm_config");
+  ResolveModelFileField(dir, model_root, lm, "model", "lm", info);
+  ResolveModelFileField(dir, model_root, recognizer, "hotwords_file", "hotwords_file", info);
+  ResolveModelFileField(dir, model_root, recognizer, "rule_fsts", "rule_fsts", info);
+  ResolveModelFileField(dir, model_root, recognizer, "rule_fars", "rule_fars", info);
 
-void ApplyLmConfig(const fs::path& dir, const fs::path& model_root, ModelInfo* info) {
-  if (const auto* lm_config = vinput::json::Find(info->recognizer_config, "lm_config");
-      lm_config != nullptr && lm_config->is_object()) {
-    ResolveModelFileField(dir, model_root, *lm_config, "model", "lm", info);
-  }
-}
-
-void PopulateRecognizerParams(const fs::path& dir, const fs::path& model_root, ModelInfo* info) {
-  ResolveModelFileField(dir, model_root, info->recognizer_config, "hotwords_file", "hotwords_file",
-                        info);
-  ResolveModelFileField(dir, model_root, info->recognizer_config, "rule_fsts", "rule_fsts", info);
-  ResolveModelFileField(dir, model_root, info->recognizer_config, "rule_fars", "rule_fars", info);
-  if (const auto* ctc_config =
-          vinput::json::Find(info->recognizer_config, "ctc_fst_decoder_config");
-      ctc_config != nullptr && ctc_config->is_object()) {
-    ResolveModelFileField(dir, model_root, *ctc_config, "graph", "graph", info);
-  }
-  if (const auto* hr_config = vinput::json::Find(info->recognizer_config, "hr");
-      hr_config != nullptr && hr_config->is_object()) {
-    ResolveModelFileField(dir, model_root, *hr_config, "lexicon", "hr_lexicon", info);
-    ResolveModelFileField(dir, model_root, *hr_config, "rule_fsts", "hr_rule_fsts", info);
-  }
+  const auto& ctc = vinput::json::Object(recognizer, "ctc_fst_decoder_config");
+  ResolveModelFileField(dir, model_root, ctc, "graph", "graph", info);
+  const auto& hr = vinput::json::Object(recognizer, "hr");
+  ResolveModelFileField(dir, model_root, hr, "lexicon", "hr_lexicon", info);
+  ResolveModelFileField(dir, model_root, hr, "rule_fsts", "hr_rule_fsts", info);
 }
 
 // Family configs contain both file paths and parameters such as language, task and prompts.
@@ -224,13 +207,10 @@ constexpr std::string_view kFamilyAssetFields[] = {
     "conv_frontend",
 };
 
-void ApplyFamilyConfig(const fs::path& dir, const fs::path& model_root, ModelInfo* info) {
-  const auto* family_config = vinput::json::Find(info->model_config, info->family);
-  if (family_config == nullptr || !family_config->is_object()) {
-    return;
-  }
+void ResolveFamilyFiles(const fs::path& dir, const fs::path& model_root, ModelInfo& info) {
+  const auto& family_config = vinput::json::Object(info.model_config, info.family);
   for (const auto field : kFamilyAssetFields) {
-    ResolveModelFileField(dir, model_root, *family_config, field, field, info);
+    ResolveModelFileField(dir, model_root, family_config, field, field, info);
   }
 }
 
@@ -261,46 +241,19 @@ vinput::Expected<ModelInfo> ParseModelJson(const fs::path& dir, const fs::path& 
   info.supports_hotwords = manifest.supports_hotwords;
   info.supports_token_timestamps = manifest.supports_token_timestamps;
   info.size_bytes = manifest.size_bytes;
-  if (const auto* recognizer = vinput::json::Find(j, "recognizer");
-      recognizer != nullptr && recognizer->is_object()) {
-    info.recognizer_config = *recognizer;
-  }
-  if (const auto* model = vinput::json::Find(j, "model"); model != nullptr && model->is_object()) {
-    info.model_config = *model;
-  }
+  info.recognizer_config = vinput::json::Object(j, "recognizer");
+  info.model_config = vinput::json::Object(j, "model");
 
-  ResolveModelFileField(dir, model_root, info.model_config, "tokens", "tokens", &info);
-  ResolveModelFileField(dir, model_root, info.model_config, "bpe_vocab", "bpe_vocab", &info);
-  ResolveModelFileField(dir, model_root, info.model_config, "bpe_model", "bpe_model", &info);
+  ResolveModelFileField(dir, model_root, info.model_config, "tokens", "tokens", info);
+  ResolveModelFileField(dir, model_root, info.model_config, "bpe_vocab", "bpe_vocab", info);
+  ResolveModelFileField(dir, model_root, info.model_config, "bpe_model", "bpe_model", info);
   ResolveModelFileField(dir, model_root, info.model_config, "telespeech_ctc", "telespeech_ctc",
-                        &info);
+                        info);
 
-  ApplyLmConfig(dir, model_root, &info);
-  PopulateRecognizerParams(dir, model_root, &info);
-  ApplyFamilyConfig(dir, model_root, &info);
+  ResolveRecognizerFiles(dir, model_root, info);
+  ResolveFamilyFiles(dir, model_root, info);
 
   return info;
-}
-
-// Check that the tokens file exists (required for all model types)
-bool HasTokens(const ModelInfo& info) {
-  return !info.File("tokens").empty() && fs::exists(info.File("tokens"));
-}
-
-bool HasTokenizer(const ModelInfo& info) {
-  return !info.File("tokenizer").empty() && fs::exists(info.File("tokenizer"));
-}
-
-bool HasRequiredTextAsset(const ModelInfo& info) {
-  return FamilyUsesTokenizerAsset(info.family) ? HasTokenizer(info) : HasTokens(info);
-}
-
-std::string RequiredTextAssetField(const ModelInfo& info) {
-  return FamilyUsesTokenizerAsset(info.family) ? "model.tokenizer" : "model.tokens";
-}
-
-std::string RequiredTextAssetPathKey(const ModelInfo& info) {
-  return FamilyUsesTokenizerAsset(info.family) ? "tokenizer" : "tokens";
 }
 
 // Check that at least one model/encoder file exists
@@ -319,11 +272,9 @@ bool HasModelFiles(const ModelInfo& info) {
 } // namespace
 
 std::string ModelInfo::RuntimeLanguageHint() const {
-  const auto* family_config = vinput::json::Find(model_config, family);
-  if (family_config != nullptr && family_config->is_object()) {
-    if (const auto hint = FamilyLanguageField(*family_config); hint.has_value()) {
-      return *hint;
-    }
+  const auto& family_config = vinput::json::Object(model_config, family);
+  if (const auto hint = FamilyLanguageField(family_config); hint.has_value()) {
+    return *hint;
   }
   return LooksLikeRuntimeLanguage(language) ? language : std::string{};
 }
@@ -469,14 +420,15 @@ vinput::Expected<ModelInfo> ModelManager::Load(const std::string& model_id) cons
                                    key + "': " + raw_path);
   }
 
-  if (!HasRequiredTextAsset(info)) {
-    const auto path_key = RequiredTextAssetPathKey(info);
-    auto asset_path = info.File(path_key);
-    if (asset_path.empty()) {
-      return vinput::UnexpectedError("vinput-model.json missing required field: " +
-                                     RequiredTextAssetField(info));
-    }
-    return vinput::UnexpectedError(path_key + " file not found: " + asset_path);
+  const std::string text_asset_key =
+      info.family == "funasr_nano" || info.family == "qwen3_asr" ? "tokenizer" : "tokens";
+  const auto text_asset_path = info.File(text_asset_key);
+  if (text_asset_path.empty()) {
+    return vinput::UnexpectedError("vinput-model.json missing required field: model." +
+                                   text_asset_key);
+  }
+  if (!fs::exists(text_asset_path)) {
+    return vinput::UnexpectedError(text_asset_key + " file not found: " + text_asset_path);
   }
 
   if (!HasModelFiles(info)) {
