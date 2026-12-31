@@ -122,6 +122,8 @@ def run(binary, op, s):
     if op == "save":
         assert type(obj["providers"]["p"]["updated_at"]) is int
         obj["providers"]["p"]["updated_at"] = "now"
+    if op == "manifest":
+        return [raw, obj]  # Also compare ordering and formatting of the emitted file.
     return [first, obj]
 
 

@@ -1,15 +1,13 @@
 diff --git a/src/common/llm/provider_model_cache.cpp b/src/common/llm/provider_model_cache.cpp
-index 3a42af61..d65a6f85 100644
+index 3a42af61..ad804290 100644
 --- a/src/common/llm/provider_model_cache.cpp
 +++ b/src/common/llm/provider_model_cache.cpp
-@@ -8,0 +9 @@
-+#include <map>
-@@ -11 +11,0 @@
+@@ -11 +10,0 @@
 -#include <string_view>
-@@ -26 +26 @@ namespace {
+@@ -26 +25 @@ namespace {
 -// The cache is keyed by runtime provider ids, so its shape stays dynamic.
 +// Keep the original document so a local update preserves unrelated provider and root fields.
-@@ -72,5 +72,5 @@ void PruneOrphanedCacheProviders(glz::json_t* cache_providers,
+@@ -72,5 +71,5 @@ void PruneOrphanedCacheProviders(glz::json_t* cache_providers,
 -  std::vector<std::string> orphaned_ids;
 -  for (const auto& [cached_id, cached_value] : cache_providers->get_object()) {
 -    if (!active_provider_ids.contains(cached_id)) {
@@ -20,7 +18,7 @@ index 3a42af61..d65a6f85 100644
 +  });
 +  if (erased != 0) {
 +    WriteCacheFile(cache, nullptr);
-@@ -78,8 +77,0 @@ void PruneOrphanedCacheProviders(glz::json_t* cache_providers,
+@@ -78,8 +76,0 @@ void PruneOrphanedCacheProviders(glz::json_t* cache_providers,
 -  if (orphaned_ids.empty()) {
 -    return;
 -  }
@@ -29,7 +27,7 @@ index 3a42af61..d65a6f85 100644
 -  }
 -  std::string err;
 -  WriteCacheFile(cache, &err);
-@@ -98,8 +90 @@ template <typename Fn>
+@@ -98,8 +89 @@ template <typename Fn>
 -void AppendProviderModels(const glz::json_t& entry, std::string_view pid, Fn add_entry) {
 -  for (const auto& model : vinput::json::Strings(entry, "models")) {
 -    add_entry(std::string(pid), model);
@@ -39,7 +37,7 @@ index 3a42af61..d65a6f85 100644
 -template <typename Fn>
 -void AppendCachedProviderModels(glz::json_t* cache_providers,
 +void AppendCachedProviderModels(const glz::json_t* cache_providers,
-@@ -112,2 +97,5 @@ void AppendCachedProviderModels(glz::json_t* cache_providers,
+@@ -112,2 +96,5 @@ void AppendCachedProviderModels(glz::json_t* cache_providers,
 -    if (entry != nullptr) {
 -      AppendProviderModels(*entry, pid, add_entry);
 +    if (entry == nullptr) {
@@ -47,62 +45,66 @@ index 3a42af61..d65a6f85 100644
 +    }
 +    for (const auto& model : vinput::json::Strings(*entry, "models")) {
 +      add_entry(pid, model);
-@@ -173,2 +161 @@ bool RemoveProviderModels(const std::string& provider_id, std::string* error) {
+@@ -173,2 +160 @@ bool RemoveProviderModels(const std::string& provider_id, std::string* error) {
 -      providers->get_object().contains(provider_id)) {
 -    providers->get_object().erase(provider_id);
 +      providers->get_object().erase(provider_id) != 0) {
 diff --git a/src/common/registry/installed_manifest.cpp b/src/common/registry/installed_manifest.cpp
-index 9c5dde85..a32081b9 100644
+index 9c5dde85..07713dd7 100644
 --- a/src/common/registry/installed_manifest.cpp
 +++ b/src/common/registry/installed_manifest.cpp
 @@ -4 +3,0 @@
 -#include <cstdio>
-@@ -5,0 +5 @@
+@@ -5,0 +5,2 @@
++#include <glaze/core/common.hpp>
 +#include <glaze/core/meta.hpp>
-@@ -9,0 +10,3 @@
-+#include <glaze/json/write.hpp>
+@@ -9,0 +11,2 @@
 +#include <glaze/reflection/get_name.hpp>
 +#include <map>
 @@ -15,0 +19 @@
 +#include "common/registry/registry_json.h"
-@@ -19,0 +24,8 @@
+@@ -19,0 +24,9 @@
 +// The map already stores the ID. Keep the legacy double representation of installed_at.
 +template <> struct glz::meta<vinput::registry::InstalledRecord> {
 +  using T = vinput::registry::InstalledRecord;
-+  static constexpr auto value =
-+      object(&T::kind, &T::version, &T::sha256, glz::get_name<&T::installed_at>(),
-+             [](const T& r) { return static_cast<double>(r.installed_at); });
++  static constexpr auto value = object(
++      glz::get_name<&T::installed_at>(),
++      [](const T& r) { return static_cast<double>(r.installed_at); }, &T::kind, &T::sha256,
++      &T::version);
 +};
 +
-@@ -21,0 +34,6 @@ namespace vinput::registry {
-+// Glaze 2.9.5 needs a pointer here to reflect the borrowed map during Save.
-+struct ManifestView {
-+  int version;
-+  const std::map<std::string, InstalledRecord>* resources;
-+};
-+
-@@ -24 +41,0 @@ namespace {
+@@ -24 +37,10 @@ namespace {
 -// The manifest keeps `resources` keyed by runtime ids, so its shape is dynamic.
-@@ -50,5 +67 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
++// Borrow the map for synchronous writes and keep the old sorted JSON key order.
++struct ManifestView {
++  const std::map<std::string, InstalledRecord>* resources;
++  int version = 1;
++
++  struct glaze {
++    static constexpr auto value = glz::object(&ManifestView::resources, &ManifestView::version);
++  };
++};
++
+@@ -50,5 +72 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
 -  if (resources == nullptr) {
 -    return manifest;
 -  }
 -  const auto* items = resources->get_if<glz::json_t::object_t>();
 -  if (items == nullptr) {
 +  if (resources == nullptr || !resources->is_object()) {
-@@ -58 +71,2 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
+@@ -58 +76,2 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
 -  for (const auto& [id, item] : *items) {
 +  using T = InstalledRecord;
 +  for (const auto& [id, item] : resources->get_object()) {
-@@ -62 +76,2 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
+@@ -62 +81,2 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
 -    InstalledRecord record;
 +    T record;
 +    ReadFields<&T::kind, &T::version, &T::sha256>(record, item);
-@@ -64,3 +78,0 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
+@@ -64,3 +83,0 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
 -    record.kind = vinput::json::String(item, "kind");
 -    record.version = vinput::json::String(item, "version");
 -    record.sha256 = vinput::json::String(item, "sha256");
-@@ -77,16 +89 @@ bool InstalledManifest::Save(const std::filesystem::path& path, std::string* err
+@@ -77,16 +94 @@ bool InstalledManifest::Save(const std::filesystem::path& path, std::string* err
 -  glz::json_t::object_t resources;
 -  for (const auto& [id, record] : records_) {
 -    glz::json_t item = glz::json_t(glz::json_t::object_t{
@@ -119,7 +121,7 @@ index 9c5dde85..a32081b9 100644
 -      {"resources", glz::json_t(std::move(resources))},
 -  });
 -
-+  const ManifestView root{1, &records_};
++  const ManifestView root{.resources = &records_};
 diff --git a/src/common/registry/registry_json.h b/src/common/registry/registry_json.h
 new file mode 100644
 index 00000000..2a83d984

@@ -12,7 +12,6 @@ build() {
   if [[ $name != main && $name != draft ]]; then
     (cd "/tmp/$name" && git apply --unidiff-zero - <"$OLDPWD/prototype921/$name.patch") || return 1
   fi
-  python3 prototype921/evolve.py "$name" || return 1
   # Export only the two file-local parser entry points for the differential driver.
   printf '\nstd::vector<RemoteModelEntry> ProbeModels(const std::string& s, std::string* e) {return ParseRegistryJson(s,e); }\n' >>"$root/registry/registry_models.cpp"
   printf '\nnamespace vinput::script {std::vector<RegistryEntry> ProbeScripts(const std::string& s, std::string* e) {return ParseRegistryJson(s,e); }}\n' >>"$root/registry/registry_scripts.cpp"
@@ -21,12 +20,12 @@ build() {
     "$root"/utils/{file_utils,path_utils,sandbox}.cpp -o "/tmp/$name/app" || return 1
 }
 failed=0
-for name in lean members tuple seek; do
+for name in main production; do
   if ! build "$name" >"probe-results/$name.log" 2>&1; then
     echo "Build failed: $name"
     head -30 "probe-results/$name.log"
     failed=1
   fi
 done
-python3 prototype921/evolve.py
+python3 prototype921/matrix.py
 exit "$failed"
