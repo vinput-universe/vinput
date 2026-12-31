@@ -1,18 +1,12 @@
 #include "common/llm/provider_model_cache.h"
 
-#include <cmath>
 #include <cstdint>
 #include <ctime>
-#include <glaze/core/common.hpp>
-#include <glaze/core/meta.hpp>
 #include <glaze/core/opts.hpp>
-#include <glaze/core/read.hpp>
 #include <glaze/core/write.hpp>
+#include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
-#include <glaze/json/write.hpp>
-#include <limits>
 #include <map>
-#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -20,6 +14,7 @@
 
 #include "common/config/core_config.h"
 #include "common/i18n.h"
+#include "common/json/json_access.h"
 #include "common/scene/postprocess_scene.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/path_utils.h"
@@ -28,98 +23,28 @@ namespace vinput::llm {
 
 namespace {
 
-constexpr auto kCacheReadOpts = glz::opts{.error_on_unknown_keys = uint8_t{0}};
+// Keep the original document so a local update preserves unrelated provider and root fields.
 constexpr auto kCacheWriteOpts = glz::opts{.prettify = uint8_t{1}, .indentation_width = 2};
 
-struct CachedProviderReadWire {
-  std::vector<std::string> models;
-  // Accept legacy JSON numbers serialized from double as well as integers.
-  double updated_at = 0.0;
-};
-
-struct CachedProvider {
-  std::vector<std::string> models;
-  int64_t updated_at = 0;
-};
-
-struct ProviderModelCacheReadWire {
-  std::optional<std::map<std::string, glz::raw_json>> providers;
-};
-
-struct ProviderModelCache {
-  std::map<std::string, CachedProvider> providers;
-};
-
-int64_t NormalizeUpdatedAt(double value) {
-  if (!std::isfinite(value) || value <= 0.0 ||
-      value >= static_cast<double>(std::numeric_limits<int64_t>::max())) {
-    return 0;
-  }
-  return static_cast<int64_t>(value);
-}
-
-} // namespace
-
-} // namespace vinput::llm
-
-template <> struct glz::meta<vinput::llm::CachedProviderReadWire> {
-  using T = vinput::llm::CachedProviderReadWire;
-  static constexpr auto value = object("models", &T::models, "updated_at", &T::updated_at);
-};
-
-template <> struct glz::meta<vinput::llm::CachedProvider> {
-  using T = vinput::llm::CachedProvider;
-  static constexpr auto value = object("models", &T::models, "updated_at", &T::updated_at);
-};
-
-template <> struct glz::meta<vinput::llm::ProviderModelCacheReadWire> {
-  using T = vinput::llm::ProviderModelCacheReadWire;
-  static constexpr auto value = object("providers", &T::providers);
-};
-
-template <> struct glz::meta<vinput::llm::ProviderModelCache> {
-  using T = vinput::llm::ProviderModelCache;
-  static constexpr auto value = object("providers", &T::providers);
-};
-
-namespace vinput::llm {
-
-namespace {
-
-bool ReadCacheFile(ProviderModelCache* out) {
+bool ReadCacheFile(glz::json_t* out) {
   if (out == nullptr) {
     return false;
   }
-  out->providers.clear();
+  *out = vinput::json::EmptyObject();
 
   const auto path = vinput::path::ProviderModelCachePath();
   const auto content = vinput::file::ReadTextFile(path);
   if (!content) {
     return false;
   }
-
-  ProviderModelCacheReadWire root;
-  if (bool(glz::read<kCacheReadOpts>(root, *content))) {
+  if (bool(glz::read_json(*out, *content)) || !out->is_object()) {
+    *out = vinput::json::EmptyObject();
     return false;
-  }
-  if (!root.providers.has_value()) {
-    return true;
-  }
-
-  for (const auto& [pid, raw_entry] : *root.providers) {
-    CachedProviderReadWire wire;
-    if (bool(glz::read<kCacheReadOpts>(wire, raw_entry.str))) {
-      continue;
-    }
-    out->providers.emplace(pid, CachedProvider{
-                                    .models = std::move(wire.models),
-                                    .updated_at = NormalizeUpdatedAt(wire.updated_at),
-                                });
   }
   return true;
 }
 
-bool WriteCacheFile(const ProviderModelCache& data, std::string* error) {
+bool WriteCacheFile(const glz::json_t& data, std::string* error) {
   const auto path = vinput::path::ProviderModelCachePath();
   std::string content;
   if (bool(glz::write<kCacheWriteOpts>(data, content))) {
@@ -138,19 +63,18 @@ bool WriteCacheFile(const ProviderModelCache& data, std::string* error) {
   return true;
 }
 
-void PruneOrphanedCacheProviders(ProviderModelCache* cache,
-                                 const std::set<std::string>& active_provider_ids) {
-  if (cache == nullptr) {
+void PruneOrphanedCacheProviders(glz::json_t* cache_providers,
+                                 const std::set<std::string>& active_provider_ids,
+                                 glz::json_t& cache) {
+  if (cache_providers == nullptr || !cache_providers->is_object()) {
     return;
   }
-  const auto erased = std::erase_if(cache->providers, [&](const auto& entry) {
+  const auto erased = std::erase_if(cache_providers->get_object(), [&](const auto& entry) {
     return !active_provider_ids.contains(entry.first);
   });
-  if (erased == 0) {
-    return;
+  if (erased != 0) {
+    WriteCacheFile(cache, nullptr);
   }
-  std::string err;
-  WriteCacheFile(*cache, &err);
 }
 
 std::pair<std::string, std::string> FindActiveCommandModel(const CoreConfig& config) {
@@ -163,14 +87,17 @@ std::pair<std::string, std::string> FindActiveCommandModel(const CoreConfig& con
 }
 
 template <typename Fn>
-void AppendCachedProviderModels(const ProviderModelCache& cache,
+void AppendCachedProviderModels(const glz::json_t* cache_providers,
                                 const std::set<std::string>& active_provider_ids, Fn add_entry) {
+  if (cache_providers == nullptr || !cache_providers->is_object()) {
+    return;
+  }
   for (const auto& pid : active_provider_ids) {
-    const auto it = cache.providers.find(pid);
-    if (it == cache.providers.end()) {
+    const auto* entry = vinput::json::Find(*cache_providers, pid);
+    if (entry == nullptr) {
       continue;
     }
-    for (const auto& model : it->second.models) {
+    for (const auto& model : vinput::json::Strings(*entry, "models")) {
       add_entry(pid, model);
     }
   }
@@ -198,12 +125,24 @@ bool SaveProviderModels(const std::string& provider_id, const std::vector<std::s
     return false;
   }
 
-  ProviderModelCache cache;
+  glz::json_t cache;
   ReadCacheFile(&cache);
-  cache.providers[provider_id] = CachedProvider{
-      .models = models,
-      .updated_at = static_cast<int64_t>(std::time(nullptr)),
-  };
+
+  auto* providers = vinput::json::Find(cache, "providers");
+  if (providers == nullptr || !providers->is_object()) {
+    cache["providers"] = vinput::json::EmptyObject();
+    providers = vinput::json::Find(cache, "providers");
+  }
+  if (providers == nullptr) {
+    if (error != nullptr) {
+      *error = _("failed to prepare provider model cache");
+    }
+    return false;
+  }
+  (*providers)[provider_id] = glz::json_t(glz::json_t::object_t{
+      {"models", vinput::json::FromStrings(models)},
+      {"updated_at", glz::json_t(static_cast<double>(std::time(nullptr)))},
+  });
   return WriteCacheFile(cache, error);
 }
 
@@ -212,12 +151,14 @@ bool RemoveProviderModels(const std::string& provider_id, std::string* error) {
     return true;
   }
 
-  ProviderModelCache cache;
+  glz::json_t cache;
   if (!ReadCacheFile(&cache)) {
     return true;
   }
 
-  if (cache.providers.erase(provider_id) > 0) {
+  auto* providers = vinput::json::Find(cache, "providers");
+  if (providers != nullptr && providers->is_object() &&
+      providers->get_object().erase(provider_id) != 0) {
     return WriteCacheFile(cache, error);
   }
   return true;
@@ -231,10 +172,10 @@ std::vector<ModelEntry> LoadActiveModels(const CoreConfig& config) {
     }
   }
 
-  ProviderModelCache cache;
-  if (ReadCacheFile(&cache)) {
-    PruneOrphanedCacheProviders(&cache, active_provider_ids);
-  }
+  glz::json_t cache;
+  const bool has_cache = ReadCacheFile(&cache);
+  auto* cache_providers = has_cache ? vinput::json::Find(cache, "providers") : nullptr;
+  PruneOrphanedCacheProviders(cache_providers, active_provider_ids, cache);
 
   const auto [active_cmd_provider, active_cmd_model] = FindActiveCommandModel(config);
 
@@ -258,7 +199,7 @@ std::vector<ModelEntry> LoadActiveModels(const CoreConfig& config) {
   };
 
   // 1. Models from active cached providers
-  AppendCachedProviderModels(cache, active_provider_ids, add_entry);
+  AppendCachedProviderModels(cache_providers, active_provider_ids, add_entry);
 
   // 2. Statically configured models from scenes (e.g. __command__ or custom scenes)
   AppendSceneModels(config, active_provider_ids, add_entry);

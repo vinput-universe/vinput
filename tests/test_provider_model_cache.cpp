@@ -1,12 +1,15 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <glaze/json/json_t.hpp>
+#include <glaze/json/read.hpp>
 #include <ios>
 #include <iostream>
 #include <string>
 #include <vector>
 
 #include "common/config/core_config_types.h"
+#include "common/json/json_access.h"
 #include "common/llm/provider_model_cache.h"
 #include "common/scene/postprocess_scene.h"
 #include "common/utils/file_utils.h"
@@ -79,6 +82,42 @@ void TestSaveLoadPruneAndRemove() {
              "Only static scene models should remain after removing cached provider");
 }
 
+void TestLocalEditsPreserveUnrelatedFields() {
+  const vinput::test::ScopedXdgConfigDir cache_dir("vinput_test_cache_edits", "XDG_CACHE_HOME");
+  WriteCache(R"json({
+    "extension": {"keep": true},
+    "providers": {
+      "other": {"models": ["a", 42, "", "b", "a"], "updated_at": "bad", "future": "keep"},
+      "orphan": {"models": ["removed"]}
+    }
+  })json");
+  const auto check_cache = [](bool target, bool orphan) {
+    const auto content = vinput::file::ReadTextFile(vinput::path::ProviderModelCachePath());
+    glz::json_t doc;
+    ExpectTrue(content.has_value() && !glz::read_json(doc, *content), "Expected a valid cache");
+    ExpectTrue(vinput::json::Bool(doc["extension"], "keep"), "Root extension lost");
+    const auto& providers = doc["providers"];
+    ExpectTrue(providers.contains("target") == target && providers.contains("orphan") == orphan,
+               "Unexpected provider set");
+    const auto& other = providers["other"];
+    ExpectTrue(vinput::json::String(other, "future") == "keep" &&
+                   vinput::json::String(other, "updated_at") == "bad" &&
+                   other["models"].get_array().size() == 5,
+               "Editing one provider must preserve unrelated entries");
+  };
+  std::string error;
+  ExpectTrue(vinput::llm::SaveProviderModels("target", {"new"}, &error), "Save failed");
+  check_cache(true, true);
+  ExpectTrue(vinput::llm::RemoveProviderModels("target", &error), "Remove failed");
+  check_cache(false, true);
+  CoreConfig config;
+  config.llm.providers.emplace_back().id = "other";
+  const auto models = vinput::llm::LoadActiveModels(config);
+  ExpectTrue(models.size() == 2 && models[0].full_id == "other/a" && models[1].full_id == "other/b",
+             "Keep valid models in order even when the timestamp is malformed");
+  check_cache(false, false);
+}
+
 void TestResilienceWithLegacyAndMalformedEntries() {
   const vinput::test::ScopedXdgConfigDir cache_dir("vinput_test_provider_cache_res",
                                                    "XDG_CACHE_HOME");
@@ -120,6 +159,7 @@ void TestResilienceWithLegacyAndMalformedEntries() {
 
 int main() {
   TestSaveLoadPruneAndRemove();
+  TestLocalEditsPreserveUnrelatedFields();
   TestResilienceWithLegacyAndMalformedEntries();
   std::cout << "All provider_model_cache tests passed!\n";
   return 0;

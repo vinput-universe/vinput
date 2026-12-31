@@ -1751,6 +1751,10 @@ msgstr "序列化提供商模型缓存失败"
 msgid "Provider ID cannot be empty"
 msgstr "提供商 ID 不能为空"
 
+#: src/common/llm/provider_model_cache.cpp:150
+msgid "failed to prepare provider model cache"
+msgstr "准备提供商模型缓存失败"
+
 #: src/common/llm/provider_model_cache.cpp:227
 msgid "Config pointer is null"
 msgstr "配置指针为空"
