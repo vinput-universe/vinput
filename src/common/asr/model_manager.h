@@ -25,8 +25,6 @@ struct ModelInfo {
   std::map<std::string, std::string> files;
   // Rejected file paths from metadata that resolved outside the model root.
   std::map<std::string, std::string> rejected_files;
-  // Flattened scalar parameters for compatibility with old callers.
-  std::map<std::string, std::string> params;
   // Engine specific knobs discovered at runtime from vinput-model.json.
   glz::json_t recognizer_config = glz::json_t(glz::json_t::object_t{});
   glz::json_t model_config = glz::json_t(glz::json_t::object_t{});
@@ -35,18 +33,6 @@ struct ModelInfo {
   [[nodiscard]] std::string File(const std::string& key) const {
     auto it = files.find(key);
     return it != files.end() ? it->second : std::string{};
-  }
-  [[nodiscard]] std::string Param(const std::string& key,
-                                  const std::string& default_val = "") const {
-    auto it = params.find(key);
-    return it != params.end() ? it->second : default_val;
-  }
-  [[nodiscard]] bool ParamBool(const std::string& key, bool default_val = false) const {
-    auto it = params.find(key);
-    if (it == params.end()) {
-      return default_val;
-    }
-    return it->second == "true" || it->second == "1";
   }
   [[nodiscard]] std::string RuntimeLanguageHint() const;
 };

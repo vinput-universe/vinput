@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
 #include <fmt/printf.h>
 #include <fstream>
@@ -10,7 +9,6 @@
 #include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
 #include <iterator>
-#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/asr/model_manifest.h"
 #include "common/i18n.h"
 #include "common/json/json_access.h"
 #include "common/utils/expected.h"
@@ -37,24 +36,16 @@ bool IsValidModelSegment(std::string_view segment) {
 }
 
 bool LooksLikeRuntimeLanguage(std::string_view value) {
-  if (value.empty()) {
-    return false;
-  }
-  for (const char c : value) {
-    const bool ok = (c >= 'a' && c <= 'z') || c == '-' || c == '_';
-    if (!ok) {
-      return false;
-    }
-  }
-  return value != "multilingual" && value.find('_') == std::string_view::npos;
+  return !value.empty() && value != "multilingual" &&
+         std::ranges::all_of(value, [](char c) { return (c >= 'a' && c <= 'z') || c == '-'; });
 }
 
 std::optional<std::string> FamilyLanguageField(const glz::json_t& family_config) {
-  if (family_config.contains("language") && family_config["language"].is_string()) {
-    return family_config["language"].get<std::string>();
-  }
-  if (family_config.contains("src_lang") && family_config["src_lang"].is_string()) {
-    return family_config["src_lang"].get<std::string>();
+  for (const std::string_view field : {"language", "src_lang"}) {
+    if (const auto* node = vinput::json::Find(family_config, field);
+        node != nullptr && node->is_string()) {
+      return node->get<std::string>();
+    }
   }
   return std::nullopt;
 }
@@ -174,54 +165,6 @@ vinput::Expected<fs::path> ResolveModelMetadataPath(const fs::path& model_dir,
   return candidate;
 }
 
-// Integral JSON numbers are rendered without a fractional part so that the
-// string parameter map keeps the exact spelling of the model metadata.
-std::string FormatNumber(double value) {
-  if (value == static_cast<double>(static_cast<std::int64_t>(value))) {
-    return std::to_string(static_cast<std::int64_t>(value));
-  }
-  return std::to_string(value);
-}
-
-void AddScalarParam(std::map<std::string, std::string>* params, std::string_view key,
-                    const glz::json_t& value) {
-  if (params == nullptr || key.empty()) {
-    return;
-  }
-  if (const auto* text = value.get_if<std::string>()) {
-    (*params)[std::string(key)] = *text;
-  } else if (const auto* flag = value.get_if<bool>()) {
-    (*params)[std::string(key)] = *flag ? "true" : "false";
-  } else if (const auto* number = value.get_if<double>()) {
-    (*params)[std::string(key)] = FormatNumber(*number);
-  }
-}
-
-void AddScalarParam(std::map<std::string, std::string>* params, std::string_view key,
-                    const glz::json_t& object, std::string_view field, double fallback) {
-  const auto* node = vinput::json::Find(object, field);
-  if (node == nullptr) {
-    AddScalarParam(params, key, glz::json_t(fallback));
-    return;
-  }
-  AddScalarParam(params, key, *node);
-}
-
-void AddScalarParam(std::map<std::string, std::string>* params, std::string_view key,
-                    const glz::json_t& object, std::string_view field, std::string_view fallback) {
-  const auto* node = vinput::json::Find(object, field);
-  if (node == nullptr) {
-    AddScalarParam(params, key, glz::json_t(std::string(fallback)));
-    return;
-  }
-  AddScalarParam(params, key, *node);
-}
-
-void AddScalarParam(std::map<std::string, std::string>* params, std::string_view key,
-                    const glz::json_t& object, std::string_view field, int fallback) {
-  AddScalarParam(params, key, object, field, static_cast<double>(fallback));
-}
-
 void ResolveModelFileField(const fs::path& dir, const fs::path& model_root, const glz::json_t& obj,
                            std::string_view field, std::string_view file_key, ModelInfo* info) {
   const auto* node = vinput::json::Find(obj, field);
@@ -248,7 +191,6 @@ void ApplyLmConfig(const fs::path& dir, const fs::path& model_root, ModelInfo* i
   if (const auto* lm_config = vinput::json::Find(info->recognizer_config, "lm_config");
       lm_config != nullptr && lm_config->is_object()) {
     ResolveModelFileField(dir, model_root, *lm_config, "model", "lm", info);
-    AddScalarParam(&info->params, "lm_scale", *lm_config, "scale", 0.0);
   }
 }
 
@@ -261,46 +203,34 @@ void PopulateRecognizerParams(const fs::path& dir, const fs::path& model_root, M
           vinput::json::Find(info->recognizer_config, "ctc_fst_decoder_config");
       ctc_config != nullptr && ctc_config->is_object()) {
     ResolveModelFileField(dir, model_root, *ctc_config, "graph", "graph", info);
-    AddScalarParam(&info->params, "ctc_fst_max_active", *ctc_config, "max_active", 0);
   }
   if (const auto* hr_config = vinput::json::Find(info->recognizer_config, "hr");
       hr_config != nullptr && hr_config->is_object()) {
     ResolveModelFileField(dir, model_root, *hr_config, "lexicon", "hr_lexicon", info);
     ResolveModelFileField(dir, model_root, *hr_config, "rule_fsts", "hr_rule_fsts", info);
   }
-  AddScalarParam(&info->params, "decoding_method", info->recognizer_config, "decoding_method",
-                 std::string{});
-  AddScalarParam(&info->params, "max_active_paths", info->recognizer_config, "max_active_paths", 0);
-  AddScalarParam(&info->params, "enable_endpoint", info->recognizer_config, "enable_endpoint", 0);
-  AddScalarParam(&info->params, "rule1_min_trailing_silence", info->recognizer_config,
-                 "rule1_min_trailing_silence", 0.0);
-  AddScalarParam(&info->params, "rule2_min_trailing_silence", info->recognizer_config,
-                 "rule2_min_trailing_silence", 0.0);
-  AddScalarParam(&info->params, "rule3_min_utterance_length", info->recognizer_config,
-                 "rule3_min_utterance_length", 0.0);
-  AddScalarParam(&info->params, "hotwords_score", info->recognizer_config, "hotwords_score", 0.0);
-  AddScalarParam(&info->params, "blank_penalty", info->recognizer_config, "blank_penalty", 0.0);
 }
 
-void ApplyModelScalarParams(ModelInfo* info) {
-  AddScalarParam(&info->params, "num_threads", info->model_config, "num_threads", 0);
-  AddScalarParam(&info->params, "debug", info->model_config, "debug", 0);
-  AddScalarParam(&info->params, "provider", info->model_config, "provider", std::string{});
-  AddScalarParam(&info->params, "model_type", info->model_config, "model_type", std::string{});
-  AddScalarParam(&info->params, "modeling_unit", info->model_config, "modeling_unit",
-                 std::string{});
-}
+// Family configs contain both file paths and parameters such as language, task and prompts.
+// Only fields belonging to the sherpa-onnx family configs are resolved here. Common model
+// fields (for example tokens) are handled at the model root, and recognizer files separately.
+constexpr std::string_view kFamilyAssetFields[] = {
+    "model",           "encoder",
+    "decoder",         "joiner",
+    "preprocessor",    "uncached_decoder",
+    "cached_decoder",  "merged_decoder",
+    "encoder_adaptor", "llm",
+    "embedding",       "tokenizer",
+    "conv_frontend",
+};
 
 void ApplyFamilyConfig(const fs::path& dir, const fs::path& model_root, ModelInfo* info) {
-  const auto& model_config = info->model_config;
-  if (const auto* family_config = vinput::json::Find(model_config, info->family);
-      family_config != nullptr && family_config->is_object()) {
-    for (const auto& [key, value] : family_config->get_object()) {
-      if (value.is_string()) {
-        ResolveModelFileField(dir, model_root, *family_config, key, key, info);
-      }
-      AddScalarParam(&info->params, key, value);
-    }
+  const auto* family_config = vinput::json::Find(info->model_config, info->family);
+  if (family_config == nullptr || !family_config->is_object()) {
+    return;
+  }
+  for (const auto field : kFamilyAssetFields) {
+    ResolveModelFileField(dir, model_root, *family_config, field, field, info);
   }
 }
 
@@ -322,14 +252,15 @@ vinput::Expected<ModelInfo> ParseModelJson(const fs::path& dir, const fs::path& 
                                    "': " + root_ec.message());
   }
 
-  info.backend = vinput::json::String(j, "backend");
-  info.runtime = vinput::json::String(j, "runtime");
-  info.family = vinput::json::String(j, "family");
-  info.model_type = info.family;
-  info.language = vinput::json::String(j, "language", "auto");
-  info.supports_hotwords = vinput::json::Bool(j, "supports_hotwords");
-  info.supports_token_timestamps = vinput::json::Bool(j, "supports_token_timestamps");
-  info.size_bytes = static_cast<uint64_t>(vinput::json::Int64(j, "size_bytes", 0));
+  const auto manifest = vinput::asr::ReadModelManifest(j);
+  info.backend = manifest.backend;
+  info.runtime = manifest.runtime;
+  info.family = manifest.family;
+  info.model_type = manifest.family;
+  info.language = manifest.language;
+  info.supports_hotwords = manifest.supports_hotwords;
+  info.supports_token_timestamps = manifest.supports_token_timestamps;
+  info.size_bytes = manifest.size_bytes;
   if (const auto* recognizer = vinput::json::Find(j, "recognizer");
       recognizer != nullptr && recognizer->is_object()) {
     info.recognizer_config = *recognizer;
@@ -346,7 +277,6 @@ vinput::Expected<ModelInfo> ParseModelJson(const fs::path& dir, const fs::path& 
 
   ApplyLmConfig(dir, model_root, &info);
   PopulateRecognizerParams(dir, model_root, &info);
-  ApplyModelScalarParams(&info);
   ApplyFamilyConfig(dir, model_root, &info);
 
   return info;
@@ -389,17 +319,13 @@ bool HasModelFiles(const ModelInfo& info) {
 } // namespace
 
 std::string ModelInfo::RuntimeLanguageHint() const {
-  if (model_config.contains(family) && model_config[family].is_object()) {
-    if (auto hint = FamilyLanguageField(model_config[family]); hint.has_value()) {
+  const auto* family_config = vinput::json::Find(model_config, family);
+  if (family_config != nullptr && family_config->is_object()) {
+    if (const auto hint = FamilyLanguageField(*family_config); hint.has_value()) {
       return *hint;
     }
   }
-
-  if (LooksLikeRuntimeLanguage(language)) {
-    return language;
-  }
-
-  return {};
+  return LooksLikeRuntimeLanguage(language) ? language : std::string{};
 }
 
 // ---------------------------------------------------------------------------
@@ -547,26 +473,17 @@ std::vector<ModelSummary> ModelManager::ListDetailed(const std::string& active_m
         const std::string content{std::istreambuf_iterator<char>(file),
                                   std::istreambuf_iterator<char>()};
         glz::json_t j;
-        const bool typed_ok = !bool(glz::read_json(j, content)) && j.is_object() && [&j] {
-          const auto* family = vinput::json::Find(j, "family");
-          const auto* language = vinput::json::Find(j, "language");
-          const auto* hotwords = vinput::json::Find(j, "supports_hotwords");
-          const auto* size = vinput::json::Find(j, "size_bytes");
-          return (family == nullptr || family->is_string()) &&
-                 (language == nullptr || language->is_string()) &&
-                 (hotwords == nullptr || hotwords->is_boolean()) &&
-                 (size == nullptr || size->is_number());
-        }();
-        if (!typed_ok) {
+        if (bool(glz::read_json(j, content)) || !vinput::asr::HasValidSummaryMetadata(j)) {
           s.state = ModelState::Broken;
           summaries.push_back(std::move(s));
           return;
         }
-        s.model_type = vinput::json::String(j, "family");
-        s.language = vinput::json::String(j, "language", "auto");
-        s.supports_hotwords = vinput::json::Bool(j, "supports_hotwords");
-        s.supports_token_timestamps = vinput::json::Bool(j, "supports_token_timestamps");
-        s.size_bytes = static_cast<uint64_t>(vinput::json::Int64(j, "size_bytes", 0));
+        const auto manifest = vinput::asr::ReadModelManifest(j);
+        s.model_type = manifest.family;
+        s.language = manifest.language;
+        s.supports_hotwords = manifest.supports_hotwords;
+        s.supports_token_timestamps = manifest.supports_token_timestamps;
+        s.size_bytes = manifest.size_bytes;
 
         s.state = (model_id == active_model) ? ModelState::Active : ModelState::Installed;
         summaries.push_back(std::move(s));

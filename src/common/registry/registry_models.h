@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "common/asr/model_manifest.h"
 #include "common/json/json_access.h"
 
 struct RemoteModelEntry {
@@ -19,16 +20,19 @@ struct RemoteModelEntry {
   std::string language;
   glz::json_t vinput_model; // pre-built vinput-model.json content
 
-  // Convenience accessors reading from vinput_model
+  // Convenience accessors reading from the shared model metadata definition.
   [[nodiscard]] std::string model_type() const {
-    return vinput::json::String(vinput_model, "family",
-                                vinput::json::String(vinput_model, "model_type"));
+    const auto* family = vinput::json::Find(vinput_model, "family");
+    if (family != nullptr && family->is_string()) {
+      return family->get<std::string>();
+    }
+    return vinput::json::String(vinput_model, "model_type");
   }
   [[nodiscard]] bool supports_hotwords() const {
-    return vinput::json::Bool(vinput_model, "supports_hotwords");
+    return vinput::asr::ReadModelManifest(vinput_model).supports_hotwords;
   }
   [[nodiscard]] bool supports_token_timestamps() const {
-    return vinput::json::Bool(vinput_model, "supports_token_timestamps");
+    return vinput::asr::ReadModelManifest(vinput_model).supports_token_timestamps;
   }
 };
 

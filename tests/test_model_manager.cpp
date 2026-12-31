@@ -244,6 +244,66 @@ void TestValidateRejectsPathEscape() {
   TEST_ASSERT(result.error().find("out-of-bounds") != std::string::npos);
 }
 
+void TestExplicitFamilyAssetFields() {
+  const TempBaseDir temp;
+  const fs::path sense_dir = temp.path / "sherpa" / "sense";
+  fs::create_directories(sense_dir);
+  WriteFile(sense_dir / "tokens.txt", "<blk> 0\n");
+  WriteFile(sense_dir / "nested-tokens.txt", "<blk> 0\n");
+  WriteFile(sense_dir / "model.onnx", "fake-onnx-weights");
+  WriteFile(sense_dir / "vinput-model.json", R"json({
+  "family": "sense_voice",
+  "language": "zh",
+  "model": {
+    "tokens": "tokens.txt",
+    "sense_voice": {
+      "model": "model.onnx",
+      "tokens": "nested-tokens.txt",
+      "language": "zh",
+      "task": "transcribe",
+      "system_prompt": "transcribe verbatim",
+      "use_itn": true
+    }
+  }
+})json");
+  const ModelManager sense(temp.path.string(), "model.sherpa.sense");
+  const auto info = sense.GetModelInfo();
+  TEST_ASSERT(info.has_value() && info->rejected_files.empty());
+  TEST_ASSERT(info->File("model") == (sense_dir / "model.onnx").string());
+  TEST_ASSERT(info->File("tokens") == (sense_dir / "tokens.txt").string());
+  TEST_ASSERT(info->files.size() == 2);
+  TEST_ASSERT(!info->files.contains("language"));
+  TEST_ASSERT(!info->files.contains("task"));
+  TEST_ASSERT(!info->files.contains("system_prompt"));
+  TEST_ASSERT(!info->files.contains("use_itn"));
+  TEST_ASSERT(sense.Validate("model.sherpa.sense").has_value());
+
+  const fs::path escape_dir = temp.path / "sherpa" / "escape-family";
+  fs::create_directories(escape_dir);
+  WriteFile(escape_dir / "tokens.txt", "<blk> 0\n");
+  WriteFile(escape_dir / "decoder.onnx", "fake-decoder");
+  WriteFile(escape_dir / "joiner.onnx", "fake-joiner");
+  WriteFile(escape_dir / "vinput-model.json", R"json({
+  "family": "transducer",
+  "model": {
+    "tokens": "tokens.txt",
+    "transducer": {
+      "encoder": "../../outside.onnx",
+      "decoder": "decoder.onnx",
+      "joiner": "joiner.onnx"
+    }
+  }
+})json");
+  const ModelManager escape(temp.path.string(), "model.sherpa.escape-family");
+  const auto invalid = escape.GetModelInfo();
+  TEST_ASSERT(invalid.has_value());
+  TEST_ASSERT(invalid->rejected_files.contains("encoder"));
+  TEST_ASSERT(invalid->File("encoder").empty());
+  const auto validation = escape.Validate("model.sherpa.escape-family");
+  TEST_ASSERT(!validation.has_value());
+  TEST_ASSERT(validation.error().find("out-of-bounds") != std::string::npos);
+}
+
 void TestValidateRejectsMissingAssets() {
   const TempBaseDir temp;
 
@@ -428,6 +488,91 @@ void TestSupportsTokenTimestampsMetadata() {
   TEST_ASSERT(remote_timed.supports_token_timestamps());
 }
 
+void TestSharedModelMetadataBehavior() {
+  const TempBaseDir temp;
+  const fs::path dir = temp.path / "sherpa" / "metadata";
+  fs::create_directories(dir);
+  WriteFile(dir / "tokens.txt", "<blk> 0\n");
+  WriteFile(dir / "encoder.onnx", "fake-onnx-weights");
+  WriteFile(dir / "vinput-model.json", R"json({
+  "family": "transducer",
+  "model": {"tokens": "tokens.txt", "transducer": {"encoder": "encoder.onnx"}}
+})json");
+  const ModelManager manager(temp.path.string(), "model.sherpa.metadata");
+  const auto info = manager.GetModelInfo();
+  TEST_ASSERT(info.has_value());
+  TEST_ASSERT(info->language == "auto");
+  TEST_ASSERT(!info->supports_hotwords && !info->supports_token_timestamps);
+  TEST_ASSERT(info->size_bytes == 0);
+  const auto summaries = manager.ListDetailed("model.sherpa.metadata");
+  TEST_ASSERT(summaries.size() == 1);
+  TEST_ASSERT(summaries[0].state == ModelState::Active);
+  TEST_ASSERT(summaries[0].language == "auto");
+  TEST_ASSERT(summaries[0].size_bytes == 0);
+
+  WriteFile(dir / "vinput-model.json", R"json({
+  "family": "transducer",
+  "language": 42,
+  "supports_hotwords": 1,
+  "size_bytes": "bad",
+  "model": {"tokens": "tokens.txt", "transducer": {"encoder": "encoder.onnx"}}
+})json");
+  const auto broken = manager.ListDetailed("");
+  TEST_ASSERT(broken.size() == 1 && broken[0].state == ModelState::Broken);
+  const auto lenient = manager.GetModelInfo();
+  TEST_ASSERT(lenient.has_value());
+  TEST_ASSERT(lenient->language == "auto");
+  TEST_ASSERT(!lenient->supports_hotwords);
+  TEST_ASSERT(lenient->size_bytes == 0);
+
+  RemoteModelEntry legacy;
+  legacy.vinput_model = glz::json_t(glz::json_t::object_t{{"model_type", "legacy"}});
+  TEST_ASSERT(legacy.model_type() == "legacy");
+  RemoteModelEntry canonical;
+  canonical.vinput_model =
+      glz::json_t(glz::json_t::object_t{{"family", "transducer"}, {"model_type", "legacy"}});
+  TEST_ASSERT(canonical.model_type() == "transducer");
+  RemoteModelEntry empty_family;
+  empty_family.vinput_model =
+      glz::json_t(glz::json_t::object_t{{"family", ""}, {"model_type", "legacy"}});
+  TEST_ASSERT(empty_family.model_type().empty());
+}
+
+void TestRuntimeLanguageHintCompatibility() {
+  ModelInfo info;
+  info.family = "sense_voice";
+  const auto family_config = [&](std::string_view key, const glz::json_t& value) {
+    info.model_config = glz::json_t(glz::json_t::object_t{
+        {"sense_voice", glz::json_t(glz::json_t::object_t{{std::string(key), value}})},
+    });
+  };
+
+  info.language = "zh";
+  TEST_ASSERT(info.RuntimeLanguageHint() == "zh");
+  family_config("language", glz::json_t("en"));
+  TEST_ASSERT(info.RuntimeLanguageHint() == "en");
+  family_config("src_lang", glz::json_t("fr"));
+  TEST_ASSERT(info.RuntimeLanguageHint() == "fr");
+  info.model_config = glz::json_t(glz::json_t::object_t{
+      {"sense_voice", glz::json_t(glz::json_t::object_t{{"language", glz::json_t(42)},
+                                                        {"src_lang", glz::json_t("de")}})}});
+  TEST_ASSERT(info.RuntimeLanguageHint() == "de");
+  family_config("language", glz::json_t(""));
+  TEST_ASSERT(info.RuntimeLanguageHint().empty());
+
+  info.model_config = glz::json_t(glz::json_t::object_t{});
+  info.language = "zh_en";
+  TEST_ASSERT(info.RuntimeLanguageHint().empty());
+  info.language = "multilingual";
+  TEST_ASSERT(info.RuntimeLanguageHint().empty());
+  info.language = "zh-hans";
+  TEST_ASSERT(info.RuntimeLanguageHint() == "zh-hans");
+  info.language = "auto";
+  TEST_ASSERT(info.RuntimeLanguageHint() == "auto");
+  info.language = "ZH";
+  TEST_ASSERT(info.RuntimeLanguageHint().empty());
+}
+
 void TestFunasrNanoAssetResolution() {
   const TempBaseDir temp;
   const fs::path dir = temp.path / "sherpa" / "funasr-nano";
@@ -555,11 +700,14 @@ int main() {
   TestEnsureModelsMissingMetadata();
   TestGetModelInfoInvalidJson();
   TestValidateRejectsPathEscape();
+  TestExplicitFamilyAssetFields();
   TestValidateRejectsMissingAssets();
   TestValidateRejectsMissingFamily();
   TestValidateSuccess();
   TestListModelsAndListDetailed();
   TestSupportsTokenTimestampsMetadata();
+  TestSharedModelMetadataBehavior();
+  TestRuntimeLanguageHintCompatibility();
   TestFunasrNanoAssetResolution();
   TestFetchModelRegistryFromCache();
   TestRemoveModel();
