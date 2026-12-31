@@ -12,7 +12,7 @@ jobs:
         include:
           - { os: ubuntu:24.04, compiler: clang++-18, label: clang18 }
           - { os: ubuntu:24.04, compiler: g++-13, label: gcc13 }
-          - { os: debian:11, compiler: clang++-18, label: bullseye }
+          - { os: debian:bullseye-20240211, compiler: clang++-18, label: bullseye }
     runs-on: ubuntu-24.04
     container: ${{ matrix.os }}
     timeout-minutes: 16
@@ -26,7 +26,7 @@ jobs:
             echo "deb http://deb.debian.org/debian bullseye main" > /etc/apt/sources.list
           fi
           apt-get -o Acquire::Retries=3 update -qq
-          apt-get install -y -qq --no-install-recommends git ca-certificates curl python3 libarchive-dev gnupg
+          apt-get install -y --no-install-recommends git ca-certificates curl python3 libarchive-dev gnupg bzip2
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
