@@ -37,24 +37,16 @@ bool IsValidModelSegment(std::string_view segment) {
 }
 
 bool LooksLikeRuntimeLanguage(std::string_view value) {
-  if (value.empty()) {
-    return false;
-  }
-  for (const char c : value) {
-    const bool ok = (c >= 'a' && c <= 'z') || c == '-' || c == '_';
-    if (!ok) {
-      return false;
-    }
-  }
-  return value != "multilingual" && value.find('_') == std::string_view::npos;
+  return !value.empty() && value != "multilingual" &&
+         std::ranges::all_of(value, [](char c) { return (c >= 'a' && c <= 'z') || c == '-'; });
 }
 
 std::optional<std::string> FamilyLanguageField(const glz::json_t& family_config) {
-  if (family_config.contains("language") && family_config["language"].is_string()) {
-    return family_config["language"].get<std::string>();
-  }
-  if (family_config.contains("src_lang") && family_config["src_lang"].is_string()) {
-    return family_config["src_lang"].get<std::string>();
+  for (const auto field : {"language", "src_lang"}) {
+    if (const auto* node = vinput::json::Find(family_config, field);
+        node != nullptr && node->is_string()) {
+      return node->get<std::string>();
+    }
   }
   return std::nullopt;
 }
@@ -331,17 +323,13 @@ bool HasModelFiles(const ModelInfo& info) {
 } // namespace
 
 std::string ModelInfo::RuntimeLanguageHint() const {
-  if (model_config.contains(family) && model_config[family].is_object()) {
-    if (auto hint = FamilyLanguageField(model_config[family]); hint.has_value()) {
+  const auto* family_config = vinput::json::Find(model_config, family);
+  if (family_config != nullptr && family_config->is_object()) {
+    if (const auto hint = FamilyLanguageField(*family_config); hint.has_value()) {
       return *hint;
     }
   }
-
-  if (LooksLikeRuntimeLanguage(language)) {
-    return language;
-  }
-
-  return {};
+  return LooksLikeRuntimeLanguage(language) ? language : std::string{};
 }
 
 // ---------------------------------------------------------------------------

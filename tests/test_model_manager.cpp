@@ -530,6 +530,41 @@ void TestSharedModelMetadataBehavior() {
   TEST_ASSERT(canonical.model_type() == "transducer");
 }
 
+void TestRuntimeLanguageHintCompatibility() {
+  ModelInfo info;
+  info.family = "sense_voice";
+  const auto family_config = [&](std::string_view key, const glz::json_t& value) {
+    info.model_config = glz::json_t(glz::json_t::object_t{
+        {"sense_voice", glz::json_t(glz::json_t::object_t{{std::string(key), value}})},
+    });
+  };
+
+  info.language = "zh";
+  TEST_ASSERT(info.RuntimeLanguageHint() == "zh");
+  family_config("language", glz::json_t("en"));
+  TEST_ASSERT(info.RuntimeLanguageHint() == "en");
+  family_config("src_lang", glz::json_t("fr"));
+  TEST_ASSERT(info.RuntimeLanguageHint() == "fr");
+  info.model_config = glz::json_t(glz::json_t::object_t{
+      {"sense_voice", glz::json_t(glz::json_t::object_t{{"language", glz::json_t(42)},
+                                                        {"src_lang", glz::json_t("de")}})}});
+  TEST_ASSERT(info.RuntimeLanguageHint() == "de");
+  family_config("language", glz::json_t(""));
+  TEST_ASSERT(info.RuntimeLanguageHint().empty());
+
+  info.model_config = glz::json_t(glz::json_t::object_t{});
+  info.language = "zh_en";
+  TEST_ASSERT(info.RuntimeLanguageHint().empty());
+  info.language = "multilingual";
+  TEST_ASSERT(info.RuntimeLanguageHint().empty());
+  info.language = "zh-hans";
+  TEST_ASSERT(info.RuntimeLanguageHint() == "zh-hans");
+  info.language = "auto";
+  TEST_ASSERT(info.RuntimeLanguageHint() == "auto");
+  info.language = "ZH";
+  TEST_ASSERT(info.RuntimeLanguageHint().empty());
+}
+
 void TestFunasrNanoAssetResolution() {
   const TempBaseDir temp;
   const fs::path dir = temp.path / "sherpa" / "funasr-nano";
@@ -664,6 +699,7 @@ int main() {
   TestListModelsAndListDetailed();
   TestSupportsTokenTimestampsMetadata();
   TestSharedModelMetadataBehavior();
+  TestRuntimeLanguageHintCompatibility();
   TestFunasrNanoAssetResolution();
   TestFetchModelRegistryFromCache();
   TestRemoveModel();
