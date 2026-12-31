@@ -13,7 +13,11 @@ for mode in 0 1 2 3 4; do
 done
 "$CXX" "${flags[@]}" prototype921/semantics.cc -o /tmp/semantics
 /tmp/semantics | tee probe-results/semantics.txt
-for phase in diff sherpa; do
+mkdir -p /tmp/catalog
+for kind in models providers adapters triggers receivers; do
+  curl --retry 3 -fsSL "https://raw.githubusercontent.com/vinput-universe/vinput-registry/5277c86272a31aeb101128839fe3961abb6d11db/registry/$kind.json" -o "/tmp/catalog/$kind.json"
+done
+for phase in sherpa diff; do
   if [[ -f "prototype921/$phase.sh" ]]; then
     source "prototype921/$phase.sh"
   fi

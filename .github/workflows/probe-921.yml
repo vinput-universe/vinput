@@ -22,12 +22,15 @@ jobs:
     steps:
       - name: Prepare throwaway container
         run: |
-          apt-get update -qq
+          if [ "${{ matrix.label }}" = bullseye ]; then
+            echo "deb http://deb.debian.org/debian bullseye main" > /etc/apt/sources.list
+          fi
+          apt-get -o Acquire::Retries=3 update -qq
           apt-get install -y -qq --no-install-recommends git ca-certificates curl python3 libarchive-dev gnupg
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 12
+          fetch-depth: 25
       - name: Install compiler
         shell: bash
         run: |
