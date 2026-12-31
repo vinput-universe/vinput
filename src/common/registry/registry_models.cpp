@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <sys/types.h>
 #include <system_error>
 #include <utility>
@@ -28,6 +29,7 @@
 #include "common/json/json_access.h"
 #include "common/registry/registry_cache.h"
 #include "common/registry/registry_fetch.h"
+#include "common/registry/registry_json.h"
 #include "common/utils/downloader.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/path_utils.h"
@@ -44,59 +46,25 @@ constexpr auto kManifestWriteOpts = glz::opts{.prettify = uint8_t{1}, .indentati
 
 namespace {
 
-std::optional<RemoteModelEntry> ParseRemoteModelEntry(const glz::json_t& item) {
-  RemoteModelEntry e;
-  e.id = vinput::json::String(item, "id");
-  e.short_id = vinput::json::String(item, "short_id");
-  e.size_bytes = static_cast<uint64_t>(vinput::json::Int64(item, "size_bytes", 0));
-  e.language = vinput::json::String(item, "language");
-  for (auto& url : vinput::json::Strings(item, "urls")) {
-    if (!url.empty()) {
-      e.urls.push_back(std::move(url));
-    }
-  }
-  e.sha256 = vinput::json::String(item, "sha256");
-  if (const auto* model = vinput::json::Find(item, "vinput_model")) {
-    e.vinput_model = *model;
-  }
-  if (!e.id.empty() && !e.urls.empty()) {
-    return e;
-  }
-  return std::nullopt;
-}
-
 std::vector<RemoteModelEntry> ParseRegistryJson(const std::string& content, std::string* error) {
-  std::vector<RemoteModelEntry> entries;
-
-  glz::json_t root;
-  if (const auto ec = glz::read_json(root, content); bool(ec)) {
-    if (error != nullptr) {
-      *error = "failed to parse registry JSON: " + glz::format_error(ec, content);
+  using T = RemoteModelEntry;
+  std::vector<T> entries;
+  for (auto& item : vinput::registry::ReadItems(content, "registry JSON", error)) {
+    T entry;
+    vinput::registry::ReadFields<&T::id, &T::short_id, &T::language, &T::sha256>(entry, item);
+    if (entry.id.empty()) {
+      continue;
     }
-    return entries;
-  }
-  const auto* items = vinput::json::Find(root, "items");
-  if (items == nullptr) {
-    if (error != nullptr) {
-      *error = "registry JSON is not an object or is missing array field 'items'";
+    entry.urls = vinput::registry::ReadDownloadUrls(item, "urls");
+    if (entry.urls.empty()) {
+      continue;
     }
-    return entries;
-  }
-  const auto* item_array = items->get_if<glz::json_t::array_t>();
-  if (item_array == nullptr) {
-    if (error != nullptr) {
-      *error = "registry JSON is missing array field 'items'";
+    entry.size_bytes = static_cast<uint64_t>(vinput::json::Int64(item, "size_bytes"));
+    if (auto* model = vinput::json::Find(item, "vinput_model")) {
+      entry.vinput_model = std::move(*model);
     }
-    return entries;
+    entries.push_back(std::move(entry));
   }
-
-  entries.reserve(item_array->size());
-  for (const auto& item : *item_array) {
-    if (auto entry = ParseRemoteModelEntry(item)) {
-      entries.push_back(std::move(*entry));
-    }
-  }
-
   return entries;
 }
 

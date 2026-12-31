@@ -42,6 +42,7 @@ endif ()
 
 # 1. Common & Config core tests
 vinput_add_test(test_installed_manifest)
+vinput_add_test(test_provider_model_cache)
 vinput_add_test(test_process_utils)
 vinput_add_test(test_process_session)
 vinput_add_test(test_client_manager)

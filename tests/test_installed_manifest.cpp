@@ -1,6 +1,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <glaze/json/json_t.hpp>
+#include <glaze/json/read.hpp>
+#include <ios>
 #include <iostream>
 #include <map>
 #include <string>
@@ -8,9 +11,12 @@
 
 #include "common/config/core_config_types.h"
 #include "common/registry/installed_manifest.h"
+#include "common/registry/registry_cache.h"
 #include "common/registry/registry_scripts.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/version_utils.h"
+
+#include "scoped_xdg_config.h"
 
 namespace {
 
@@ -84,6 +90,71 @@ void TestManifestSaveLoad() {
 
   std::error_code ec;
   std::filesystem::remove_all(tmp_dir, ec);
+}
+
+void TestManifestResilience() {
+  const auto tmp_dir = vinput::file::ScopedTempDir::Create();
+  ExpectTrue(tmp_dir != nullptr);
+  const auto manifest_path = tmp_dir->Path() / "installed.json";
+
+  ExpectTrue(vinput::file::AtomicWriteTextFile(manifest_path, R"json({
+  "version": 1,
+  "unknown_top_level": true,
+  "resources": {
+    "provider.test.valid": {
+      "kind": "provider",
+      "version": "1.2.3",
+      "sha256": "deadbeef",
+      "installed_at": 1700000000.0,
+      "extra": "ignored"
+    },
+    "provider.test.not_object": 42,
+    "provider.test.bad_field": {
+      "id": "wrong.id",
+      "kind": 123,
+      "version": "1.2",
+      "installed_at": 12.5
+    }
+  }
+})json")
+                 .has_value());
+
+  const auto loaded = vinput::registry::InstalledManifest::Load(manifest_path);
+  ExpectTrue(loaded.List().size() == 2);
+  const auto* valid = loaded.Get("provider.test.valid");
+  ExpectTrue(valid != nullptr);
+  ExpectEq(valid->kind, "provider");
+  ExpectEq(valid->version, "1.2.3");
+  ExpectEq(valid->sha256, "deadbeef");
+  ExpectTrue(valid->installed_at == 1700000000ULL);
+  ExpectTrue(loaded.Get("provider.test.not_object") == nullptr);
+  const auto* partial = loaded.Get("provider.test.bad_field");
+  ExpectTrue(partial != nullptr);
+  ExpectEq(partial->id, "provider.test.bad_field");
+  ExpectTrue(partial->kind.empty());
+  ExpectEq(partial->version, "1.2");
+  ExpectTrue(partial->installed_at == 0);
+
+  ExpectTrue(loaded.Save(manifest_path));
+  const auto saved = vinput::file::ReadTextFile(manifest_path);
+  glz::json_t doc;
+  ExpectTrue(saved.has_value() && !glz::read_json(doc, *saved));
+  ExpectTrue(doc["version"].get_number() == 1);
+  const auto& record = doc["resources"]["provider.test.valid"];
+  ExpectTrue(!record.contains("id"));
+  ExpectTrue(record["installed_at"].get_number() == 1700000000.0);
+  ExpectEq(doc["resources"]["provider.test.bad_field"]["version"].get_string(), "1.2");
+
+  ExpectTrue(saved->find("\"resources\"") < saved->rfind("\"version\""));
+  ExpectTrue(saved->find("\"installed_at\"") < saved->find("\"kind\""));
+  ExpectTrue(saved->find("\"kind\"") < saved->find("\"sha256\""));
+  ExpectTrue(saved->find("\"sha256\"") < saved->find("\"version\""));
+
+  ExpectTrue(vinput::file::AtomicWriteTextFile(manifest_path, R"({"version": 1})").has_value());
+  ExpectTrue(vinput::registry::InstalledManifest::Load(manifest_path).List().empty());
+
+  ExpectTrue(vinput::file::AtomicWriteTextFile(manifest_path, "{not json").has_value());
+  ExpectTrue(vinput::registry::InstalledManifest::Load(manifest_path).List().empty());
 }
 
 void TestComputeFileSha256() {
@@ -292,15 +363,86 @@ void TestHierarchicalResourcePaths() {
       DefaultLocalScriptPath(Kind::kTrigger, "receiver.vendor.foo").empty()); // Mismatched kind
 }
 
+void TestFetchScriptRegistryFromCache() {
+  const vinput::test::ScopedXdgConfigDir cache_dir("vinput_test_script_registry", "XDG_CACHE_HOME");
+  const auto cache_path = vinput::registry::cache::AsrProviderRegistryPath();
+  std::filesystem::create_directories(cache_path.parent_path());
+  {
+    std::ofstream out(cache_path, std::ios::binary | std::ios::trunc);
+    out << R"json({
+  "extra_top_level": "ignored",
+  "items": [
+    {
+      "id": "provider.demo.streaming",
+      "short_id": "demo-stream",
+      "version": "1.2.0",
+      "sha256": "abc123",
+      "vinput_version": ">= 2.0.0",
+      "stream": true,
+      "supports_token_timestamps": true,
+      "command": "python3",
+      "script_urls": ["https://example.invalid/entry.py", 42, "", "mirror"],
+      "readme_url": "https://example.invalid/README.md",
+      "envs": [
+        42,
+        {"name": "VINPUT_ASR_KEY", "required": true},
+        {"name": "OPTIONAL", "required": 1},
+        {"name": "", "required": false}
+      ],
+      "extra_field": 99
+    },
+    {
+      "id": "provider.demo.missing_urls",
+      "command": "python3",
+      "script_urls": [false, ""]
+    },
+    {
+      "\u0069d": "provider.demo.legacy",
+      "command": "sh",
+      "script_urls": ["run.sh"],
+      "stream": 1,
+      "supports_token_timestamps": "yes",
+      "version": false
+    },
+    "not-an-object"
+  ]
+})json";
+  }
+
+  const CoreConfig config;
+  std::string error;
+  const auto entries = vinput::script::FetchRegistry(config, vinput::script::Kind::kAsrProvider,
+                                                     {"invalid://offline"}, &error);
+  ExpectTrue(error.empty());
+  ExpectTrue(entries.size() == 2);
+  ExpectEq(entries[0].id, "provider.demo.streaming");
+  ExpectEq(entries[0].short_id, "demo-stream");
+  ExpectTrue(entries[0].stream);
+  ExpectTrue(entries[0].supports_token_timestamps);
+  ExpectTrue(entries[0].script_urls.size() == 2);
+  ExpectEq(entries[0].script_urls[1], "mirror");
+  ExpectEq(entries[0].script_urls[0], "https://example.invalid/entry.py");
+  ExpectTrue(entries[0].envs.size() == 2);
+  ExpectEq(entries[0].envs[0].name, "VINPUT_ASR_KEY");
+  ExpectTrue(entries[0].envs[0].required);
+  ExpectEq(entries[0].envs[1].name, "OPTIONAL");
+  ExpectTrue(!entries[0].envs[1].required);
+  ExpectEq(entries[1].id, "provider.demo.legacy");
+  ExpectTrue(!entries[1].stream && !entries[1].supports_token_timestamps);
+  ExpectTrue(entries[1].version.empty());
+}
+
 } // namespace
 
 int main() {
   TestManifestSaveLoad();
+  TestManifestResilience();
   TestComputeFileSha256();
   TestCheckResourceVersion();
   TestMaterializeTriggerAndReceiver();
   TestSemanticVersionComparison();
   TestHierarchicalResourcePaths();
+  TestFetchScriptRegistryFromCache();
   std::cout << "All installed_manifest tests passed!\n";
   return 0;
 }

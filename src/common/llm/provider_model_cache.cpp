@@ -8,7 +8,6 @@
 #include <glaze/json/read.hpp>
 #include <set>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -23,7 +22,7 @@ namespace vinput::llm {
 
 namespace {
 
-// The cache is keyed by runtime provider ids, so its shape stays dynamic.
+// Keep the original document so a local update preserves unrelated provider and root fields.
 constexpr auto kCacheWriteOpts = glz::opts{.prettify = uint8_t{1}, .indentation_width = 2};
 
 bool ReadCacheFile(glz::json_t* out) {
@@ -69,20 +68,12 @@ void PruneOrphanedCacheProviders(glz::json_t* cache_providers,
   if (cache_providers == nullptr || !cache_providers->is_object()) {
     return;
   }
-  std::vector<std::string> orphaned_ids;
-  for (const auto& [cached_id, cached_value] : cache_providers->get_object()) {
-    if (!active_provider_ids.contains(cached_id)) {
-      orphaned_ids.push_back(cached_id);
-    }
+  const auto erased = std::erase_if(cache_providers->get_object(), [&](const auto& entry) {
+    return !active_provider_ids.contains(entry.first);
+  });
+  if (erased != 0) {
+    WriteCacheFile(cache, nullptr);
   }
-  if (orphaned_ids.empty()) {
-    return;
-  }
-  for (const auto& orphan : orphaned_ids) {
-    cache_providers->get_object().erase(orphan);
-  }
-  std::string err;
-  WriteCacheFile(cache, &err);
 }
 
 std::pair<std::string, std::string> FindActiveCommandModel(const CoreConfig& config) {
@@ -95,22 +86,18 @@ std::pair<std::string, std::string> FindActiveCommandModel(const CoreConfig& con
 }
 
 template <typename Fn>
-void AppendProviderModels(const glz::json_t& entry, std::string_view pid, Fn add_entry) {
-  for (const auto& model : vinput::json::Strings(entry, "models")) {
-    add_entry(std::string(pid), model);
-  }
-}
-
-template <typename Fn>
-void AppendCachedProviderModels(glz::json_t* cache_providers,
+void AppendCachedProviderModels(const glz::json_t* cache_providers,
                                 const std::set<std::string>& active_provider_ids, Fn add_entry) {
   if (cache_providers == nullptr || !cache_providers->is_object()) {
     return;
   }
   for (const auto& pid : active_provider_ids) {
     const auto* entry = vinput::json::Find(*cache_providers, pid);
-    if (entry != nullptr) {
-      AppendProviderModels(*entry, pid, add_entry);
+    if (entry == nullptr) {
+      continue;
+    }
+    for (const auto& model : vinput::json::Strings(*entry, "models")) {
+      add_entry(pid, model);
     }
   }
 }
@@ -170,8 +157,7 @@ bool RemoveProviderModels(const std::string& provider_id, std::string* error) {
 
   auto* providers = vinput::json::Find(cache, "providers");
   if (providers != nullptr && providers->is_object() &&
-      providers->get_object().contains(provider_id)) {
-    providers->get_object().erase(provider_id);
+      providers->get_object().erase(provider_id) != 0) {
     return WriteCacheFile(cache, error);
   }
   return true;
