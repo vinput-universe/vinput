@@ -20,7 +20,7 @@ build() {
     "$root"/utils/{file_utils,path_utils,sandbox}.cpp -o "/tmp/$name/app" || return 1
 }
 failed=0
-for name in main members tuple seek; do
+for name in main members tuple seek native; do
   if ! build "$name" >"probe-results/$name.log" 2>&1; then
     echo "Build failed: $name"
     head -30 "probe-results/$name.log"
