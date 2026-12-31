@@ -367,10 +367,12 @@ void TestFetchScriptRegistryFromCache() {
       "stream": true,
       "supports_token_timestamps": true,
       "command": "python3",
-      "script_urls": ["https://example.invalid/entry.py", ""],
+      "script_urls": ["https://example.invalid/entry.py", 42, "", "mirror"],
       "readme_url": "https://example.invalid/README.md",
       "envs": [
+        42,
         {"name": "VINPUT_ASR_KEY", "required": true},
+        {"name": "OPTIONAL", "required": 1},
         {"name": "", "required": false}
       ],
       "extra_field": 99
@@ -378,7 +380,15 @@ void TestFetchScriptRegistryFromCache() {
     {
       "id": "provider.demo.missing_urls",
       "command": "python3",
-      "script_urls": []
+      "script_urls": [false, ""]
+    },
+    {
+      "\u0069d": "provider.demo.legacy",
+      "command": "sh",
+      "script_urls": ["run.sh"],
+      "stream": 1,
+      "supports_token_timestamps": "yes",
+      "version": false
     },
     "not-an-object"
   ]
@@ -390,16 +400,22 @@ void TestFetchScriptRegistryFromCache() {
   const auto entries = vinput::script::FetchRegistry(config, vinput::script::Kind::kAsrProvider,
                                                      {"invalid://offline"}, &error);
   ExpectTrue(error.empty());
-  ExpectEq(std::to_string(entries.size()), "1");
+  ExpectTrue(entries.size() == 2);
   ExpectEq(entries[0].id, "provider.demo.streaming");
   ExpectEq(entries[0].short_id, "demo-stream");
   ExpectTrue(entries[0].stream);
   ExpectTrue(entries[0].supports_token_timestamps);
-  ExpectEq(std::to_string(entries[0].script_urls.size()), "1");
+  ExpectTrue(entries[0].script_urls.size() == 2);
+  ExpectEq(entries[0].script_urls[1], "mirror");
   ExpectEq(entries[0].script_urls[0], "https://example.invalid/entry.py");
-  ExpectEq(std::to_string(entries[0].envs.size()), "1");
+  ExpectTrue(entries[0].envs.size() == 2);
   ExpectEq(entries[0].envs[0].name, "VINPUT_ASR_KEY");
   ExpectTrue(entries[0].envs[0].required);
+  ExpectEq(entries[0].envs[1].name, "OPTIONAL");
+  ExpectTrue(!entries[0].envs[1].required);
+  ExpectEq(entries[1].id, "provider.demo.legacy");
+  ExpectTrue(!entries[1].stream && !entries[1].supports_token_timestamps);
+  ExpectTrue(entries[1].version.empty());
 }
 
 } // namespace

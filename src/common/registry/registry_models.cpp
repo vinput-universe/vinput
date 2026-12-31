@@ -4,21 +4,17 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <atomic>
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <glaze/core/common.hpp>
-#include <glaze/core/meta.hpp>
 #include <glaze/core/opts.hpp>
-#include <glaze/core/read.hpp>
 #include <glaze/core/write.hpp>
 #include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -33,6 +29,7 @@
 #include "common/json/json_access.h"
 #include "common/registry/registry_cache.h"
 #include "common/registry/registry_fetch.h"
+#include "common/registry/registry_json.h"
 #include "common/utils/downloader.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/path_utils.h"
@@ -41,7 +38,6 @@ namespace fs = std::filesystem;
 
 // The registry and the emitted model manifest are keyed by runtime ids, so
 // their shape stays dynamic.
-constexpr auto kRegistryReadOpts = glz::opts{.error_on_unknown_keys = uint8_t{0}};
 constexpr auto kManifestWriteOpts = glz::opts{.prettify = uint8_t{1}, .indentation_width = 2};
 
 // ---------------------------------------------------------------------------
@@ -50,88 +46,25 @@ constexpr auto kManifestWriteOpts = glz::opts{.prettify = uint8_t{1}, .indentati
 
 namespace {
 
-struct RemoteModelEntryWire {
-  std::string id;
-  std::string short_id;
-  std::vector<std::string> urls;
-  std::string sha256;
-  double size_bytes = 0.0;
-  std::string language;
-  glz::json_t vinput_model;
-};
-
-struct RemoteModelListWire {
-  std::optional<std::vector<glz::raw_json>> items;
-};
-
-uint64_t NormalizeSizeBytes(double value) {
-  if (!std::isfinite(value) || value <= 0.0 ||
-      value >= static_cast<double>(std::numeric_limits<uint64_t>::max())) {
-    return 0;
-  }
-  return static_cast<uint64_t>(value);
-}
-
-} // namespace
-
-template <> struct glz::meta<RemoteModelEntryWire> {
-  using T = RemoteModelEntryWire;
-  static constexpr auto value = object("id", &T::id, "short_id", &T::short_id, "urls", &T::urls,
-                                       "sha256", &T::sha256, "size_bytes", &T::size_bytes,
-                                       "language", &T::language, "vinput_model", &T::vinput_model);
-};
-
-template <> struct glz::meta<RemoteModelListWire> {
-  using T = RemoteModelListWire;
-  static constexpr auto value = object("items", &T::items);
-};
-
-namespace {
-
-std::optional<RemoteModelEntry> ParseRemoteModelEntry(std::string_view raw_item) {
-  RemoteModelEntryWire wire;
-  if (bool(glz::read<kRegistryReadOpts>(wire, raw_item))) {
-    return std::nullopt;
-  }
-  std::erase_if(wire.urls, [](const std::string& url) { return url.empty(); });
-  if (wire.id.empty() || wire.urls.empty()) {
-    return std::nullopt;
-  }
-  RemoteModelEntry e;
-  e.id = std::move(wire.id);
-  e.short_id = std::move(wire.short_id);
-  e.urls = std::move(wire.urls);
-  e.sha256 = std::move(wire.sha256);
-  e.size_bytes = NormalizeSizeBytes(wire.size_bytes);
-  e.language = std::move(wire.language);
-  e.vinput_model = std::move(wire.vinput_model);
-  return e;
-}
-
 std::vector<RemoteModelEntry> ParseRegistryJson(const std::string& content, std::string* error) {
-  std::vector<RemoteModelEntry> entries;
-
-  RemoteModelListWire root;
-  if (const auto ec = glz::read<kRegistryReadOpts>(root, content); bool(ec)) {
-    if (error != nullptr) {
-      *error = "failed to parse registry JSON: " + glz::format_error(ec, content);
+  using T = RemoteModelEntry;
+  std::vector<T> entries;
+  for (auto& item : vinput::registry::ReadItems(content, "registry JSON", error)) {
+    T entry;
+    vinput::registry::ReadFields<&T::id, &T::short_id, &T::language, &T::sha256>(entry, item);
+    if (entry.id.empty()) {
+      continue;
     }
-    return entries;
-  }
-  if (!root.items.has_value()) {
-    if (error != nullptr) {
-      *error = "registry JSON is missing array field 'items'";
+    entry.urls = vinput::registry::ReadDownloadUrls(item, "urls");
+    if (entry.urls.empty()) {
+      continue;
     }
-    return entries;
-  }
-
-  entries.reserve(root.items->size());
-  for (const auto& item : *root.items) {
-    if (auto entry = ParseRemoteModelEntry(item.str)) {
-      entries.push_back(std::move(*entry));
+    entry.size_bytes = static_cast<uint64_t>(vinput::json::Int64(item, "size_bytes"));
+    if (auto* model = vinput::json::Find(item, "vinput_model")) {
+      entry.vinput_model = std::move(*model);
     }
+    entries.push_back(std::move(entry));
   }
-
   return entries;
 }
 

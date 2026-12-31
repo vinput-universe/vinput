@@ -4,15 +4,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
-#include <glaze/core/common.hpp>
-#include <glaze/core/meta.hpp>
-#include <glaze/core/opts.hpp>
-#include <glaze/core/read.hpp>
-#include <glaze/json/read.hpp>
+#include <glaze/json/json_t.hpp>
 #include <map>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -21,9 +15,11 @@
 #include <vector>
 
 #include "common/config/core_config_types.h"
+#include "common/json/json_access.h"
 #include "common/registry/installed_manifest.h"
 #include "common/registry/registry_cache.h"
 #include "common/registry/registry_fetch.h"
+#include "common/registry/registry_json.h"
 #include "common/utils/downloader.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/path_utils.h"
@@ -35,39 +31,6 @@ namespace vinput::script {
 namespace {
 
 namespace fs = std::filesystem;
-
-constexpr auto kRegistryReadOpts = glz::opts{.error_on_unknown_keys = uint8_t{0}};
-
-struct RegistryListWire {
-  std::optional<std::vector<glz::raw_json>> items;
-};
-
-} // namespace
-
-} // namespace vinput::script
-
-template <> struct glz::meta<vinput::script::EnvSpec> {
-  using T = vinput::script::EnvSpec;
-  static constexpr auto value = object("name", &T::name, "required", &T::required);
-};
-
-template <> struct glz::meta<vinput::script::RegistryEntry> {
-  using T = vinput::script::RegistryEntry;
-  static constexpr auto value =
-      object("id", &T::id, "short_id", &T::short_id, "version", &T::version, "sha256", &T::sha256,
-             "vinput_version", &T::vinput_version, "stream", &T::stream,
-             "supports_token_timestamps", &T::supports_token_timestamps, "command", &T::command,
-             "script_urls", &T::script_urls, "readme_url", &T::readme_url, "envs", &T::envs);
-};
-
-template <> struct glz::meta<vinput::script::RegistryListWire> {
-  using T = vinput::script::RegistryListWire;
-  static constexpr auto value = object("items", &T::items);
-};
-
-namespace vinput::script {
-
-namespace {
 
 class TmpFileGuard {
 public:
@@ -190,44 +153,45 @@ std::filesystem::path RegistryCachePathForKind(Kind kind) {
   return {};
 }
 
-std::optional<RegistryEntry> ParseRegistryEntry(std::string_view raw_item) {
-  RegistryEntry entry;
-  if (bool(glz::read<kRegistryReadOpts>(entry, raw_item))) {
-    return std::nullopt;
+std::vector<EnvSpec> ParseEnvSpecs(const glz::json_t& item) {
+  const auto* envs = vinput::json::Find(item, "envs");
+  if (envs == nullptr || !envs->is_array()) {
+    return {};
   }
-  std::erase_if(entry.script_urls, [](const std::string& url) { return url.empty(); });
-  std::erase_if(entry.envs, [](const EnvSpec& env) { return env.name.empty(); });
-  if (entry.id.empty() || entry.command.empty() || entry.script_urls.empty()) {
-    return std::nullopt;
+  std::vector<EnvSpec> result;
+  for (const auto& value : envs->get_array()) {
+    if (!value.is_object()) {
+      continue;
+    }
+    EnvSpec env;
+    registry::ReadFields<&EnvSpec::name, &EnvSpec::required>(env, value);
+    if (!env.name.empty()) {
+      result.push_back(std::move(env));
+    }
   }
-  return entry;
+  return result;
 }
 
 std::vector<RegistryEntry> ParseRegistryJson(const std::string& content, std::string* error) {
-  RegistryListWire root;
-  if (const auto ec = glz::read<kRegistryReadOpts>(root, content); bool(ec)) {
-    if (error != nullptr) {
-      *error = "failed to parse script registry JSON: " + glz::format_error(ec, content);
-    }
-    return {};
-  }
-  if (!root.items.has_value()) {
-    if (error != nullptr) {
-      *error = "script registry JSON is missing array field 'items'";
-    }
-    return {};
-  }
-
-  std::vector<RegistryEntry> entries;
-  entries.reserve(root.items->size());
-  for (const auto& item : *root.items) {
-    if (auto entry = ParseRegistryEntry(item.str)) {
-      entries.push_back(std::move(*entry));
-    }
-  }
-
   if (error != nullptr) {
     error->clear();
+  }
+  using T = RegistryEntry;
+  std::vector<T> entries;
+  for (const auto& item : registry::ReadItems(content, "script registry JSON", error)) {
+    T entry;
+    registry::ReadFields<&T::id, &T::short_id, &T::version, &T::sha256, &T::vinput_version,
+                         &T::stream, &T::supports_token_timestamps, &T::command, &T::readme_url>(
+        entry, item);
+    if (entry.id.empty() || entry.command.empty()) {
+      continue;
+    }
+    entry.script_urls = registry::ReadDownloadUrls(item, "script_urls");
+    if (entry.script_urls.empty()) {
+      continue;
+    }
+    entry.envs = ParseEnvSpecs(item);
+    entries.push_back(std::move(entry));
   }
   return entries;
 }

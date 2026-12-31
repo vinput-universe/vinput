@@ -468,11 +468,11 @@ void TestFetchModelRegistryFromCache() {
   fs::create_directories(cache_path.parent_path());
   WriteFile(cache_path, R"json({
   "unknown_root": true,
-  "items": [
+  "it\u0065ms": [
     {
       "id": "model.sherpa.demo",
       "short_id": "demo",
-      "urls": ["https://example.invalid/demo.tar.bz2", ""],
+      "urls": ["https://example.invalid/demo.tar.bz2", null, "", 42, "mirror"],
       "sha256": "0123456789",
       "size_bytes": 4096,
       "language": "zh_en",
@@ -485,7 +485,13 @@ void TestFetchModelRegistryFromCache() {
     },
     {
       "id": "model.sherpa.no_urls",
-      "urls": []
+      "urls": [42, ""]
+    },
+    {
+      "id": "model.sherpa.partial",
+      "urls": ["valid"],
+      "size_bytes": 12.5,
+      "language": 123
     },
     42
   ]
@@ -495,16 +501,30 @@ void TestFetchModelRegistryFromCache() {
   std::string error;
   const auto entries = ModelRepository::FetchRegistry(config, {"invalid://offline"}, &error);
   TEST_ASSERT(error.empty());
-  TEST_ASSERT(entries.size() == 1);
+  TEST_ASSERT(entries.size() == 2);
   TEST_ASSERT(entries[0].id == "model.sherpa.demo");
   TEST_ASSERT(entries[0].short_id == "demo");
-  TEST_ASSERT(entries[0].urls.size() == 1);
+  TEST_ASSERT(entries[0].urls.size() == 2);
+  TEST_ASSERT(entries[0].urls[1] == "mirror");
   TEST_ASSERT(entries[0].urls[0] == "https://example.invalid/demo.tar.bz2");
   TEST_ASSERT(entries[0].size_bytes == 4096);
   TEST_ASSERT(entries[0].language == "zh_en");
   TEST_ASSERT(entries[0].model_type() == "transducer");
   TEST_ASSERT(entries[0].supports_hotwords());
   TEST_ASSERT(entries[0].supports_token_timestamps());
+  TEST_ASSERT(entries[1].id == "model.sherpa.partial");
+  TEST_ASSERT(entries[1].language.empty());
+  TEST_ASSERT(entries[1].size_bytes == 0);
+
+  WriteFile(cache_path, "{}");
+  TEST_ASSERT(ModelRepository::FetchRegistry(config, {"invalid://offline"}, &error).empty());
+  TEST_ASSERT(error == "registry JSON is not an object or is missing array field 'items'");
+  WriteFile(cache_path, R"({"items":42})");
+  TEST_ASSERT(ModelRepository::FetchRegistry(config, {"invalid://offline"}, &error).empty());
+  TEST_ASSERT(error == "registry JSON is missing array field 'items'");
+  WriteFile(cache_path, R"({"items":[{"id":}]})");
+  TEST_ASSERT(ModelRepository::FetchRegistry(config, {"invalid://offline"}, &error).empty());
+  TEST_ASSERT(error.starts_with("failed to parse registry JSON:"));
 }
 
 void TestAndThenChainingAcrossOperations() {
