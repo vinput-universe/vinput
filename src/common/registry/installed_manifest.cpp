@@ -1,65 +1,45 @@
 #include "common/registry/installed_manifest.h"
 
-#include <cmath>
 #include <cstdint>
 #include <filesystem>
-#include <glaze/core/common.hpp>
 #include <glaze/core/meta.hpp>
 #include <glaze/core/opts.hpp>
-#include <glaze/core/read.hpp>
 #include <glaze/core/write.hpp>
+#include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
 #include <glaze/json/write.hpp>
-#include <limits>
+#include <glaze/reflection/get_name.hpp>
 #include <map>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "common/json/json_access.h"
+#include "common/registry/registry_json.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/path_utils.h"
 #include "common/utils/time_utils.h"
 
+// The map already stores the ID. Keep the legacy double representation of installed_at.
+template <> struct glz::meta<vinput::registry::InstalledRecord> {
+  using T = vinput::registry::InstalledRecord;
+  static constexpr auto value =
+      object(&T::kind, &T::version, &T::sha256, glz::get_name<&T::installed_at>(),
+             [](const T& r) { return static_cast<double>(r.installed_at); });
+};
+
 namespace vinput::registry {
+
+// Glaze 2.9.5 needs a pointer here to reflect the borrowed map during Save.
+struct ManifestView {
+  int version;
+  const std::map<std::string, InstalledRecord>* resources;
+};
 
 namespace {
 
-constexpr auto kManifestReadOpts = glz::opts{.error_on_unknown_keys = uint8_t{0}};
 constexpr auto kManifestWriteOpts = glz::opts{.prettify = uint8_t{1}, .indentation_width = 2};
-
-struct InstalledRecordReadWire {
-  std::string kind;
-  std::string version;
-  std::string sha256;
-  // Accept legacy JSON numbers serialized from double as well as integers.
-  double installed_at = 0.0;
-};
-
-struct InstalledRecordWriteWire {
-  std::string kind;
-  std::string version;
-  std::string sha256;
-  uint64_t installed_at = 0;
-};
-
-struct InstalledManifestReadWire {
-  std::optional<std::map<std::string, glz::raw_json>> resources;
-};
-
-struct InstalledManifestWriteWire {
-  int version = 1;
-  std::map<std::string, InstalledRecordWriteWire> resources;
-};
-
-uint64_t NormalizeTimestamp(double value) {
-  if (!std::isfinite(value) || value <= 0.0 ||
-      value >= static_cast<double>(std::numeric_limits<uint64_t>::max())) {
-    return 0;
-  }
-  return static_cast<uint64_t>(value);
-}
 
 std::filesystem::path ResolveManifestPath(const std::filesystem::path& path) {
   if (!path.empty()) {
@@ -70,32 +50,6 @@ std::filesystem::path ResolveManifestPath(const std::filesystem::path& path) {
 
 } // namespace
 
-} // namespace vinput::registry
-
-template <> struct glz::meta<vinput::registry::InstalledRecordReadWire> {
-  using T = vinput::registry::InstalledRecordReadWire;
-  static constexpr auto value = object("kind", &T::kind, "version", &T::version, "sha256",
-                                       &T::sha256, "installed_at", &T::installed_at);
-};
-
-template <> struct glz::meta<vinput::registry::InstalledRecordWriteWire> {
-  using T = vinput::registry::InstalledRecordWriteWire;
-  static constexpr auto value = object("kind", &T::kind, "version", &T::version, "sha256",
-                                       &T::sha256, "installed_at", &T::installed_at);
-};
-
-template <> struct glz::meta<vinput::registry::InstalledManifestReadWire> {
-  using T = vinput::registry::InstalledManifestReadWire;
-  static constexpr auto value = object("resources", &T::resources);
-};
-
-template <> struct glz::meta<vinput::registry::InstalledManifestWriteWire> {
-  using T = vinput::registry::InstalledManifestWriteWire;
-  static constexpr auto value = object("version", &T::version, "resources", &T::resources);
-};
-
-namespace vinput::registry {
-
 InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
   InstalledManifest manifest;
   const auto actual_path = ResolveManifestPath(path);
@@ -105,22 +59,24 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
     return manifest;
   }
 
-  InstalledManifestReadWire root;
-  if (bool(glz::read<kManifestReadOpts>(root, *content)) || !root.resources.has_value()) {
+  glz::json_t root;
+  if (bool(glz::read_json(root, *content))) {
+    return manifest;
+  }
+  const auto* resources = vinput::json::Find(root, "resources");
+  if (resources == nullptr || !resources->is_object()) {
     return manifest;
   }
 
-  for (const auto& [id, raw_item] : *root.resources) {
-    InstalledRecordReadWire item;
-    if (bool(glz::read<kManifestReadOpts>(item, raw_item.str))) {
+  using T = InstalledRecord;
+  for (const auto& [id, item] : resources->get_object()) {
+    if (!item.is_object()) {
       continue;
     }
-    InstalledRecord record;
+    T record;
+    ReadFields<&T::kind, &T::version, &T::sha256>(record, item);
     record.id = id;
-    record.kind = std::move(item.kind);
-    record.version = std::move(item.version);
-    record.sha256 = std::move(item.sha256);
-    record.installed_at = NormalizeTimestamp(item.installed_at);
+    record.installed_at = static_cast<uint64_t>(vinput::json::Int64(item, "installed_at", 0));
     manifest.records_.emplace(id, std::move(record));
   }
 
@@ -130,16 +86,7 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
 bool InstalledManifest::Save(const std::filesystem::path& path, std::string* error) const {
   const auto actual_path = ResolveManifestPath(path);
 
-  InstalledManifestWriteWire root;
-  for (const auto& [id, record] : records_) {
-    root.resources.emplace(id, InstalledRecordWriteWire{
-                                   .kind = record.kind,
-                                   .version = record.version,
-                                   .sha256 = record.sha256,
-                                   .installed_at = record.installed_at,
-                               });
-  }
-
+  const ManifestView root{1, &records_};
   std::string content;
   if (bool(glz::write<kManifestWriteOpts>(root, content))) {
     if (error != nullptr) {

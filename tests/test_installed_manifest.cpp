@@ -1,6 +1,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <glaze/json/json_t.hpp>
+#include <glaze/json/read.hpp>
 #include <ios>
 #include <iostream>
 #include <map>
@@ -110,14 +112,17 @@ void TestManifestResilience() {
     },
     "provider.test.not_object": 42,
     "provider.test.bad_field": {
-      "kind": 123
+      "id": "wrong.id",
+      "kind": 123,
+      "version": "1.2",
+      "installed_at": 12.5
     }
   }
 })json";
   }
 
   const auto loaded = vinput::registry::InstalledManifest::Load(manifest_path);
-  ExpectEq(std::to_string(loaded.List().size()), "1");
+  ExpectTrue(loaded.List().size() == 2);
   const auto* valid = loaded.Get("provider.test.valid");
   ExpectTrue(valid != nullptr);
   ExpectEq(valid->kind, "provider");
@@ -125,7 +130,22 @@ void TestManifestResilience() {
   ExpectEq(valid->sha256, "deadbeef");
   ExpectTrue(valid->installed_at == 1700000000ULL);
   ExpectTrue(loaded.Get("provider.test.not_object") == nullptr);
-  ExpectTrue(loaded.Get("provider.test.bad_field") == nullptr);
+  const auto* partial = loaded.Get("provider.test.bad_field");
+  ExpectTrue(partial != nullptr);
+  ExpectEq(partial->id, "provider.test.bad_field");
+  ExpectTrue(partial->kind.empty());
+  ExpectEq(partial->version, "1.2");
+  ExpectTrue(partial->installed_at == 0);
+
+  ExpectTrue(loaded.Save(manifest_path));
+  const auto saved = vinput::file::ReadTextFile(manifest_path);
+  glz::json_t doc;
+  ExpectTrue(saved.has_value() && !glz::read_json(doc, *saved));
+  ExpectTrue(doc["version"].get_number() == 1);
+  const auto& record = doc["resources"]["provider.test.valid"];
+  ExpectTrue(!record.contains("id"));
+  ExpectTrue(record["installed_at"].get_number() == 1700000000.0);
+  ExpectEq(doc["resources"]["provider.test.bad_field"]["version"].get_string(), "1.2");
 
   {
     std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
