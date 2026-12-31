@@ -50,7 +50,7 @@ index 3a42af61..ad804290 100644
 -    providers->get_object().erase(provider_id);
 +      providers->get_object().erase(provider_id) != 0) {
 diff --git a/src/common/registry/installed_manifest.cpp b/src/common/registry/installed_manifest.cpp
-index 9c5dde85..07713dd7 100644
+index 9c5dde85..0ed6c364 100644
 --- a/src/common/registry/installed_manifest.cpp
 +++ b/src/common/registry/installed_manifest.cpp
 @@ -4 +3,0 @@
@@ -63,7 +63,7 @@ index 9c5dde85..07713dd7 100644
 +#include <map>
 @@ -15,0 +19 @@
 +#include "common/registry/registry_json.h"
-@@ -19,0 +24,9 @@
+@@ -19,0 +24,23 @@
 +// The map already stores the ID. Keep the legacy double representation of installed_at.
 +template <> struct glz::meta<vinput::registry::InstalledRecord> {
 +  using T = vinput::registry::InstalledRecord;
@@ -73,38 +73,42 @@ index 9c5dde85..07713dd7 100644
 +      &T::version);
 +};
 +
-@@ -24 +37,10 @@ namespace {
--// The manifest keeps `resources` keyed by runtime ids, so its shape is dynamic.
++namespace {
++
 +// Borrow the map for synchronous writes and keep the old sorted JSON key order.
 +struct ManifestView {
-+  const std::map<std::string, InstalledRecord>* resources;
++  const std::map<std::string, vinput::registry::InstalledRecord>* resources;
 +  int version = 1;
-+
-+  struct glaze {
-+    static constexpr auto value = glz::object(&ManifestView::resources, &ManifestView::version);
-+  };
 +};
 +
-@@ -50,5 +72 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
++} // namespace
++
++template <> struct glz::meta<ManifestView> {
++  static constexpr auto value = object(&ManifestView::resources, &ManifestView::version);
++};
++
+@@ -24 +50,0 @@ namespace {
+-// The manifest keeps `resources` keyed by runtime ids, so its shape is dynamic.
+@@ -50,5 +76 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
 -  if (resources == nullptr) {
 -    return manifest;
 -  }
 -  const auto* items = resources->get_if<glz::json_t::object_t>();
 -  if (items == nullptr) {
 +  if (resources == nullptr || !resources->is_object()) {
-@@ -58 +76,2 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
+@@ -58 +80,2 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
 -  for (const auto& [id, item] : *items) {
 +  using T = InstalledRecord;
 +  for (const auto& [id, item] : resources->get_object()) {
-@@ -62 +81,2 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
+@@ -62 +85,2 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
 -    InstalledRecord record;
 +    T record;
 +    ReadFields<&T::kind, &T::version, &T::sha256>(record, item);
-@@ -64,3 +83,0 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
+@@ -64,3 +87,0 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
 -    record.kind = vinput::json::String(item, "kind");
 -    record.version = vinput::json::String(item, "version");
 -    record.sha256 = vinput::json::String(item, "sha256");
-@@ -77,16 +94 @@ bool InstalledManifest::Save(const std::filesystem::path& path, std::string* err
+@@ -77,16 +98 @@ bool InstalledManifest::Save(const std::filesystem::path& path, std::string* err
 -  glz::json_t::object_t resources;
 -  for (const auto& [id, record] : records_) {
 -    glz::json_t item = glz::json_t(glz::json_t::object_t{
