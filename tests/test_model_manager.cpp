@@ -528,6 +528,10 @@ void TestSharedModelMetadataBehavior() {
   canonical.vinput_model =
       glz::json_t(glz::json_t::object_t{{"family", "transducer"}, {"model_type", "legacy"}});
   TEST_ASSERT(canonical.model_type() == "transducer");
+  RemoteModelEntry empty_family;
+  empty_family.vinput_model =
+      glz::json_t(glz::json_t::object_t{{"family", ""}, {"model_type", "legacy"}});
+  TEST_ASSERT(empty_family.model_type().empty());
 }
 
 void TestRuntimeLanguageHintCompatibility() {

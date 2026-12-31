@@ -22,9 +22,11 @@ struct RemoteModelEntry {
 
   // Convenience accessors reading from the shared model metadata definition.
   [[nodiscard]] std::string model_type() const {
-    const auto manifest = vinput::asr::ReadModelManifest(vinput_model);
-    return manifest.family.empty() ? vinput::json::String(vinput_model, "model_type")
-                                   : manifest.family;
+    const auto* family = vinput::json::Find(vinput_model, "family");
+    if (family != nullptr && family->is_string()) {
+      return family->get<std::string>();
+    }
+    return vinput::json::String(vinput_model, "model_type");
   }
   [[nodiscard]] bool supports_hotwords() const {
     return vinput::asr::ReadModelManifest(vinput_model).supports_hotwords;
