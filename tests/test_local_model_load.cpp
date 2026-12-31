@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <glaze/json/json_t.hpp>
@@ -26,7 +27,7 @@ namespace {
 
 void Expect(bool condition, const char* message) {
   if (!condition) {
-    std::cerr << "Assertion failed: " << message << '\n';
+    std::fprintf(stderr, "Assertion failed: %s\n", message);
     std::abort();
   }
 }
