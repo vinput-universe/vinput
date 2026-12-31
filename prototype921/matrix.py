@@ -193,12 +193,8 @@ add(
     "scalar provider",
     {"providers": {"p": False, "q": {"models": ["m", False, "m", "c"], "updated_at": None}}},
 )
-names = [
-    x
-    for x in ["main", "members", "tuple", "seek", "native"]
-    if pathlib.Path("/tmp/" + x + "/app").is_file()
-]
-assert "main" in names
+names = ["main", "production"]
+assert len(cases) == 112
 results = []
 for kind, label, s in cases:
     outputs = {name: run("/tmp/" + name + "/app", kind, s) for name in names}
@@ -221,6 +217,5 @@ for name in names:
         if json.dumps(r["main"], sort_keys=True) != json.dumps(r[name], sort_keys=True)
     ]
     print(name, len(results) - len(diff), "/", len(results), diff)
-    if name != "native":
-        errors += len(diff)
+    errors += len(diff)
 assert not errors
