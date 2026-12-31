@@ -96,9 +96,9 @@ void TestDaemonConsumesLoadedMetadata() {
 void TestCliModelInfoPreservesJsonAndTable() {
   const LocalModelFixture fixture;
   std::ostringstream output;
-  const std::ostringstream errors;
+  std::stringbuf errors;
   auto* old_output = std::cout.rdbuf(output.rdbuf());
-  auto* old_errors = std::cerr.rdbuf(errors.rdbuf());
+  auto* old_errors = std::cerr.rdbuf(&errors);
   const auto restore_streams = vinput::MakeScopeExit([&]() {
     std::cout.rdbuf(old_output);
     std::cerr.rdbuf(old_errors);
