@@ -1,7 +1,10 @@
+#include <cstdint>
 #include <cstdlib>
 #include <glaze/json/json_t.hpp>
+#include <glaze/json/read.hpp>
 #include <glaze/json/write.hpp>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <string>
 #include <string_view>
@@ -158,6 +161,26 @@ void TestLlmProviderJsonObjectRoundTrip() {
   TEST_EXPECT(reloaded.llm.providers[1].json_object == false);
 }
 
+void TestInt64Bounds() {
+  const auto value = [](double number) {
+    return glz::json_t(glz::json_t::object_t{{"n", glz::json_t(number)}});
+  };
+  TEST_EXPECT(vinput::json::Int64(value(0x1p63), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int64(value(0x1p64), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int64(value(12.5), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int64(value(static_cast<double>(std::numeric_limits<int64_t>::min())),
+                                  "n", -7) == std::numeric_limits<int64_t>::min());
+  TEST_EXPECT(vinput::json::Int64(value(1700000000.0), "n", -7) == 1700000000);
+
+  glz::json_t parsed;
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": 9223372036854775808})")));
+  TEST_EXPECT(vinput::json::Int64(parsed, "n", -7) == -7);
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": -9223372036854775808})")));
+  TEST_EXPECT(vinput::json::Int64(parsed, "n", -7) == std::numeric_limits<int64_t>::min());
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": 9223372036854774784})")));
+  TEST_EXPECT(vinput::json::Int64(parsed, "n", -7) == 9223372036854774784LL);
+}
+
 void TestIsSingleJsonValue() {
   using vinput::json::IsSingleJsonValue;
 
@@ -207,6 +230,7 @@ int main() {
   TestEmptyObjectIsObject();
   TestCoreConfigRoundTrip();
   TestLlmProviderJsonObjectRoundTrip();
+  TestInt64Bounds();
   TestIsSingleJsonValue();
   std::cout << "test_json_access: all assertions passed\n";
   return 0;

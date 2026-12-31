@@ -72,9 +72,10 @@ inline std::int64_t Int64(const glz::json_t& object, std::string_view key,
   }
   // External documents can carry any magnitude, and converting a
   // non-representable double to an integer is undefined behaviour.
-  if (!std::isfinite(*number) || std::trunc(*number) != *number ||
-      *number < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
-      *number > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+  constexpr auto kInt64Min = static_cast<double>(std::numeric_limits<std::int64_t>::min());
+  constexpr double kInt64UpperBound = 0x1p63;
+  if (!std::isfinite(*number) || std::trunc(*number) != *number || *number < kInt64Min ||
+      *number >= kInt64UpperBound) {
     return fallback;
   }
   return static_cast<std::int64_t>(*number);
