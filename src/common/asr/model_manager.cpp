@@ -211,8 +211,9 @@ void PopulateRecognizerParams(const fs::path& dir, const fs::path& model_root, M
   }
 }
 
-// Family configs mix file paths with strings such as language, task and prompts.
-// Keep resolution on resource roles instead of guessing from the JSON value type.
+// Family configs contain both file paths and parameters such as language, task and prompts.
+// Only fields belonging to the sherpa-onnx family configs are resolved here. Common model
+// fields (for example tokens) are handled at the model root, and recognizer files separately.
 constexpr std::string_view kFamilyAssetFields[] = {
     "model",           "encoder",
     "decoder",         "joiner",
@@ -220,11 +221,7 @@ constexpr std::string_view kFamilyAssetFields[] = {
     "cached_decoder",  "merged_decoder",
     "encoder_adaptor", "llm",
     "embedding",       "tokenizer",
-    "conv_frontend",   "telespeech_ctc",
-    "bpe_model",       "bpe_vocab",
-    "rule_fsts",       "rule_fars",
-    "graph",           "lm",
-    "hotwords_file",
+    "conv_frontend",
 };
 
 void ApplyFamilyConfig(const fs::path& dir, const fs::path& model_root, ModelInfo* info) {

@@ -249,6 +249,7 @@ void TestExplicitFamilyAssetFields() {
   const fs::path sense_dir = temp.path / "sherpa" / "sense";
   fs::create_directories(sense_dir);
   WriteFile(sense_dir / "tokens.txt", "<blk> 0\n");
+  WriteFile(sense_dir / "nested-tokens.txt", "<blk> 0\n");
   WriteFile(sense_dir / "model.onnx", "fake-onnx-weights");
   WriteFile(sense_dir / "vinput-model.json", R"json({
   "family": "sense_voice",
@@ -257,6 +258,7 @@ void TestExplicitFamilyAssetFields() {
     "tokens": "tokens.txt",
     "sense_voice": {
       "model": "model.onnx",
+      "tokens": "nested-tokens.txt",
       "language": "zh",
       "task": "transcribe",
       "system_prompt": "transcribe verbatim",
@@ -268,6 +270,8 @@ void TestExplicitFamilyAssetFields() {
   const auto info = sense.GetModelInfo();
   TEST_ASSERT(info.has_value() && info->rejected_files.empty());
   TEST_ASSERT(info->File("model") == (sense_dir / "model.onnx").string());
+  TEST_ASSERT(info->File("tokens") == (sense_dir / "tokens.txt").string());
+  TEST_ASSERT(info->files.size() == 2);
   TEST_ASSERT(!info->files.contains("language"));
   TEST_ASSERT(!info->files.contains("task"));
   TEST_ASSERT(!info->files.contains("system_prompt"));
