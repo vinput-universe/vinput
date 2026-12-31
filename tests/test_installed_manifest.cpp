@@ -93,9 +93,9 @@ void TestManifestSaveLoad() {
 }
 
 void TestManifestResilience() {
-  const auto tmp_dir = std::filesystem::temp_directory_path() / "vinput_test_manifest_resilience";
-  std::filesystem::create_directories(tmp_dir);
-  const auto manifest_path = tmp_dir / "installed.json";
+  const auto tmp_dir = vinput::file::ScopedTempDir::Create();
+  ExpectTrue(tmp_dir != nullptr);
+  const auto manifest_path = tmp_dir->Path() / "installed.json";
 
   {
     std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
@@ -158,9 +158,6 @@ void TestManifestResilience() {
     out << "{not json";
   }
   ExpectTrue(vinput::registry::InstalledManifest::Load(manifest_path).List().empty());
-
-  std::error_code ec;
-  std::filesystem::remove_all(tmp_dir, ec);
 }
 
 void TestComputeFileSha256() {

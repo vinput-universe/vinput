@@ -2,12 +2,12 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <glaze/core/common.hpp>
 #include <glaze/core/meta.hpp>
 #include <glaze/core/opts.hpp>
 #include <glaze/core/write.hpp>
 #include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
-#include <glaze/json/write.hpp>
 #include <glaze/reflection/get_name.hpp>
 #include <map>
 #include <string>
@@ -24,20 +24,25 @@
 // The map already stores the ID. Keep the legacy double representation of installed_at.
 template <> struct glz::meta<vinput::registry::InstalledRecord> {
   using T = vinput::registry::InstalledRecord;
-  static constexpr auto value =
-      object(&T::kind, &T::version, &T::sha256, glz::get_name<&T::installed_at>(),
-             [](const T& r) { return static_cast<double>(r.installed_at); });
+  static constexpr auto value = object(
+      glz::get_name<&T::installed_at>(),
+      [](const T& r) { return static_cast<double>(r.installed_at); }, &T::kind, &T::sha256,
+      &T::version);
 };
 
 namespace vinput::registry {
 
-// Glaze 2.9.5 needs a pointer here to reflect the borrowed map during Save.
-struct ManifestView {
-  int version;
-  const std::map<std::string, InstalledRecord>* resources;
-};
-
 namespace {
+
+// Borrow the map for synchronous writes and keep the old sorted JSON key order.
+struct ManifestView {
+  const std::map<std::string, InstalledRecord>* resources;
+  int version = 1;
+
+  struct glaze {
+    static constexpr auto value = glz::object(&ManifestView::resources, &ManifestView::version);
+  };
+};
 
 constexpr auto kManifestWriteOpts = glz::opts{.prettify = uint8_t{1}, .indentation_width = 2};
 
@@ -86,7 +91,7 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
 bool InstalledManifest::Save(const std::filesystem::path& path, std::string* error) const {
   const auto actual_path = ResolveManifestPath(path);
 
-  const ManifestView root{1, &records_};
+  const ManifestView root{.resources = &records_};
   std::string content;
   if (bool(glz::write<kManifestWriteOpts>(root, content))) {
     if (error != nullptr) {
