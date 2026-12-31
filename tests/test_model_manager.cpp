@@ -162,6 +162,21 @@ void TestModelDirComposition() {
   TEST_ASSERT(manager.ModelDir("invalid id").empty());
 }
 
+void TestFileBorrowsStablePaths() {
+  ModelInfo info;
+  info.files = {{"model", "/models/example/encoder-with-a-long-name.onnx"}, {"optional", ""}};
+  const auto& path = info.File("model");
+  const auto& repeated = info.File("model");
+  TEST_ASSERT(path == "/models/example/encoder-with-a-long-name.onnx");
+  TEST_ASSERT(&path == &repeated);
+  TEST_ASSERT(path.c_str() == repeated.c_str());
+
+  const auto& missing = info.File("missing");
+  const auto& another_missing = info.File("another-missing");
+  TEST_ASSERT(missing.empty() && info.File("optional").empty());
+  TEST_ASSERT(&missing == &another_missing);
+}
+
 void TestLoadModelSuccess() {
   const TempBaseDir temp;
   const std::string id = CreateValidModel(temp.path, "sherpa", "zipformer");
@@ -894,6 +909,7 @@ int main() {
   TestBrokenModelSelection();
   TestModelIdPathMapping();
   TestModelDirComposition();
+  TestFileBorrowsStablePaths();
   TestLoadModelSuccess();
   TestLoadMissingModel();
   TestLoadInvalidJson();

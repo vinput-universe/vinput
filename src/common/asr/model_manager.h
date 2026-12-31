@@ -29,10 +29,12 @@ struct ModelInfo {
   glz::json_t recognizer_config = glz::json_t(glz::json_t::object_t{});
   glz::json_t model_config = glz::json_t(glz::json_t::object_t{});
 
-  // Convenience accessors
-  [[nodiscard]] std::string File(const std::string& key) const {
-    auto it = files.find(key);
-    return it != files.end() ? it->second : std::string{};
+  // Borrow the stored path (or a shared empty string). Keep this ModelInfo and
+  // its file entries alive and unchanged while using returned c_str pointers.
+  [[nodiscard]] const std::string& File(const std::string& key) const {
+    static const std::string empty;
+    const auto it = files.find(key);
+    return it != files.end() ? it->second : empty;
   }
   [[nodiscard]] std::string RuntimeLanguageHint() const;
 };
