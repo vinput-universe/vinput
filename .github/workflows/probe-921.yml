@@ -1,0 +1,51 @@
+name: Disposable Glaze probes 921
+on:
+  push:
+    branches: [test/issue-921-prototype-CpCTyu]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu:24.04, compiler: clang++-18, label: clang18 }
+          - { os: ubuntu:24.04, compiler: g++-13, label: gcc13 }
+          - { os: debian:11, compiler: clang++-18, label: bullseye }
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.os }}
+    timeout-minutes: 16
+    env:
+      CXX: ${{ matrix.compiler }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Prepare throwaway container
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends git ca-certificates curl python3 libarchive-dev gnupg
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 12
+      - name: Install compiler
+        shell: bash
+        run: |
+          if [[ "${{ matrix.label }}" == bullseye ]]; then
+            apt-get install -y -qq --no-install-recommends libstdc++-10-dev
+            sudo_cmd=()
+            source <(awk '/^install_llvm18_debian11\(\)/ {p=1} p{print} p&&/^}/{exit}' scripts/ci-install-build-deps.sh)
+            install_llvm18_debian11
+          else
+            apt-get install -y -qq --no-install-recommends "${CXX/++-18/-18}" g++-13
+          fi
+          "$CXX" --version
+      - name: Probe
+        shell: bash
+        run: bash prototype921/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.label }}
+          path: probe-results/
+          retention-days: 5
