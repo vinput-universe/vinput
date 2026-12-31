@@ -16,7 +16,9 @@ using Script = vinput::script::RegistryEntry;
 using Env = vinput::script::EnvSpec;
 template <> struct glz::meta<Record> {
   static constexpr auto value =
-      object(&Record::kind, &Record::version, &Record::sha256, &Record::installed_at);
+      object(&Record::kind, &Record::version, &Record::sha256,
+             glz::get_name<&Record::installed_at>(),
+             [](const Record& r) { return static_cast<double>(r.installed_at); });
 };
 namespace proposed {
 using namespace vinput::json;
@@ -87,9 +89,14 @@ template <class T> std::vector<T> registry(const std::string& input, std::string
   }
   return v;
 }
+struct Manifest {
+  int version = 1;
+  std::map<std::string, Record> resources;
+};
 std::string manifest(const std::string& input) {
   J root;
-  std::map<std::string, Record> records;
+  Manifest manifest;
+  auto& records = manifest.resources;
   if (!glz::read_json(root, input)) {
     const auto* a = Find(root, "resources");
     if (a && a->is_object())
@@ -102,7 +109,7 @@ std::string manifest(const std::string& input) {
       }
   }
   std::string output;
-  if (glz::write_json(glz::obj{"version", 1, "resources", records}, output))
+  if (glz::write_json(manifest, output))
     std::abort();
   return output;
 }

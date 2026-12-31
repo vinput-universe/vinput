@@ -30,14 +30,21 @@ template <class T> bool run(J vm) {
   auto& r = vm["recognizer"];
   std::cout << vm["family"].get_string() << " direct_rec=" << readConfig(r, direct)
             << " direct_model=" << readConfig(m, direct.model_config);
-  for (auto&& key : {"tokens_buf_size", "bpe_model"})
-    m.get_object().erase(key);
-  r.get_object().erase("hotwords_buf_size");
+  T stripped{};
+  auto m0=m, r0=r;
+  m0.get_object().erase("tokens_buf_size");
+  m0.get_object().erase("bpe_model");
+  r0.get_object().erase("hotwords_buf_size");
+  std::cout << " strip_only=" << (readConfig(r0,stripped)&&readConfig(m0,stripped.model_config));
   if (m.contains("debug") && m["debug"].is_number())
     m["debug"] = m["debug"].get_number() != 0;
   if (r.contains("enable_endpoint") && r["enable_endpoint"].is_number())
     r["enable_endpoint"] = r["enable_endpoint"].get_number() != 0;
   const bool ok = readConfig(r, normalized) && readConfig(m, normalized.model_config);
+  std::cout << " bool_only=" << ok;
+  m.get_object().erase("tokens_buf_size");
+  m.get_object().erase("bpe_model");
+  r.get_object().erase("hotwords_buf_size");
   J out;
   auto s = glz::write_json(normalized).value();
   bool match = ok && !glz::read_json(out, s) && subset(r, out) && subset(m, out["model_config"]);
@@ -60,4 +67,5 @@ int main() {
             << " endpoint_default=" << OnlineRecognizerConfig{}.enable_endpoint
             << " qwen_max_new_tokens_default="
             << OfflineRecognizerConfig{}.model_config.qwen3_asr.max_new_tokens << '\n';
+  return count==7?0:3;
 }

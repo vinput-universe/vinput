@@ -19,4 +19,7 @@ if [[ "$CXX" == clang++-18 && ! -f /etc/apt/sources.list.d/llvm-18.list ]]; then
   done
   "$CXX" "${flags[@]}" -isystem /tmp/nightly/include prototype921/smoke.cc -L/tmp/nightly/lib -Wl,-rpath-link,/tmp/nightly/lib -lsherpa-onnx-cxx-api -lsherpa-onnx-c-api -o /tmp/smoke
   LD_LIBRARY_PATH=/tmp/nightly/lib /tmp/smoke 2>&1 | tee probe-results/abi.txt
+  fetch asr-models/sherpa-onnx-tiny-asr-zipformer-zh-hans-int8.tar.bz2 1d191322991702e86088390862d7b6e6e83792d1abf9a3407d864e08acccda6c /tmp/zh
+  "$CXX" "${flags[@]}" -isystem /tmp/nightly/include prototype921/tiny.cc -L/tmp/nightly/lib -Wl,-rpath-link,/tmp/nightly/lib -lsherpa-onnx-cxx-api -lsherpa-onnx-c-api -o /tmp/tiny
+  LD_LIBRARY_PATH=/tmp/nightly/lib /tmp/tiny 2>&1 | tee probe-results/tiny.txt
 fi
