@@ -30,7 +30,7 @@ index 3a42af6..cd6ff4a 100644
 -      AppendProviderModels(*entry, pid, add_entry);
 +      for (const auto& model : vinput::json::Strings(*entry, "models")) add_entry(pid, model);
 diff --git i/src/common/registry/installed_manifest.cpp w/src/common/registry/installed_manifest.cpp
-index 9c5dde8..ae8725d 100644
+index 9c5dde8..e4361cc 100644
 --- i/src/common/registry/installed_manifest.cpp
 +++ w/src/common/registry/installed_manifest.cpp
 @@ -19,0 +20,6 @@
@@ -40,7 +40,13 @@ index 9c5dde8..ae8725d 100644
 +      glz::get_name<&T::installed_at>(), [](const T& r) { return static_cast<double>(r.installed_at); });
 +};
 +
-@@ -77,16 +83 @@ bool InstalledManifest::Save(const std::filesystem::path& path, std::string* err
+@@ -21,0 +28,5 @@ namespace vinput::registry {
++struct ManifestView {
++  int version;
++  const std::map<std::string, InstalledRecord>& resources;
++};
++
+@@ -77,16 +88 @@ bool InstalledManifest::Save(const std::filesystem::path& path, std::string* err
 -  glz::json_t::object_t resources;
 -  for (const auto& [id, record] : records_) {
 -    glz::json_t item = glz::json_t(glz::json_t::object_t{
@@ -57,7 +63,7 @@ index 9c5dde8..ae8725d 100644
 -      {"resources", glz::json_t(std::move(resources))},
 -  });
 -
-+  const auto root = glz::obj{"version", 1, "resources", records_};
++  const ManifestView root{1, records_};
 diff --git i/src/common/registry/registry_items.h w/src/common/registry/registry_items.h
 new file mode 100644
 index 0000000..0bfa3b2
