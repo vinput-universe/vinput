@@ -26,20 +26,14 @@ vinput::Expected<LocalAsrModelContext> LoadLocalAsrModelContext(const CoreConfig
                      vinput::registry::LoadCachedTitle(provider.id)));
   }
 
-  const ModelManager model_mgr(CoreConfigView::ModelBaseDir().string(), provider.model);
-  if (auto ensure_result = model_mgr.EnsureModels(); !ensure_result) {
+  const ModelManager model_mgr(CoreConfigView::ModelBaseDir().string());
+  auto model_info = model_mgr.Load(provider.model);
+  if (!model_info) {
     std::string message = fmt::sprintf(_("Local ASR model check failed for provider '%s'."),
                                        vinput::registry::LoadCachedTitle(provider.id));
     message += "\n";
-    message += std::move(ensure_result).error();
+    message += std::move(model_info).error();
     return vinput::UnexpectedError(std::move(message));
-  }
-
-  auto model_info = model_mgr.GetModelInfo();
-  if (!model_info) {
-    return vinput::UnexpectedError("Failed to read local ASR model metadata for provider '" +
-                                   vinput::registry::LoadCachedTitle(provider.id) +
-                                   "': " + std::move(model_info).error());
   }
 
   LocalAsrModelContext context;

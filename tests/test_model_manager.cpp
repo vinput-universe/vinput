@@ -16,6 +16,7 @@
 #include "common/registry/registry_models.h"
 #include "common/utils/expected.h"
 #include "common/utils/file_utils.h"
+#include "common/utils/scope_guard.h"
 
 #include "config.h"
 #include "scoped_xdg_config.h"
@@ -154,22 +155,17 @@ void TestModelIdPathMapping() {
 
 void TestModelDirComposition() {
   const TempBaseDir temp;
-  const ModelManager manager(temp.path.string(), "model.sherpa.zipformer");
+  const ModelManager manager(temp.path.string());
   TEST_ASSERT(manager.ModelDir("model.sherpa.zipformer") == temp.path / "sherpa" / "zipformer");
   TEST_ASSERT(manager.ModelDir("invalid id").empty());
-  TEST_ASSERT(manager.GetBaseDir() == temp.path.string());
-  TEST_ASSERT(manager.GetModelId() == "model.sherpa.zipformer");
 }
 
-void TestEnsureModelsAndGetModelInfoSuccess() {
+void TestLoadModelSuccess() {
   const TempBaseDir temp;
   const std::string id = CreateValidModel(temp.path, "sherpa", "zipformer");
 
-  const ModelManager manager(temp.path.string(), id);
-  const auto ensure = manager.EnsureModels();
-  TEST_ASSERT(ensure.has_value());
-
-  auto info = manager.GetModelInfo();
+  const ModelManager manager(temp.path.string());
+  auto info = manager.Load(id);
   TEST_ASSERT(info.has_value());
   TEST_ASSERT(info->backend == "sherpa-offline");
   TEST_ASSERT(info->runtime == "offline");
@@ -185,7 +181,7 @@ void TestEnsureModelsAndGetModelInfoSuccess() {
               (temp.path / "sherpa" / "zipformer" / "encoder.onnx").string());
 
   // Monadic chaining over the Expected result.
-  auto family_upper = manager.GetModelInfo().transform([](const ModelInfo& m) {
+  auto family_upper = manager.Load(id).transform([](const ModelInfo& m) {
     std::string family = m.family;
     for (auto& c : family) {
       c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -196,32 +192,28 @@ void TestEnsureModelsAndGetModelInfoSuccess() {
   TEST_ASSERT(*family_upper == "TRANSDUCER");
 }
 
-void TestEnsureModelsMissingMetadata() {
+void TestLoadMissingModel() {
   const TempBaseDir temp;
-  const ModelManager manager(temp.path.string(), "model.sherpa.missing");
+  const ModelManager manager(temp.path.string());
 
-  const auto ensure = manager.EnsureModels();
-  TEST_ASSERT(!ensure.has_value());
-  TEST_ASSERT(ensure.error().find("vinput-model.json") != std::string::npos);
-
-  const auto info = manager.GetModelInfo();
+  const auto info = manager.Load("model.sherpa.missing");
   TEST_ASSERT(!info.has_value());
-  TEST_ASSERT(info.error().find("vinput-model.json") != std::string::npos);
+  TEST_ASSERT(info.error().find("model directory") != std::string::npos);
 }
 
-void TestGetModelInfoInvalidJson() {
+void TestLoadInvalidJson() {
   const TempBaseDir temp;
   const fs::path dir = temp.path / "sherpa" / "broken";
   fs::create_directories(dir);
   WriteFile(dir / "vinput-model.json", "{not valid json");
 
-  const ModelManager manager(temp.path.string(), "model.sherpa.broken");
-  const auto info = manager.GetModelInfo();
+  const ModelManager manager(temp.path.string());
+  const auto info = manager.Load("model.sherpa.broken");
   TEST_ASSERT(!info.has_value());
   TEST_ASSERT(info.error().find("failed to parse") != std::string::npos);
 }
 
-void TestValidateRejectsPathEscape() {
+void TestLoadRejectsPathEscape() {
   const TempBaseDir temp;
   const fs::path dir = temp.path / "sherpa" / "escape";
   fs::create_directories(dir);
@@ -238,8 +230,8 @@ void TestValidateRejectsPathEscape() {
   }
 })json");
 
-  const ModelManager manager(temp.path.string(), "model.sherpa.escape");
-  const auto result = manager.Validate("model.sherpa.escape");
+  const ModelManager manager(temp.path.string());
+  const auto result = manager.Load("model.sherpa.escape");
   TEST_ASSERT(!result.has_value());
   TEST_ASSERT(result.error().find("out-of-bounds") != std::string::npos);
 }
@@ -266,8 +258,8 @@ void TestExplicitFamilyAssetFields() {
     }
   }
 })json");
-  const ModelManager sense(temp.path.string(), "model.sherpa.sense");
-  const auto info = sense.GetModelInfo();
+  const ModelManager sense(temp.path.string());
+  const auto info = sense.Load("model.sherpa.sense");
   TEST_ASSERT(info.has_value() && info->rejected_files.empty());
   TEST_ASSERT(info->File("model") == (sense_dir / "model.onnx").string());
   TEST_ASSERT(info->File("tokens") == (sense_dir / "tokens.txt").string());
@@ -276,7 +268,6 @@ void TestExplicitFamilyAssetFields() {
   TEST_ASSERT(!info->files.contains("task"));
   TEST_ASSERT(!info->files.contains("system_prompt"));
   TEST_ASSERT(!info->files.contains("use_itn"));
-  TEST_ASSERT(sense.Validate("model.sherpa.sense").has_value());
 
   const fs::path escape_dir = temp.path / "sherpa" / "escape-family";
   fs::create_directories(escape_dir);
@@ -294,17 +285,13 @@ void TestExplicitFamilyAssetFields() {
     }
   }
 })json");
-  const ModelManager escape(temp.path.string(), "model.sherpa.escape-family");
-  const auto invalid = escape.GetModelInfo();
-  TEST_ASSERT(invalid.has_value());
-  TEST_ASSERT(invalid->rejected_files.contains("encoder"));
-  TEST_ASSERT(invalid->File("encoder").empty());
-  const auto validation = escape.Validate("model.sherpa.escape-family");
+  const ModelManager escape(temp.path.string());
+  const auto validation = escape.Load("model.sherpa.escape-family");
   TEST_ASSERT(!validation.has_value());
   TEST_ASSERT(validation.error().find("out-of-bounds") != std::string::npos);
 }
 
-void TestValidateRejectsMissingAssets() {
+void TestLoadRejectsMissingAssets() {
   const TempBaseDir temp;
 
   // tokens.txt declared but absent on disk.
@@ -322,31 +309,81 @@ void TestValidateRejectsMissingAssets() {
   }
 })json");
 
-  const ModelManager manager(temp.path.string(), "model.sherpa.notokens");
-  const auto result = manager.Validate("model.sherpa.notokens");
+  const ModelManager manager(temp.path.string());
+  const auto result = manager.Load("model.sherpa.notokens");
   TEST_ASSERT(!result.has_value());
   TEST_ASSERT(result.error().find("tokens file not found") != std::string::npos);
 }
 
-void TestValidateRejectsMissingFamily() {
+void TestLoadRejectsMissingFamily() {
   const TempBaseDir temp;
   const fs::path dir = temp.path / "sherpa" / "nofamily";
   fs::create_directories(dir);
   WriteFile(dir / "vinput-model.json", R"json({"backend": "sherpa-offline"})json");
 
-  const ModelManager manager(temp.path.string(), "model.sherpa.nofamily");
-  const auto result = manager.Validate("model.sherpa.nofamily");
+  const ModelManager manager(temp.path.string());
+  const auto result = manager.Load("model.sherpa.nofamily");
   TEST_ASSERT(!result.has_value());
   TEST_ASSERT(result.error().find("family") != std::string::npos);
 }
 
-void TestValidateSuccess() {
+void TestLoadById() {
   const TempBaseDir temp;
   const std::string id = CreateValidModel(temp.path, "sherpa", "zipformer");
   const ModelManager manager(temp.path.string());
-  TEST_ASSERT(manager.Validate(id).has_value());
-  TEST_ASSERT(!manager.Validate("model.sherpa.nonexistent").has_value());
-  TEST_ASSERT(!manager.Validate("not-a-model-id").has_value());
+  TEST_ASSERT(manager.Load(id).has_value());
+  TEST_ASSERT(!manager.Load("model.sherpa.nonexistent").has_value());
+  TEST_ASSERT(!manager.Load("not-a-model-id").has_value());
+}
+
+void TestLoadRejectsInvalidIds() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "working-directory");
+  const ModelManager manager(temp.path.string());
+  const auto previous_dir = fs::current_path();
+  const auto restore_dir = vinput::MakeScopeExit([&]() { fs::current_path(previous_dir); });
+  fs::current_path(manager.ModelDir(id));
+
+  // A metadata file in the working directory must not rescue an invalid model ID.
+  for (const auto* invalid_id : {"", "model", "model.only", "model.a..b", "model/a/b"}) {
+    const auto loaded = manager.Load(invalid_id);
+    TEST_ASSERT(!loaded.has_value());
+    TEST_ASSERT(loaded.error().starts_with("invalid model id:"));
+  }
+}
+
+void TestLoadRejectsMissingStructureAndResources() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "resources");
+  const ModelManager manager(temp.path.string());
+  const auto dir = manager.ModelDir(id);
+
+  fs::remove(dir / "vinput-model.json");
+  auto loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("vinput-model.json not found") != std::string::npos);
+  fs::create_directory(dir / "vinput-model.json");
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("vinput-model.json not found") != std::string::npos);
+  fs::remove(dir / "vinput-model.json");
+
+  WriteFile(dir / "vinput-model.json", R"({"family":"transducer","model":{}})");
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("model.tokens") != std::string::npos);
+
+  WriteFile(dir / "vinput-model.json",
+            R"({"family":"transducer","model":{"tokens":"tokens.txt"}})");
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("no model/encoder files") != std::string::npos);
+
+  fs::remove_all(dir);
+  WriteFile(dir, "not a directory");
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("model directory does not exist") != std::string::npos);
 }
 
 void TestListModelsAndListDetailed() {
@@ -453,25 +490,24 @@ void TestSupportsTokenTimestampsMetadata() {
   }
 })json");
 
-  const ModelManager timed_mgr(temp.path.string(), "model.sherpa.timed");
-  const auto info = timed_mgr.GetModelInfo();
+  const ModelManager timed_mgr(temp.path.string());
+  const auto info = timed_mgr.Load("model.sherpa.timed");
   TEST_ASSERT(info.has_value());
   TEST_ASSERT(info->supports_token_timestamps);
 
-  const ModelManager manager(temp.path.string(), "model.sherpa.badts");
-  TEST_ASSERT(manager.Validate(manager.GetModelId()).has_value());
-  const auto bad_info = manager.GetModelInfo();
+  const ModelManager manager(temp.path.string());
+  const auto bad_info = manager.Load("model.sherpa.badts");
   TEST_ASSERT(bad_info.has_value());
   TEST_ASSERT(!bad_info->supports_token_timestamps);
 
-  const auto detailed = manager.ListDetailed(manager.GetModelId());
+  const auto detailed = manager.ListDetailed("model.sherpa.badts");
   TEST_ASSERT(detailed.size() == 2);
   for (const auto& summary : detailed) {
     if (summary.id == "model.sherpa.timed") {
       TEST_ASSERT(summary.state == ModelState::Installed);
       TEST_ASSERT(summary.supports_token_timestamps);
     } else {
-      TEST_ASSERT(summary.id == manager.GetModelId());
+      TEST_ASSERT(summary.id == "model.sherpa.badts");
       TEST_ASSERT(summary.state == ModelState::Active);
       TEST_ASSERT(!summary.supports_token_timestamps);
     }
@@ -498,8 +534,8 @@ void TestSharedModelMetadataBehavior() {
   "family": "transducer",
   "model": {"tokens": "tokens.txt", "transducer": {"encoder": "encoder.onnx"}}
 })json");
-  const ModelManager manager(temp.path.string(), "model.sherpa.metadata");
-  const auto info = manager.GetModelInfo();
+  const ModelManager manager(temp.path.string());
+  const auto info = manager.Load("model.sherpa.metadata");
   TEST_ASSERT(info.has_value());
   TEST_ASSERT(info->language == "auto");
   TEST_ASSERT(!info->supports_hotwords && !info->supports_token_timestamps);
@@ -519,7 +555,7 @@ void TestSharedModelMetadataBehavior() {
 })json");
   const auto broken = manager.ListDetailed("");
   TEST_ASSERT(broken.size() == 1 && broken[0].state == ModelState::Broken);
-  const auto lenient = manager.GetModelInfo();
+  const auto lenient = manager.Load("model.sherpa.metadata");
   TEST_ASSERT(lenient.has_value());
   TEST_ASSERT(lenient->language == "auto");
   TEST_ASSERT(!lenient->supports_hotwords);
@@ -597,9 +633,8 @@ void TestFunasrNanoAssetResolution() {
 })json");
 
   const std::string id = "model.sherpa.funasr-nano";
-  const ModelManager manager(temp.path.string(), id);
-  TEST_ASSERT(manager.Validate(id).has_value());
-  const auto info = manager.GetModelInfo();
+  const ModelManager manager(temp.path.string());
+  const auto info = manager.Load(id);
   TEST_ASSERT(info.has_value());
   TEST_ASSERT(info->File("encoder_adaptor") == (dir / "encoder_adaptor.int8.onnx").string());
   TEST_ASSERT(info->File("encoder_adapter").empty());
@@ -673,22 +708,6 @@ void TestFetchModelRegistryFromCache() {
   TEST_ASSERT(error.starts_with("failed to parse registry JSON:"));
 }
 
-void TestAndThenChainingAcrossOperations() {
-  const TempBaseDir temp;
-  const std::string id = CreateValidModel(temp.path, "sherpa", "zipformer");
-  const ModelManager manager(temp.path.string(), id);
-
-  // Chain EnsureModels -> GetModelInfo monadically.
-  auto chained = manager.EnsureModels().and_then([&manager]() { return manager.GetModelInfo(); });
-  TEST_ASSERT(chained.has_value());
-  TEST_ASSERT(chained->family == "transducer");
-
-  const ModelManager missing(temp.path.string(), "model.sherpa.absent");
-  auto failed = missing.EnsureModels().and_then([&missing]() { return missing.GetModelInfo(); });
-  TEST_ASSERT(!failed.has_value());
-  TEST_ASSERT(failed.error().find("vinput-model.json") != std::string::npos);
-}
-
 } // namespace
 
 int main() {
@@ -696,14 +715,16 @@ int main() {
   TestBrokenModelSelection();
   TestModelIdPathMapping();
   TestModelDirComposition();
-  TestEnsureModelsAndGetModelInfoSuccess();
-  TestEnsureModelsMissingMetadata();
-  TestGetModelInfoInvalidJson();
-  TestValidateRejectsPathEscape();
+  TestLoadModelSuccess();
+  TestLoadMissingModel();
+  TestLoadInvalidJson();
+  TestLoadRejectsPathEscape();
   TestExplicitFamilyAssetFields();
-  TestValidateRejectsMissingAssets();
-  TestValidateRejectsMissingFamily();
-  TestValidateSuccess();
+  TestLoadRejectsMissingAssets();
+  TestLoadRejectsMissingFamily();
+  TestLoadById();
+  TestLoadRejectsInvalidIds();
+  TestLoadRejectsMissingStructureAndResources();
   TestListModelsAndListDetailed();
   TestSupportsTokenTimestampsMetadata();
   TestSharedModelMetadataBehavior();
@@ -712,7 +733,6 @@ int main() {
   TestFetchModelRegistryFromCache();
   TestRemoveModel();
   TestRemoveRejectsBaseDirEscape();
-  TestAndThenChainingAcrossOperations();
   std::printf("All test_model_manager cases passed successfully.\n");
   return 0;
 }

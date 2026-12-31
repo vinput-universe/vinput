@@ -148,20 +148,15 @@ std::optional<std::string> ResolveInstalledModelOrReport(const CoreConfig& confi
   return std::move(id);
 }
 
-std::optional<std::string> ResolveAndValidateModelOrReport(const CoreConfig& config,
-                                                           const ModelManager& manager,
-                                                           const std::string& selector,
-                                                           Formatter& fmt) {
-  auto id_opt = ResolveInstalledModelOrReport(config, manager, selector, fmt);
-  if (!id_opt) {
+std::optional<ModelInfo> LoadModelOrReport(const ModelManager& manager, const std::string& model_id,
+                                           Formatter& fmt) {
+  auto loaded = manager.Load(model_id);
+  if (!loaded) {
+    fmt.PrintError(
+        ::fmt::sprintf(_("Model '%s' is not valid: %s"), model_id, std::move(loaded).error()));
     return std::nullopt;
   }
-  if (auto validate_result = manager.Validate(*id_opt); !validate_result) {
-    fmt.PrintError(::fmt::sprintf(_("Model '%s' is not valid: %s"), *id_opt,
-                                  std::move(validate_result).error()));
-    return std::nullopt;
-  }
-  return id_opt;
+  return std::move(*loaded);
 }
 #endif
 
@@ -830,11 +825,14 @@ int RunAsrConfigUseModel(const std::string& selector, Formatter& fmt, const CliC
   (void)ctx;
   CoreConfig config = LoadCoreConfig();
   const ModelManager manager(CoreConfigView::ModelBaseDir().string());
-  const auto id_opt = ResolveAndValidateModelOrReport(config, manager, selector, fmt);
+  const auto id_opt = ResolveInstalledModelOrReport(config, manager, selector, fmt);
   if (!id_opt) {
     return 1;
   }
   const std::string& id = *id_opt;
+  if (!LoadModelOrReport(manager, id, fmt)) {
+    return 1;
+  }
   std::string error;
   if (!SetPreferredLocalModel(&config, id, &error)) {
     fmt.PrintError(error);
@@ -853,16 +851,14 @@ int RunAsrConfigModelInfo(const std::string& selector, Formatter& fmt, const Cli
   const std::string baseDir = CoreConfigView::ModelBaseDir().string();
   const ModelManager manager(baseDir);
   const auto display_map = vinput::cli::FetchModelDisplayMap(config);
-  const auto id_opt = ResolveAndValidateModelOrReport(config, manager, selector, fmt);
+  const auto id_opt = ResolveInstalledModelOrReport(config, manager, selector, fmt);
   if (!id_opt) {
     return 1;
   }
   const std::string& id = *id_opt;
 
-  const ModelManager selectedManager(baseDir, id);
-  auto info_result = selectedManager.GetModelInfo();
+  auto info_result = LoadModelOrReport(manager, id, fmt);
   if (!info_result) {
-    fmt.PrintError(std::move(info_result).error());
     return 1;
   }
   const ModelInfo info = std::move(*info_result);
