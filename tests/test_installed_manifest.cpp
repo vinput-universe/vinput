@@ -97,9 +97,7 @@ void TestManifestResilience() {
   ExpectTrue(tmp_dir != nullptr);
   const auto manifest_path = tmp_dir->Path() / "installed.json";
 
-  {
-    std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
-    out << R"json({
+  ExpectTrue(vinput::file::AtomicWriteTextFile(manifest_path, R"json({
   "version": 1,
   "unknown_top_level": true,
   "resources": {
@@ -118,8 +116,8 @@ void TestManifestResilience() {
       "installed_at": 12.5
     }
   }
-})json";
-  }
+})json")
+                 .has_value());
 
   const auto loaded = vinput::registry::InstalledManifest::Load(manifest_path);
   ExpectTrue(loaded.List().size() == 2);
@@ -147,16 +145,15 @@ void TestManifestResilience() {
   ExpectTrue(record["installed_at"].get_number() == 1700000000.0);
   ExpectEq(doc["resources"]["provider.test.bad_field"]["version"].get_string(), "1.2");
 
-  {
-    std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
-    out << R"json({"version": 1})json";
-  }
+  ExpectTrue(saved->find("\"resources\"") < saved->rfind("\"version\""));
+  ExpectTrue(saved->find("\"installed_at\"") < saved->find("\"kind\""));
+  ExpectTrue(saved->find("\"kind\"") < saved->find("\"sha256\""));
+  ExpectTrue(saved->find("\"sha256\"") < saved->find("\"version\""));
+
+  ExpectTrue(vinput::file::AtomicWriteTextFile(manifest_path, R"({"version": 1})").has_value());
   ExpectTrue(vinput::registry::InstalledManifest::Load(manifest_path).List().empty());
 
-  {
-    std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
-    out << "{not json";
-  }
+  ExpectTrue(vinput::file::AtomicWriteTextFile(manifest_path, "{not json").has_value());
   ExpectTrue(vinput::registry::InstalledManifest::Load(manifest_path).List().empty());
 }
 

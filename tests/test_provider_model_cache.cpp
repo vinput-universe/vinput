@@ -32,6 +32,7 @@ void WriteCache(const std::string& json_text) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   out << json_text;
   out.close();
+  ExpectTrue(out.good(), "Could not write the cache fixture");
 }
 
 void TestSaveLoadPruneAndRemove() {

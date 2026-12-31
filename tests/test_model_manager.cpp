@@ -59,6 +59,7 @@ void WriteFile(const fs::path& path, const std::string& content) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   out << content;
   out.close();
+  TEST_ASSERT(out.good());
   TEST_ASSERT(fs::exists(path));
 }
 

@@ -30,19 +30,23 @@ template <> struct glz::meta<vinput::registry::InstalledRecord> {
       &T::version);
 };
 
-namespace vinput::registry {
-
 namespace {
 
 // Borrow the map for synchronous writes and keep the old sorted JSON key order.
 struct ManifestView {
-  const std::map<std::string, InstalledRecord>* resources;
+  const std::map<std::string, vinput::registry::InstalledRecord>* resources;
   int version = 1;
-
-  struct glaze {
-    static constexpr auto value = glz::object(&ManifestView::resources, &ManifestView::version);
-  };
 };
+
+} // namespace
+
+template <> struct glz::meta<ManifestView> {
+  static constexpr auto value = object(&ManifestView::resources, &ManifestView::version);
+};
+
+namespace vinput::registry {
+
+namespace {
 
 constexpr auto kManifestWriteOpts = glz::opts{.prettify = uint8_t{1}, .indentation_width = 2};
 
