@@ -1,0 +1,27 @@
+name: X-ASR hotword compatibility
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/xasr-hotwords.yml'
+      - '.github/scripts/xasr_hotwords.py'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compare the published Linux tools with public X-ASR samples
+        run: |
+          python3 -m venv "$RUNNER_TEMP/probe"
+          "$RUNNER_TEMP/probe/bin/pip" install --only-binary=:all: sentencepiece==0.2.1
+          "$RUNNER_TEMP/probe/bin/python" .github/scripts/xasr_hotwords.py
