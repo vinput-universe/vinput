@@ -9,6 +9,7 @@
 #include <pulse/mainloop.h>
 #include <pulse/operation.h>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -179,12 +180,12 @@ std::string FormatConnectionError(int pa_err) {
   return msg;
 }
 
-AudioServerSnapshot QueryAudioServerSnapshot(int timeout_ms) {
+AudioServerSnapshot QueryAudioServerSnapshot(int timeout_ms, const std::stop_token& stop) {
   AudioServerSnapshot snapshot;
   const int clamped_ms = std::max(timeout_ms, 50);
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(clamped_ms);
 
-  PulseSyncSession session;
+  PulseSyncSession session(stop);
   if (!session.Connect("vinput-device-probe", deadline)) {
     return snapshot;
   }

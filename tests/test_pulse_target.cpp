@@ -1,3 +1,4 @@
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
@@ -5,8 +6,10 @@
 #include <stdlib.h>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
+#include "common/audio/device_query.h"
 #include "common/audio/pulse_device.h"
 
 namespace {
@@ -233,6 +236,29 @@ void TestHermeticEnumerationAndInstantDefault() {
   TEST_ASSERT(!instant.is_sink_monitor);
 }
 
+void TestDeviceQuery() {
+  const ScopedEnvVar pulse_server("PULSE_SERVER", "unix:/tmp/vinput_test_missing_pulse.sock");
+  vinput::pulse::DeviceQuery query;
+  TEST_ASSERT(!query.Poll().has_value());
+  TEST_ASSERT(query.Start());
+  TEST_ASSERT(!query.Start());
+  std::optional<std::vector<vinput::pulse::DeviceInfo>> devices;
+  for (int i = 0; i < 200 && !devices; ++i) {
+    devices = query.Poll();
+    if (!devices) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  if (devices.has_value()) {
+    TEST_ASSERT(devices->empty());
+  } else {
+    TEST_ASSERT(false);
+  }
+  TEST_ASSERT(query.Start());
+  query.Cancel();
+  TEST_ASSERT(!query.Poll().has_value());
+}
+
 } // namespace
 
 int main() {
@@ -241,6 +267,7 @@ int main() {
   TestDefaultSourceResolution();
   TestFormatConnectionError();
   TestHermeticEnumerationAndInstantDefault();
+  TestDeviceQuery();
   std::printf("All pulse capture target tests passed!\n");
   return 0;
 }

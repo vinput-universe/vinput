@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fcitx-utils/dbus/message.h>
+#include <fcitx-utils/event.h>
 #include <fcitx-utils/i18n.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysymgen.h>
@@ -34,6 +35,8 @@ using vinput::frontend::PaletteContinueQuery;
 using vinput::frontend::PaletteDone;
 using vinput::frontend::PaletteError;
 using vinput::frontend::PopLastUtf8Char;
+
+constexpr auto kDeviceQueryClock = 1; // POSIX CLOCK_MONOTONIC
 
 // fcitx::Key::digitSelection() was added in Fcitx5 5.0.20 (Ubuntu 22.04 ships 5.0.14).
 int DigitSelection(const fcitx::Key& key) {
@@ -167,6 +170,30 @@ bool IsPrintableMenuInput(const fcitx::Key& key) {
   return std::ranges::all_of(utf8, [](unsigned char ch) { return ch >= 0x20 && ch != 0x7f; });
 }
 
+int CandidateListFocusIndex(const fcitx::CandidateList* list, int page_size) {
+  if (list == nullptr || list->empty()) {
+    return -1;
+  }
+  int page = 0;
+  if (const auto* pageable = list->toPageable();
+      pageable != nullptr && pageable->currentPage() >= 0) {
+    page = pageable->currentPage();
+  }
+  return (page * page_size) + std::max(list->cursorIndex(), 0);
+}
+
+void RestoreCandidateListFocus(fcitx::CommonCandidateList* candidate_list, int focused_index,
+                               int page_size) {
+  if (candidate_list == nullptr || page_size <= 0 || focused_index < 0 ||
+      focused_index >= candidate_list->totalSize()) {
+    return;
+  }
+  if (auto* pageable = candidate_list->toPageable(); pageable != nullptr) {
+    pageable->setPage(focused_index / page_size);
+  }
+  candidate_list->setGlobalCursorIndex(focused_index);
+}
+
 void SelectFirstCandidate(fcitx::CommonCandidateList* candidate_list) {
   if (candidate_list == nullptr || candidate_list->totalSize() <= 0) {
     return;
@@ -224,6 +251,8 @@ public:
     if (!comment.empty()) {
 #ifdef VINPUT_FCITX5_CORE_HAVE_SET_COMMENT
       setComment(fcitx::Text(comment));
+#else
+      setText(fcitx::Text(text + "  " + comment));
 #endif
     }
   }
@@ -411,12 +440,40 @@ void VinputEngine::showPaletteMenu(fcitx::InputContext* ic, const std::string& i
   rebuildPaletteMenu(ic);
 }
 
-void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic) {
+void VinputEngine::requestDeviceSnapshot() {
+  if (!palette_session_.IsDeviceQuery() || palette_session_.HasDeviceSnapshot() ||
+      device_query_event_ || !device_query_.Start()) {
+    return;
+  }
+  const std::weak_ptr<bool> token = lifetime_token_;
+  device_query_event_ = instance_->eventLoop().addTimeEvent(
+      kDeviceQueryClock, fcitx::now(kDeviceQueryClock) + 50'000, 0,
+      [this, token](auto* event, uint64_t) {
+        if (token.expired() || !palette_menu_visible_) {
+          return false;
+        }
+        if (auto devices = device_query_.Poll()) {
+          const auto list = palette_menu_ic_->inputPanel().candidateList();
+          const int old_focus =
+              CandidateListFocusIndex(list.get(), instance_->globalConfig().defaultPageSize());
+          const int focus = palette_session_.UpdateDevices(std::move(*devices), old_focus);
+          rebuildPaletteMenu(palette_menu_ic_, focus);
+          return false;
+        }
+        event->setNextInterval(50'000);
+        event->setOneShot();
+        return true;
+      });
+  device_query_event_->setOneShot();
+}
+
+void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic, int focused_index) {
   if (ic == nullptr) {
     return;
   }
 
-  auto candidate_list = MakeVerticalDigitCandidateList(instance_->globalConfig().defaultPageSize());
+  const int page_size = instance_->globalConfig().defaultPageSize();
+  auto candidate_list = MakeVerticalDigitCandidateList(page_size);
 
   const std::size_t count = palette_session_.VisibleCount();
   for (std::size_t i = 0; i < count; ++i) {
@@ -426,13 +483,17 @@ void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic) {
     }
   }
   SelectFirstCandidate(candidate_list.get());
+  RestoreCandidateListFocus(candidate_list.get(), focused_index, page_size);
 
+  requestDeviceSnapshot();
   SetMenuTitle(ic, palette_session_.MenuTitle(), candidate_list.get());
   ic->inputPanel().setCandidateList(std::move(candidate_list));
   ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
 
 void VinputEngine::resetPaletteMenuState() {
+  device_query_event_.reset();
+  device_query_.Cancel();
   palette_menu_ic_ = nullptr;
   palette_menu_visible_ = false;
   palette_session_.Clear();

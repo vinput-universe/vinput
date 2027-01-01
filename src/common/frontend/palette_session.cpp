@@ -20,6 +20,7 @@
 #endif
 #include "common/asr/model_manager.h"
 #include "common/asr/selection.h"
+#include "common/audio/pulse_device.h"
 #include "common/client/client_manager.h"
 #include "common/config/core_config.h"
 #include "common/config/core_config_types.h"
@@ -63,6 +64,11 @@ constexpr CommandMeta kCommands[] = {
      .target = PaletteKind::Process,
      .title_msgid = N_("Process"),
      .desc_msgid = N_("Manage client processes")},
+    {.name = "device",
+     .alias = "d",
+     .target = PaletteKind::Device,
+     .title_msgid = N_("Recording Device"),
+     .desc_msgid = N_("Switch recording device")},
 };
 
 struct ParsedQuery {
@@ -304,6 +310,71 @@ void AppendClientGroup(const std::vector<ClientSpec>& clients, bool is_trigger,
   }
 }
 
+void AppendDeviceItem(std::string id, std::string label, bool active, bool offline,
+                      std::vector<PaletteItem>* items) {
+  if (label.empty()) {
+    label = id;
+  }
+  std::string comment = active ? _("Device *") : _("Device");
+  if (offline) {
+    comment = active ? _("Device (offline) *") : _("Device (offline)");
+  }
+  std::string search_text = id + " " + label + " device";
+  if (offline) {
+    search_text += " offline";
+  }
+  items->push_back(PaletteItem{
+      .kind = PaletteKind::Device,
+      .id = std::move(id),
+      .title = label,
+      .text = std::move(label),
+      .comment = std::move(comment),
+      .search_text = std::move(search_text),
+      .provider_id = {},
+      .model_id = {},
+      .command_token = {},
+      .active = active,
+  });
+}
+
+void AppendDeviceItems(std::string_view active_target,
+                       const std::vector<vinput::pulse::DeviceInfo>& devices, bool has_snapshot,
+                       std::vector<PaletteItem>* items) {
+  const std::string active = vinput::pulse::ResolveCaptureTarget(active_target).source_name;
+  const bool default_active = active.empty();
+  AppendDeviceItem("default", _("System default"), default_active, false, items);
+  bool active_found = false;
+  for (const auto& device : devices) {
+    if (device.name.empty() || device.name == "default") {
+      continue;
+    }
+    const bool is_active = !default_active && device.name == active;
+    if (is_active) {
+      active_found = true;
+    }
+    if (device.is_sink_monitor && !is_active) {
+      continue;
+    }
+    AppendDeviceItem(device.name, device.description, is_active, false, items);
+  }
+  if (!default_active && !active_found) {
+    AppendDeviceItem(active, active, true, has_snapshot, items);
+  }
+}
+
+PaletteActionOutcome ExecuteDevice(const PaletteItem& item) {
+  auto config = LoadCoreConfig();
+  config.global.captureDevice = item.id;
+  if (!SaveCoreConfig(config)) {
+    return PaletteError{.message = _("Failed to save device config.")};
+  }
+  return PaletteDone{
+      .message =
+          fmt::sprintf(_("Recording device set to '%s'."), PaletteItemDisplayTitle(item).c_str()),
+      .updated_scene = {},
+  };
+}
+
 PaletteActionOutcome ExecuteAsr(const PaletteItem& item, const PaletteBackendOps& ops) {
   auto config = LoadCoreConfig();
   const std::string display_title = PaletteItemDisplayTitle(item);
@@ -364,6 +435,7 @@ void PaletteSession::Reload(const std::vector<vinput::dbus::ClientStatus>* cache
 
 void PaletteSession::ReloadFromConfig(
     const CoreConfig& config, const std::vector<vinput::dbus::ClientStatus>* cached_statuses) {
+  selected_device_ = config.global.captureDevice;
   items_.clear();
   AppendCommandItems(&items_);
 
@@ -373,6 +445,7 @@ void PaletteSession::ReloadFromConfig(
   AppendModelItems(config, &items_);
   AppendAsrItems(config, i18n_map, &items_);
   AppendSceneItems(config, &items_);
+  AppendDeviceItems(selected_device_, devices_, has_device_snapshot_, &items_);
 
   std::unordered_map<std::string, vinput::dbus::ClientStatus> status_map;
   if (cached_statuses != nullptr) {
@@ -390,9 +463,31 @@ void PaletteSession::SetQuery(std::string query) {
   RefreshFilter();
 }
 
+bool PaletteSession::IsDeviceQuery() const {
+  const ParsedQuery parsed = ParseQuery(query_);
+  return parsed.command != nullptr && parsed.command->target == PaletteKind::Device;
+}
+
+int PaletteSession::UpdateDevices(std::vector<vinput::pulse::DeviceInfo> devices,
+                                  int focused_index) {
+  const auto* focused =
+      focused_index >= 0 ? VisibleItem(static_cast<std::size_t>(focused_index)) : nullptr;
+  const PaletteKind focused_kind = focused != nullptr ? focused->kind : PaletteKind::Device;
+  const std::string focused_id = focused != nullptr ? focused->id : std::string{};
+  devices_ = std::move(devices);
+  has_device_snapshot_ = true;
+  std::erase_if(items_, [](const PaletteItem& item) { return item.kind == PaletteKind::Device; });
+  AppendDeviceItems(selected_device_, devices_, has_device_snapshot_, &items_);
+  RefreshFilter();
+  return FindVisibleIndex(focused_kind, focused_id);
+}
+
 void PaletteSession::Clear() {
   query_.clear();
+  items_.clear();
   filtered_indices_.clear();
+  devices_.clear();
+  has_device_snapshot_ = false;
 }
 
 void PaletteSession::RefreshFilter() {
@@ -483,6 +578,8 @@ PaletteActionOutcome PaletteSession::ExecuteVisible(std::size_t visible_index,
   }
   case PaletteKind::Process:
     return ExecuteProcess(*item, ops);
+  case PaletteKind::Device:
+    return ExecuteDevice(*item);
   }
   return PaletteDone{.message = {}, .updated_scene = {}};
 }

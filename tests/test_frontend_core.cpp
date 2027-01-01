@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <stdlib.h>
@@ -10,6 +11,8 @@
 #include <variant>
 #include <vector>
 
+#include "common/audio/pulse_device.h"
+#include "common/config/core_config.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 #include "common/frontend/hotkey.h"
@@ -18,6 +21,7 @@
 #include "common/frontend/preedit_format.h"
 #include "common/frontend/tap_hold.h"
 #include "common/scene/postprocess_scene.h"
+#include "common/utils/path_utils.h"
 
 namespace {
 
@@ -32,6 +36,7 @@ using vinput::frontend::LimitPreviewText;
 using vinput::frontend::NormalizeHotkeySpec;
 using vinput::frontend::PaletteBackendOps;
 using vinput::frontend::PaletteContinueQuery;
+using vinput::frontend::PaletteDone;
 using vinput::frontend::PaletteKind;
 using vinput::frontend::PaletteSession;
 using vinput::frontend::ParseHotkey;
@@ -237,7 +242,7 @@ void TestPaletteSession() {
   const ScopedTempXdgEnv xdg_guard;
   PaletteSession session;
   session.Reload(nullptr);
-  Expect(session.VisibleCount() == 4, "Default empty query lists 4 top-level palette commands");
+  Expect(session.VisibleCount() == 5, "Default empty query lists 5 top-level palette commands");
 
   CoreConfig cfg;
   vinput::scene::Definition s1;
@@ -257,7 +262,7 @@ void TestPaletteSession() {
   };
 
   session.ReloadFromConfig(cfg, &statuses);
-  Expect(session.VisibleCount() == 4, "ReloadFromConfig starts with 4 commands");
+  Expect(session.VisibleCount() == 5, "ReloadFromConfig starts with 5 commands");
   const auto outcome = session.ExecuteVisible(0, PaletteBackendOps{});
   Expect(std::holds_alternative<PaletteContinueQuery>(outcome),
          "Executing command entry returns PaletteContinueQuery");
@@ -283,6 +288,170 @@ void TestPaletteSession() {
   Expect(session.VisibleCount() == 0 && session.Query().empty(), "Clear resets query and items");
 }
 
+std::vector<vinput::pulse::DeviceInfo> SampleDevices() {
+  return {
+      {.name = "alsa_input.builtin", .description = "Built-in Microphone"},
+      {.name = "alsa_input.usb", .description = "USB Microphone"},
+      {.name = "alsa_output.speakers.monitor",
+       .description = "Monitor of Speakers",
+       .is_sink_monitor = true},
+  };
+}
+
+CoreConfig DefaultConfigForDeviceTest() {
+  CoreConfig config;
+  std::string error;
+  Expect(LoadBundledDefaultCoreConfig(&config, &error), "Bundled default config must load");
+  return config;
+}
+
+void TestPaletteDeviceListing() {
+  const ScopedTempXdgEnv xdg_guard;
+  PaletteSession session;
+  CoreConfig cfg = DefaultConfigForDeviceTest();
+  cfg.global.captureDevice = "alsa_input.usb";
+  session.ReloadFromConfig(cfg, nullptr);
+  Expect(!session.HasDeviceSnapshot(), "Opening palette does not query audio devices");
+  Expect(!session.IsDeviceQuery(), "Opening palette does not request device enumeration");
+  Expect(session.VisibleCount() == 5, "Top-level palette includes /device");
+
+  const int command_index = session.FindVisibleIndex(PaletteKind::CommandEntry, "device");
+  Expect(command_index >= 0, "/device command is listed at top level");
+  Expect(session.VisibleItem(command_index)->text == "/device (/d)",
+         "/device exposes its short alias");
+  const auto outcome = session.ExecuteVisible(command_index, PaletteBackendOps{});
+  Expect(std::holds_alternative<PaletteContinueQuery>(outcome),
+         "/device command entry enters device submenu");
+  Expect(std::get<PaletteContinueQuery>(outcome).next_query == "/device ",
+         "/device command entry continues with its submenu query");
+
+  session.SetQuery("/device ");
+  Expect(session.IsDeviceQuery(), "Entering /device requests a device snapshot");
+  Expect(!session.HasDeviceSnapshot(), "Entering /device never blocks on introspection");
+  Expect(session.VisibleCount() == 2, "Default and configured device are usable before snapshot");
+  const int usb_focus = session.UpdateDevices(SampleDevices(), 1);
+  Expect(usb_focus == 2 && session.VisibleItem(usb_focus)->id == "alsa_input.usb",
+         "Snapshot update preserves device focus by ID, not the old index");
+  Expect(session.HasDeviceSnapshot(), "Completed device snapshot is retained");
+  Expect(session.VisibleCount() == 3, "Device list includes default and physical inputs only");
+  Expect(session.FindVisibleIndex(PaletteKind::Device, "default") == 0,
+         "System default is always first");
+  Expect(session.FindVisibleIndex(PaletteKind::Device, "alsa_input.builtin") == 1,
+         "Built-in microphone is listed");
+  Expect(session.FindVisibleIndex(PaletteKind::Device, "alsa_input.usb") == 2,
+         "USB microphone is listed");
+  Expect(session.VisibleItem(2)->text == "USB Microphone", "Device uses its friendly name");
+  Expect(session.FindVisibleIndex(PaletteKind::Device, "alsa_output.speakers.monitor") == -1,
+         "Sink monitor sources are hidden");
+  Expect(session.ActiveVisibleIndex() == 2, "Configured microphone is marked active");
+  Expect(session.UpdateDevices(SampleDevices(), 0) == 0,
+         "Updating devices preserves an explicitly focused system-default item");
+
+  session.SetQuery("/d usb");
+  Expect(session.IsDeviceQuery() && session.VisibleCount() == 1,
+         "/d alias supports filtering devices");
+  session.ReloadFromConfig(cfg, nullptr);
+  Expect(session.HasDeviceSnapshot() && session.VisibleCount() == 1,
+         "Late client status reload preserves snapshot and current device query");
+  Expect(session.VisibleItem(0)->id == "alsa_input.usb" && session.VisibleItem(0)->active,
+         "Reload keeps current selection and filtered device identity");
+
+  CoreConfig offline = cfg;
+  offline.global.captureDevice = "alsa_input.offline";
+  session.SetQuery("/device ");
+  session.ReloadFromConfig(offline, nullptr);
+  Expect(session.VisibleCount() == 4, "Configured offline device is preserved in the list");
+  const int offline_index = session.FindVisibleIndex(PaletteKind::Device, "alsa_input.offline");
+  Expect(offline_index > 0, "Configured offline device has its own item");
+  const auto* offline_item = session.VisibleItem(offline_index);
+  Expect(offline_item->active, "Offline configured device stays active instead of default");
+  Expect(offline_item->comment.find("offline") != std::string::npos ||
+             offline_item->comment.find("离线") != std::string::npos,
+         "Offline configured device is labeled offline");
+  Expect(session.ActiveVisibleIndex() == offline_index,
+         "Offline configured device is highlighted as current selection");
+
+  PaletteSession empty_session;
+  CoreConfig default_cfg = cfg;
+  default_cfg.global.captureDevice.clear();
+  empty_session.ReloadFromConfig(default_cfg, nullptr);
+  empty_session.SetQuery("/device ");
+  empty_session.UpdateDevices({});
+  Expect(empty_session.VisibleCount() == 1 && empty_session.HasDeviceSnapshot(),
+         "Unavailable audio service still lists system default without re-querying");
+  Expect(empty_session.VisibleItem(0)->id == "default" && empty_session.VisibleItem(0)->active,
+         "System default is active for an empty capture device");
+  session.Clear();
+  Expect(!session.HasDeviceSnapshot() && !session.IsDeviceQuery(),
+         "Closing palette discards device snapshot and query");
+}
+
+void TestPaletteDeviceTargetNormalization() {
+  const ScopedTempXdgEnv xdg_guard;
+  PaletteSession session;
+  CoreConfig cfg = DefaultConfigForDeviceTest();
+  cfg.global.captureDevice = "  alsa_input.usb  ";
+  session.ReloadFromConfig(cfg, nullptr);
+  session.SetQuery("/device ");
+  session.UpdateDevices(SampleDevices());
+  Expect(session.VisibleCount() == 3 && session.ActiveVisibleIndex() == 2,
+         "Padded configured microphone matches the actual recording target");
+  Expect(session.VisibleItem(2)->id == "alsa_input.usb" && session.VisibleItem(2)->active,
+         "Audio server device identifiers remain unchanged");
+  for (const auto* target : {"  @DEFAULT_SOURCE@  ", " default ", "   "}) {
+    cfg.global.captureDevice = target;
+    session.ReloadFromConfig(cfg, nullptr);
+    Expect(session.VisibleCount() == 3 && session.ActiveVisibleIndex() == 0,
+           "Padded default aliases mark system default active without an offline duplicate");
+    Expect(session.VisibleItem(0)->id == "default" && session.VisibleItem(0)->active,
+           "Menu default marker agrees with recording target resolution");
+  }
+}
+
+void TestPaletteDeviceSelection() {
+  const ScopedTempXdgEnv xdg_guard;
+  CoreConfig cfg = DefaultConfigForDeviceTest();
+  cfg.global.captureDevice = "alsa_input.usb";
+  Expect(SaveCoreConfig(cfg), "Device test config must save");
+
+  PaletteSession session;
+  session.ReloadFromConfig(cfg, nullptr);
+  session.SetQuery("/device ");
+  session.UpdateDevices(SampleDevices());
+  const int builtin_index = session.FindVisibleIndex(PaletteKind::Device, "alsa_input.builtin");
+  Expect(builtin_index >= 0, "Built-in microphone must be selectable");
+  cfg.preview.maxWidth = 73;
+  Expect(SaveCoreConfig(cfg), "Save an unrelated edit after the palette opened");
+  const auto builtin_outcome =
+      session.ExecuteVisible(static_cast<std::size_t>(builtin_index), PaletteBackendOps{});
+  Expect(std::holds_alternative<PaletteDone>(builtin_outcome),
+         "Selecting a device returns a completed palette action");
+  Expect(LoadCoreConfig().global.captureDevice == "alsa_input.builtin",
+         "Selecting a device persists capture_device");
+  Expect(LoadCoreConfig().preview.maxWidth == 73, "Device selection preserves later config edits");
+
+  session.SetQuery("/device ");
+  const int default_index = session.FindVisibleIndex(PaletteKind::Device, "default");
+  Expect(default_index >= 0, "System default must be selectable");
+  const auto default_outcome =
+      session.ExecuteVisible(static_cast<std::size_t>(default_index), PaletteBackendOps{});
+  Expect(std::holds_alternative<PaletteDone>(default_outcome),
+         "Selecting system default returns a completed palette action");
+  Expect(LoadCoreConfig().global.captureDevice == "default",
+         "Selecting system default persists the default capture target");
+  {
+    std::ofstream file(vinput::path::CoreConfigPath());
+    file << "{ invalid json";
+  }
+  const auto failed = session.ExecuteVisible(default_index, PaletteBackendOps{});
+  Expect(std::holds_alternative<vinput::frontend::PaletteError>(failed),
+         "Unwritable or corrupt config returns an error instead of success");
+  std::ifstream file(vinput::path::CoreConfigPath());
+  std::string text;
+  std::getline(file, text);
+  Expect(text == "{ invalid json", "Device selection never overwrites corrupt config");
+}
+
 } // namespace
 
 int main() {
@@ -291,6 +460,9 @@ int main() {
   TestPaletteUtils();
   TestPreeditFormatting();
   TestPaletteSession();
+  TestPaletteDeviceListing();
+  TestPaletteDeviceTargetNormalization();
+  TestPaletteDeviceSelection();
   std::cout << "test_frontend_core passed\n";
   return 0;
 }

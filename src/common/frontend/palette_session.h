@@ -8,6 +8,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/audio/pulse_device.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 
@@ -19,6 +20,7 @@ enum class PaletteKind : std::uint8_t {
   Scene,
   CommandModel,
   Process,
+  Device,
 };
 
 struct PaletteItem {
@@ -62,6 +64,9 @@ public:
   void ReloadFromConfig(const CoreConfig& config,
                         const std::vector<vinput::dbus::ClientStatus>* cached_statuses = nullptr);
   void SetQuery(std::string query);
+  int UpdateDevices(std::vector<vinput::pulse::DeviceInfo> devices, int focused_index = -1);
+  [[nodiscard]] bool IsDeviceQuery() const;
+  [[nodiscard]] bool HasDeviceSnapshot() const noexcept { return has_device_snapshot_; }
   void Clear();
 
   [[nodiscard]] const std::string& Query() const noexcept { return query_; }
@@ -76,6 +81,9 @@ public:
 private:
   void RefreshFilter();
 
+  std::vector<vinput::pulse::DeviceInfo> devices_;
+  std::string selected_device_;
+  bool has_device_snapshot_{false};
   std::vector<PaletteItem> items_;
   std::vector<std::size_t> filtered_indices_;
   std::string query_;
