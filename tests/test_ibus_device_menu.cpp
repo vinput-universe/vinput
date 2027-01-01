@@ -27,7 +27,10 @@ void TestResultMenuCancelsDeviceQuery(IBusEngine* engine) {
   Expect(state.device_query_source != 0, "Device probe has a pending native timeout");
 
   vinput::result::Payload result;
-  result.candidates = {{.text = "first"}, {.text = "second"}};
+  result.candidates = {
+      {.text = "first", .source = vinput::result::kSourceRaw},
+      {.text = "second", .source = vinput::result::kSourceRaw},
+  };
   vinput::ibus::OpenResultMenu(engine, &state, result);
   Expect(state.menu_mode == vinput::ibus::MenuMode::Result, "Recognition result menu is open");
   Expect(state.device_query_source == 0, "Opening results cancels the device timeout");
