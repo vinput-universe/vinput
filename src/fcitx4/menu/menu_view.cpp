@@ -24,11 +24,11 @@ namespace vinput::fcitx4 {
 namespace {
 
 using vinput::frontend::AppendCodepointUtf8;
+using vinput::frontend::DeviceQueryStatus;
 using vinput::frontend::PaletteBackendOps;
 using vinput::frontend::PaletteContinueQuery;
 using vinput::frontend::PaletteDone;
 using vinput::frontend::PaletteError;
-using vinput::frontend::PaletteKind;
 
 constexpr int kMenuPageSize = 9;
 
@@ -220,11 +220,6 @@ boolean HandleMenuNavKey(VinputModule* mod, FcitxCandidateWordList* cand_list, F
   return false;
 }
 
-struct FocusIdentity {
-  PaletteKind kind = PaletteKind::Scene;
-  std::string id;
-};
-
 int CurrentMenuFocusIndex(FcitxInstance* instance) {
   FcitxInputState* input = FcitxInstanceGetInputState(instance);
   if (!input) {
@@ -235,24 +230,21 @@ int CurrentMenuFocusIndex(FcitxInstance* instance) {
   return focused ? FcitxCandidateWordGetIndex(cand_list, focused) : -1;
 }
 
-void RebuildPaletteMenuWithFocus(VinputModule* mod, int fallback_focus,
-                                 const FocusIdentity* target_identity) {
+void RequestDeviceSnapshot(VinputModule* mod);
+
+void RebuildPaletteMenuWithFocus(VinputModule* mod, int focus_index) {
   if (!mod) {
     return;
   }
   FcitxCandidateWordList* cand_list = PrepareVerticalCandidateList(mod->instance);
   const std::size_t count = mod->palette.VisibleCount();
-  int focus_index = mod->palette.ActiveVisibleIndex();
   if (count > 0) {
-    const int matched =
-        target_identity != nullptr
-            ? mod->palette.FindVisibleIndex(target_identity->kind, target_identity->id)
-            : -1;
-    if (matched >= 0) {
-      focus_index = matched;
-    } else if (fallback_focus >= 0) {
-      focus_index = std::min(fallback_focus, static_cast<int>(count - 1));
+    if (focus_index < 0) {
+      focus_index = mod->palette.ActiveVisibleIndex();
     }
+    focus_index = std::clamp(focus_index, 0, static_cast<int>(count - 1));
+  } else {
+    focus_index = -1;
   }
 
   for (std::size_t i = 0; i < count; ++i) {
@@ -274,6 +266,7 @@ void RebuildPaletteMenuWithFocus(VinputModule* mod, int fallback_focus,
   SetAuxUpTitle(mod->instance, title);
   mod->menu_mode = MenuMode::Palette;
   FcitxUIUpdateInputWindow(mod->instance);
+  RequestDeviceSnapshot(mod);
 }
 
 } // namespace
@@ -284,22 +277,25 @@ void OnDeviceQueryTimeout(void* arg) {
   auto* mod = static_cast<VinputModule*>(arg);
   mod->device_query_timeout_id = 0;
   if (mod->menu_mode != MenuMode::Palette) {
-    mod->device_query.Cancel();
+    mod->palette.CancelDeviceQuery();
     return;
   }
-  if (auto devices = mod->device_query.Poll()) {
-    const int focus =
-        mod->palette.UpdateDevices(std::move(*devices), CurrentMenuFocusIndex(mod->instance));
-    RebuildPaletteMenuWithFocus(mod, focus, nullptr);
-  } else {
+  const auto poll = mod->palette.PollDeviceQuery(CurrentMenuFocusIndex(mod->instance));
+  switch (poll.status) {
+  case DeviceQueryStatus::Pending:
     mod->device_query_timeout_id =
         FcitxInstanceAddTimeout(mod->instance, 50, OnDeviceQueryTimeout, mod);
+    return;
+  case DeviceQueryStatus::CompletedNoRedraw:
+    return;
+  case DeviceQueryStatus::CompletedRefresh:
+    RebuildPaletteMenuWithFocus(mod, poll.focus_index);
+    return;
   }
 }
 
 void RequestDeviceSnapshot(VinputModule* mod) {
-  if (mod->palette.IsDeviceQuery() && !mod->palette.HasDeviceSnapshot() &&
-      mod->device_query_timeout_id == 0 && mod->device_query.Start()) {
+  if (mod->device_query_timeout_id == 0 && mod->palette.StartDeviceQueryIfNeeded()) {
     mod->device_query_timeout_id =
         FcitxInstanceAddTimeout(mod->instance, 50, OnDeviceQueryTimeout, mod);
   }
@@ -317,7 +313,6 @@ void CloseMenu(VinputModule* mod) {
     FcitxInstanceRemoveTimeoutById(mod->instance, mod->device_query_timeout_id);
     mod->device_query_timeout_id = 0;
   }
-  mod->device_query.Cancel();
   mod->palette.Clear();
   mod->result_candidates.clear();
   FcitxInstanceCleanInputWindow(mod->instance);
@@ -329,8 +324,7 @@ void RebuildPaletteMenu(VinputModule* mod, bool preserve_focus) {
     return;
   }
   const int prev_focus = preserve_focus ? CurrentMenuFocusIndex(mod->instance) : -1;
-  RebuildPaletteMenuWithFocus(mod, prev_focus, nullptr);
-  RequestDeviceSnapshot(mod);
+  RebuildPaletteMenuWithFocus(mod, prev_focus);
 }
 
 void OpenPaletteMenu(VinputModule* mod) {
@@ -350,17 +344,9 @@ void HandleClientStatuses(VinputModule* mod,
   if (!mod || mod->menu_mode != MenuMode::Palette) {
     return;
   }
-  const int prev_focus = CurrentMenuFocusIndex(mod->instance);
-  FocusIdentity target{};
-  bool has_target = false;
-  if (prev_focus >= 0) {
-    if (const auto* item = mod->palette.VisibleItem(static_cast<std::size_t>(prev_focus))) {
-      target = {.kind = item->kind, .id = item->id};
-      has_target = true;
-    }
-  }
-  mod->palette.Reload(&statuses);
-  RebuildPaletteMenuWithFocus(mod, prev_focus, has_target ? &target : nullptr);
+  const int focus =
+      mod->palette.ReloadPreservingFocus(&statuses, CurrentMenuFocusIndex(mod->instance));
+  RebuildPaletteMenuWithFocus(mod, focus);
 }
 
 void OpenResultMenu(VinputModule* mod, const vinput::result::Payload& payload) {

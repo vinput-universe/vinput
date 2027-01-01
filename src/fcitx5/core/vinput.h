@@ -26,6 +26,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/asr/recognition_result.h"
@@ -98,6 +99,9 @@ public:
   void finishFrontendSessionForTest(fcitx::InputContext* ic = nullptr) {
     finishFrontendSession(ic);
   }
+  void setDeviceProbeForTest(vinput::pulse::DeviceQuery::ProbeFn probe) {
+    palette_session_.SetDeviceProbe(std::move(probe));
+  }
 
 private:
   void applySettings();
@@ -111,7 +115,8 @@ private:
   void resetPaletteMenuState();
   bool handlePaletteMenuKeyEvent(fcitx::KeyEvent& keyEvent);
   void toggleCommandPalette(fcitx::InputContext* ic);
-  void reloadPaletteItems();
+  int reloadPaletteItems(int focused_index = -1);
+  [[nodiscard]] int currentPaletteFocusIndex() const;
   void rebuildPaletteMenu(fcitx::InputContext* ic, int focused_index = -1);
   void requestDeviceSnapshot();
   void requestPaletteStateRefresh(fcitx::InputContext* ic);
@@ -289,7 +294,6 @@ private:
   std::string active_scene_id_;
   vinput::scene::Config scene_config_;
   vinput::frontend::PaletteSession palette_session_;
-  vinput::pulse::DeviceQuery device_query_;
   std::unique_ptr<fcitx::EventSourceTime> device_query_event_;
   std::optional<std::string> pending_suppressed_commit_text_;
   std::string command_selected_text_;

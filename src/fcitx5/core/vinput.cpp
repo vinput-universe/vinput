@@ -350,7 +350,7 @@ VinputEngine::VinputEngine(fcitx::Instance* instance) : instance_(instance) {
 VinputEngine::~VinputEngine() {
   lifetime_token_.reset();
   device_query_event_.reset();
-  device_query_.Cancel();
+  palette_session_.CancelDeviceQuery();
 
   flushContextBuffer();
   context_writer_.reset(); // Persist all queued entries before addon teardown.
@@ -398,9 +398,9 @@ void VinputEngine::applyHotkeys(const CoreConfig::Hotkeys& hotkeys) {
 
 void VinputEngine::applySettings() {
   reloadSceneConfig();
-  reloadPaletteItems();
+  const int focus = reloadPaletteItems(currentPaletteFocusIndex());
   if (palette_menu_visible_ && palette_menu_ic_ != nullptr) {
-    rebuildPaletteMenu(palette_menu_ic_);
+    rebuildPaletteMenu(palette_menu_ic_, focus);
   }
 }
 

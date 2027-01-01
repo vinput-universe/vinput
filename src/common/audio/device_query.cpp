@@ -6,12 +6,17 @@
 #include <optional>
 #include <stop_token>
 #include <system_error>
+#include <thread>
 #include <utility>
-#include <vector>
 
 #include "common/audio/pulse_device.h"
 
 namespace vinput::pulse {
+
+void DeviceQuery::SetProbe(ProbeFn probe) {
+  Cancel();
+  probe_ = std::move(probe);
+}
 
 bool DeviceQuery::Start() {
   if (result_.valid()) {
@@ -19,10 +24,12 @@ bool DeviceQuery::Start() {
   }
   std::promise<AudioServerSnapshot> promise;
   auto result = promise.get_future();
+  ProbeFn probe = probe_;
   try {
-    worker_ = std::jthread([promise = std::move(promise)](const std::stop_token& stop) mutable {
+    worker_ = std::jthread([promise = std::move(promise),
+                            probe = std::move(probe)](const std::stop_token& stop) mutable {
       try {
-        promise.set_value(QueryAudioServerSnapshot(1500, stop));
+        promise.set_value(probe ? probe(stop) : QueryAudioServerSnapshot(1500, stop));
       } catch (...) {
         promise.set_exception(std::current_exception());
       }

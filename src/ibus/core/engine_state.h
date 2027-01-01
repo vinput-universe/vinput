@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "common/asr/recognition_result.h"
-#include "common/audio/device_query.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 #include "common/frontend/palette_session.h"
@@ -38,7 +37,6 @@ struct EngineState {
   IbusConfig config{};
   std::unique_ptr<IBusLookupTable, LookupTableDeleter> lookup_table;
   vinput::frontend::PaletteSession palette;
-  vinput::pulse::DeviceQuery device_query;
   guint device_query_source = 0;
   std::vector<vinput::result::Candidate> result_candidates;
   std::string active_scene;

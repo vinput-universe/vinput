@@ -27,19 +27,22 @@ namespace vinput::ibus {
 namespace {
 
 using vinput::frontend::AppendCodepointUtf8;
+using vinput::frontend::DeviceQueryStatus;
 using vinput::frontend::PaletteBackendOps;
 using vinput::frontend::PaletteContinueQuery;
 using vinput::frontend::PaletteDone;
 using vinput::frontend::PaletteError;
-using vinput::frontend::PaletteKind;
 
 constexpr guint kMenuPageSize = 9;
 constexpr guint kTextBlockingModMask = IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK;
 
-struct FocusIdentity {
-  PaletteKind kind = PaletteKind::Scene;
-  std::string id;
-};
+int CurrentMenuFocusIndex(const EngineState* state) {
+  if (!state->lookup_table ||
+      ibus_lookup_table_get_number_of_candidates(state->lookup_table.get()) == 0) {
+    return -1;
+  }
+  return static_cast<int>(ibus_lookup_table_get_cursor_pos(state->lookup_table.get()));
+}
 
 IBusLookupTable* EnsureLookupTable(EngineState* state) {
   if (!state->lookup_table) {
@@ -91,21 +94,16 @@ void PresentMenuHeader(IBusEngine* engine, const EngineState* state) {
 
 void RequestDeviceSnapshot(IBusEngine* engine, EngineState* state);
 
-void RebuildPaletteMenuWithFocus(IBusEngine* engine, EngineState* state, int fallback_focus,
-                                 const FocusIdentity* target_identity) {
+void RebuildPaletteMenuWithFocus(IBusEngine* engine, EngineState* state, int focus_index) {
   IBusLookupTable* table = EnsureLookupTable(state);
   const std::size_t count = state->palette.VisibleCount();
-  int focus_index = state->palette.ActiveVisibleIndex();
   if (count > 0) {
-    const int matched =
-        target_identity != nullptr
-            ? state->palette.FindVisibleIndex(target_identity->kind, target_identity->id)
-            : -1;
-    if (matched >= 0) {
-      focus_index = matched;
-    } else if (fallback_focus >= 0) {
-      focus_index = std::min(fallback_focus, static_cast<int>(count - 1));
+    if (focus_index < 0) {
+      focus_index = state->palette.ActiveVisibleIndex();
     }
+    focus_index = std::clamp(focus_index, 0, static_cast<int>(count - 1));
+  } else {
+    focus_index = -1;
   }
 
   for (std::size_t i = 0; i < count; ++i) {
@@ -121,7 +119,7 @@ void RebuildPaletteMenuWithFocus(IBusEngine* engine, EngineState* state, int fal
     ibus_lookup_table_append_candidate(table, ibus_text_new_from_string(display.c_str()));
   }
   if (count > 0) {
-    ibus_lookup_table_set_cursor_pos(table, static_cast<guint>(std::max(0, focus_index)));
+    ibus_lookup_table_set_cursor_pos(table, static_cast<guint>(focus_index));
   }
 
   state->menu_mode = MenuMode::Palette;
@@ -135,20 +133,23 @@ gboolean OnDeviceQueryTimeout(gpointer arg) {
   const auto [engine, state] = *static_cast<DeviceQueryContext*>(arg);
   if (state->menu_mode != MenuMode::Palette) {
     state->device_query_source = 0;
-    state->device_query.Cancel();
+    state->palette.CancelDeviceQuery();
     return G_SOURCE_REMOVE;
   }
-  if (auto devices = state->device_query.Poll()) {
+  const auto poll = state->palette.PollDeviceQuery(CurrentMenuFocusIndex(state));
+  switch (poll.status) {
+  case DeviceQueryStatus::Pending:
+    return G_SOURCE_CONTINUE;
+  case DeviceQueryStatus::CompletedNoRedraw:
     state->device_query_source = 0;
-    const int old_focus =
-        state->lookup_table
-            ? static_cast<int>(ibus_lookup_table_get_cursor_pos(state->lookup_table.get()))
-            : -1;
-    const int focus = state->palette.UpdateDevices(std::move(*devices), old_focus);
-    RebuildPaletteMenuWithFocus(engine, state, focus, nullptr);
+    return G_SOURCE_REMOVE;
+  case DeviceQueryStatus::CompletedRefresh:
+    state->device_query_source = 0;
+    RebuildPaletteMenuWithFocus(engine, state, poll.focus_index);
     return G_SOURCE_REMOVE;
   }
-  return G_SOURCE_CONTINUE;
+  state->device_query_source = 0;
+  return G_SOURCE_REMOVE;
 }
 
 void FreeDeviceQueryContext(gpointer arg) {
@@ -156,8 +157,7 @@ void FreeDeviceQueryContext(gpointer arg) {
 }
 
 void RequestDeviceSnapshot(IBusEngine* engine, EngineState* state) {
-  if (state->palette.IsDeviceQuery() && !state->palette.HasDeviceSnapshot() &&
-      state->device_query_source == 0 && state->device_query.Start()) {
+  if (state->device_query_source == 0 && state->palette.StartDeviceQueryIfNeeded()) {
     state->device_query_source =
         g_timeout_add_full(G_PRIORITY_DEFAULT, 50, OnDeviceQueryTimeout,
                            new DeviceQueryContext(engine, state), FreeDeviceQueryContext);
@@ -182,7 +182,7 @@ void ActivateMenuIndex(IBusEngine* engine, EngineState* state, guint index) {
       state->palette.ExecuteVisible(index, MakeBackendOps(state->dbus_client.get()));
   if (const auto* cont = std::get_if<PaletteContinueQuery>(&outcome)) {
     state->palette.SetQuery(cont->next_query);
-    RebuildPaletteMenuWithFocus(engine, state, -1, nullptr);
+    RebuildPaletteMenuWithFocus(engine, state, -1);
     return;
   }
   if (const auto* done = std::get_if<PaletteDone>(&outcome)) {
@@ -245,7 +245,7 @@ bool HandlePaletteTextInput(IBusEngine* engine, EngineState* state, guint keyval
       std::string next = state->palette.Query();
       vinput::frontend::PopLastUtf8Char(&next);
       state->palette.SetQuery(std::move(next));
-      RebuildPaletteMenuWithFocus(engine, state, -1, nullptr);
+      RebuildPaletteMenuWithFocus(engine, state, -1);
     }
     return true;
   }
@@ -259,7 +259,7 @@ bool HandlePaletteTextInput(IBusEngine* engine, EngineState* state, guint keyval
   std::string next = state->palette.Query();
   AppendCodepointUtf8(static_cast<std::uint32_t>(cp), &next);
   state->palette.SetQuery(std::move(next));
-  RebuildPaletteMenuWithFocus(engine, state, -1, nullptr);
+  RebuildPaletteMenuWithFocus(engine, state, -1);
   return true;
 }
 
@@ -275,7 +275,6 @@ void CloseMenu(IBusEngine* engine, EngineState* state) {
     g_source_remove(state->device_query_source);
     state->device_query_source = 0;
   }
-  state->device_query.Cancel();
   state->palette.Clear();
   state->result_candidates.clear();
   ibus_engine_hide_lookup_table(engine);
@@ -288,7 +287,7 @@ void OpenPaletteMenu(IBusEngine* engine, EngineState* state) {
   }
   state->palette.SetQuery({});
   state->palette.Reload(nullptr);
-  RebuildPaletteMenuWithFocus(engine, state, -1, nullptr);
+  RebuildPaletteMenuWithFocus(engine, state, -1);
   if (state->dbus_client) {
     state->dbus_client->QueryClientStatuses();
   }
@@ -327,20 +326,8 @@ void HandleClientStatuses(IBusEngine* engine, EngineState* state,
   if (state == nullptr || state->menu_mode != MenuMode::Palette) {
     return;
   }
-  int prev_focus = -1;
-  FocusIdentity target{};
-  bool has_target = false;
-  if (state->lookup_table &&
-      ibus_lookup_table_get_number_of_candidates(state->lookup_table.get()) > 0) {
-    const guint cursor = ibus_lookup_table_get_cursor_pos(state->lookup_table.get());
-    prev_focus = static_cast<int>(cursor);
-    if (const auto* item = state->palette.VisibleItem(cursor)) {
-      target = FocusIdentity{.kind = item->kind, .id = item->id};
-      has_target = true;
-    }
-  }
-  state->palette.Reload(&statuses);
-  RebuildPaletteMenuWithFocus(engine, state, prev_focus, has_target ? &target : nullptr);
+  const int focus = state->palette.ReloadPreservingFocus(&statuses, CurrentMenuFocusIndex(state));
+  RebuildPaletteMenuWithFocus(engine, state, focus);
 }
 
 void ActivateMenuCandidate(IBusEngine* engine, EngineState* state, guint page_index) {
@@ -391,7 +378,7 @@ gboolean HandleMenuKeyEvent(IBusEngine* engine, EngineState* state, guint keyval
   if (keyval == IBUS_KEY_Escape) {
     if (state->menu_mode == MenuMode::Palette && !state->palette.Query().empty()) {
       state->palette.SetQuery({});
-      RebuildPaletteMenuWithFocus(engine, state, -1, nullptr);
+      RebuildPaletteMenuWithFocus(engine, state, -1);
       return TRUE;
     }
     CloseMenu(engine, state);

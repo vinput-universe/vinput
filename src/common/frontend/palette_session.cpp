@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fmt/printf.h>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@
 #endif
 #include "common/asr/model_manager.h"
 #include "common/asr/selection.h"
+#include "common/audio/device_query.h"
 #include "common/audio/pulse_device.h"
 #include "common/client/client_manager.h"
 #include "common/config/core_config.h"
@@ -445,7 +447,7 @@ void PaletteSession::ReloadFromConfig(
   AppendModelItems(config, &items_);
   AppendAsrItems(config, i18n_map, &items_);
   AppendSceneItems(config, &items_);
-  AppendDeviceItems(selected_device_, devices_, has_device_snapshot_, &items_);
+  AppendDeviceItems(selected_device_, devices_, HasDeviceSnapshot(), &items_);
 
   std::unordered_map<std::string, vinput::dbus::ClientStatus> status_map;
   if (cached_statuses != nullptr) {
@@ -458,9 +460,28 @@ void PaletteSession::ReloadFromConfig(
   RefreshFilter();
 }
 
+int PaletteSession::ReloadPreservingFocus(
+    const std::vector<vinput::dbus::ClientStatus>* cached_statuses, int focused_index) {
+  const auto target = FocusTargetAt(focused_index);
+  Reload(cached_statuses);
+  return ResolveFocusAfter(target);
+}
+
 void PaletteSession::SetQuery(std::string query) {
+  const bool was_device = IsDeviceQuery();
   query_ = std::move(query);
+  const bool is_device = IsDeviceQuery();
+  if (device_query_phase_ == DeviceQueryPhase::Failed && (!is_device || !was_device)) {
+    device_query_phase_ = DeviceQueryPhase::Idle;
+  }
   RefreshFilter();
+}
+
+void PaletteSession::SetDeviceProbe(vinput::pulse::DeviceQuery::ProbeFn probe) {
+  if (device_query_phase_ == DeviceQueryPhase::Running) {
+    device_query_phase_ = DeviceQueryPhase::Idle;
+  }
+  device_query_.SetProbe(std::move(probe));
 }
 
 bool PaletteSession::IsDeviceQuery() const {
@@ -468,28 +489,98 @@ bool PaletteSession::IsDeviceQuery() const {
   return parsed.command != nullptr && parsed.command->target == PaletteKind::Device;
 }
 
+bool PaletteSession::StartDeviceQueryIfNeeded() {
+  if (!IsDeviceQuery()) {
+    return false;
+  }
+  if (device_query_phase_ == DeviceQueryPhase::Succeeded ||
+      device_query_phase_ == DeviceQueryPhase::Failed) {
+    return false;
+  }
+  if (device_query_phase_ == DeviceQueryPhase::Running) {
+    return true;
+  }
+  if (!device_query_.Start()) {
+    device_query_phase_ = DeviceQueryPhase::Failed;
+    return false;
+  }
+  device_query_phase_ = DeviceQueryPhase::Running;
+  return true;
+}
+
+DevicePollResult PaletteSession::PollDeviceQuery(int focused_index) {
+  if (device_query_phase_ != DeviceQueryPhase::Running) {
+    return {.status = DeviceQueryStatus::CompletedNoRedraw, .focus_index = -1};
+  }
+  auto snapshot = device_query_.Poll();
+  if (!snapshot.has_value()) {
+    return {.status = DeviceQueryStatus::Pending, .focus_index = -1};
+  }
+  if (!snapshot->sources_complete) {
+    device_query_phase_ = DeviceQueryPhase::Failed;
+    return {.status = DeviceQueryStatus::CompletedNoRedraw, .focus_index = -1};
+  }
+  if (!IsDeviceQuery()) {
+    UpdateDevices(std::move(*snapshot), -1);
+    return {.status = DeviceQueryStatus::CompletedNoRedraw, .focus_index = -1};
+  }
+  return {
+      .status = DeviceQueryStatus::CompletedRefresh,
+      .focus_index = UpdateDevices(std::move(*snapshot), focused_index),
+  };
+}
+
+void PaletteSession::CancelDeviceQuery() {
+  device_query_.Cancel();
+  if (device_query_phase_ == DeviceQueryPhase::Running) {
+    device_query_phase_ = DeviceQueryPhase::Idle;
+  }
+}
+
 int PaletteSession::UpdateDevices(vinput::pulse::AudioServerSnapshot snapshot, int focused_index) {
   if (!snapshot.sources_complete) {
+    device_query_phase_ = DeviceQueryPhase::Failed;
     return focused_index;
   }
-  const auto* focused =
-      focused_index >= 0 ? VisibleItem(static_cast<std::size_t>(focused_index)) : nullptr;
-  const PaletteKind focused_kind = focused != nullptr ? focused->kind : PaletteKind::Device;
-  const std::string focused_id = focused != nullptr ? focused->id : std::string{};
+  const auto target = FocusTargetAt(focused_index);
   devices_ = std::move(snapshot.sources);
-  has_device_snapshot_ = true;
+  device_query_phase_ = DeviceQueryPhase::Succeeded;
   std::erase_if(items_, [](const PaletteItem& item) { return item.kind == PaletteKind::Device; });
-  AppendDeviceItems(selected_device_, devices_, has_device_snapshot_, &items_);
+  AppendDeviceItems(selected_device_, devices_, HasDeviceSnapshot(), &items_);
   RefreshFilter();
-  return FindVisibleIndex(focused_kind, focused_id);
+  return ResolveFocusAfter(target);
 }
 
 void PaletteSession::Clear() {
+  CancelDeviceQuery();
+  device_query_phase_ = DeviceQueryPhase::Idle;
   query_.clear();
   items_.clear();
   filtered_indices_.clear();
   devices_.clear();
-  has_device_snapshot_ = false;
+}
+
+std::optional<PaletteSession::FocusTarget> PaletteSession::FocusTargetAt(int visible_index) const {
+  if (visible_index < 0) {
+    return std::nullopt;
+  }
+  const auto* item = VisibleItem(static_cast<std::size_t>(visible_index));
+  if (item == nullptr) {
+    return std::nullopt;
+  }
+  return FocusTarget{.kind = item->kind, .id = item->id};
+}
+
+int PaletteSession::ResolveFocusAfter(const std::optional<FocusTarget>& target) const noexcept {
+  if (filtered_indices_.empty()) {
+    return -1;
+  }
+  if (target.has_value()) {
+    if (const int matched = FindVisibleIndex(target->kind, target->id); matched >= 0) {
+      return matched;
+    }
+  }
+  return ActiveVisibleIndex();
 }
 
 void PaletteSession::RefreshFilter() {
@@ -515,7 +606,7 @@ int PaletteSession::ActiveVisibleIndex() const noexcept {
       return static_cast<int>(i);
     }
   }
-  return 0;
+  return filtered_indices_.empty() ? -1 : 0;
 }
 
 int PaletteSession::FindVisibleIndex(PaletteKind kind, std::string_view id) const noexcept {

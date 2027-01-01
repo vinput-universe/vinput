@@ -34,7 +34,8 @@ void TestResultMenuCancelsDeviceQuery(IBusEngine* engine) {
   vinput::ibus::OpenResultMenu(engine, &state, result);
   Expect(state.menu_mode == vinput::ibus::MenuMode::Result, "Recognition result menu is open");
   Expect(state.device_query_source == 0, "Opening results cancels the device timeout");
-  Expect(!state.device_query.Poll(), "Opening results discards the pending device probe");
+  Expect(!state.palette.IsDeviceQuery() && !state.palette.HasDeviceSnapshot(),
+         "Opening results discards the pending device probe");
   for (int i = 0; i < 10; ++i) {
     g_main_context_iteration(nullptr, FALSE);
   }

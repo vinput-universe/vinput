@@ -3,11 +3,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
 
+#include "common/audio/device_query.h"
 #include "common/audio/pulse_device.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
@@ -58,15 +60,34 @@ struct PaletteBackendOps {
   std::function<bool(std::vector<vinput::dbus::ClientStatus>* statuses)> get_client_statuses;
 };
 
+enum class DeviceQueryStatus : std::uint8_t {
+  Pending,
+  CompletedNoRedraw,
+  CompletedRefresh,
+};
+
+struct DevicePollResult {
+  DeviceQueryStatus status = DeviceQueryStatus::Pending;
+  int focus_index = -1;
+};
+
 class PaletteSession {
 public:
   void Reload(const std::vector<vinput::dbus::ClientStatus>* cached_statuses = nullptr);
   void ReloadFromConfig(const CoreConfig& config,
                         const std::vector<vinput::dbus::ClientStatus>* cached_statuses = nullptr);
+  int ReloadPreservingFocus(const std::vector<vinput::dbus::ClientStatus>* cached_statuses,
+                            int focused_index = -1);
   void SetQuery(std::string query);
+  void SetDeviceProbe(vinput::pulse::DeviceQuery::ProbeFn probe);
+  bool StartDeviceQueryIfNeeded();
+  [[nodiscard]] DevicePollResult PollDeviceQuery(int focused_index = -1);
+  void CancelDeviceQuery();
   int UpdateDevices(vinput::pulse::AudioServerSnapshot snapshot, int focused_index = -1);
   [[nodiscard]] bool IsDeviceQuery() const;
-  [[nodiscard]] bool HasDeviceSnapshot() const noexcept { return has_device_snapshot_; }
+  [[nodiscard]] bool HasDeviceSnapshot() const noexcept {
+    return device_query_phase_ == DeviceQueryPhase::Succeeded;
+  }
   void Clear();
 
   [[nodiscard]] const std::string& Query() const noexcept { return query_; }
@@ -79,11 +100,26 @@ public:
                                                     const PaletteBackendOps& ops) const;
 
 private:
+  enum class DeviceQueryPhase : std::uint8_t {
+    Idle,
+    Running,
+    Succeeded,
+    Failed,
+  };
+
+  struct FocusTarget {
+    PaletteKind kind = PaletteKind::Scene;
+    std::string id;
+  };
+
+  [[nodiscard]] std::optional<FocusTarget> FocusTargetAt(int visible_index) const;
+  [[nodiscard]] int ResolveFocusAfter(const std::optional<FocusTarget>& target) const noexcept;
   void RefreshFilter();
 
+  vinput::pulse::DeviceQuery device_query_;
   std::vector<vinput::pulse::DeviceInfo> devices_;
   std::string selected_device_;
-  bool has_device_snapshot_{false};
+  DeviceQueryPhase device_query_phase_{DeviceQueryPhase::Idle};
   std::vector<PaletteItem> items_;
   std::vector<std::size_t> filtered_indices_;
   std::string query_;
