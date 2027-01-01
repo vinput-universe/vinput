@@ -11,6 +11,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/audio/pulse_device.h"
 #include "common/config/core_config.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"

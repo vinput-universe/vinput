@@ -20,7 +20,7 @@ bool DeviceQuery::Start() {
   std::promise<std::vector<DeviceInfo>> promise;
   auto result = promise.get_future();
   try {
-    worker_ = std::jthread([promise = std::move(promise)](std::stop_token stop) mutable {
+    worker_ = std::jthread([promise = std::move(promise)](const std::stop_token& stop) mutable {
       try {
         promise.set_value(QueryAudioServerSnapshot(1500, stop).sources);
       } catch (...) {

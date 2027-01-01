@@ -250,7 +250,7 @@ void TestDeviceQuery() {
     }
   }
   TEST_ASSERT(devices.has_value());
-  TEST_ASSERT(devices->empty());
+  TEST_ASSERT(devices.value().empty());
   TEST_ASSERT(query.Start());
   query.Cancel();
   TEST_ASSERT(!query.Poll().has_value());

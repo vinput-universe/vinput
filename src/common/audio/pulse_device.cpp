@@ -9,6 +9,7 @@
 #include <pulse/mainloop.h>
 #include <pulse/operation.h>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>

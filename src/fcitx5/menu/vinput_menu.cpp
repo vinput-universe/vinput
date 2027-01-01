@@ -2,7 +2,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <ctime>
 #include <fcitx-utils/dbus/message.h>
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/i18n.h>
@@ -17,6 +16,7 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <time.h>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -178,7 +178,7 @@ int CandidateListFocusIndex(const fcitx::CandidateList* list, int page_size) {
       pageable != nullptr && pageable->currentPage() >= 0) {
     page = pageable->currentPage();
   }
-  return page * page_size + std::max(list->cursorIndex(), 0);
+  return (page * page_size) + std::max(list->cursorIndex(), 0);
 }
 
 void SelectFirstCandidate(fcitx::CommonCandidateList* candidate_list) {

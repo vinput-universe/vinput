@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstddef>
 #include <exception>
 #include <fcitx-config/rawconfig.h>
 #include <fcitx-utils/capabilityflags.h>
