@@ -30,6 +30,8 @@ struct TransducerHotwordsResult {
 
 bool IsTransducerHotwordFamily(std::string_view family);
 bool IsPromptHotwordFamily(std::string_view family);
+bool IsSupportedTransducerUnit(std::string_view unit) noexcept;
+bool RequiresBpeVocabulary(std::string_view unit) noexcept;
 
 // Check edited hotwords against a model without loading weights. Line 0 in an
 // issue denotes a model-level limitation/configuration error.

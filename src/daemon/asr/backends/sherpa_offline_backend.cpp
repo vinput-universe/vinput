@@ -32,6 +32,7 @@
 #include "daemon/asr/local_asr_model_loader.h"
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/sherpa_capi.h"
+#include "daemon/asr/sherpa_config_helpers.h"
 #include "daemon/asr/sherpa_json_helpers.h"
 #include "daemon/asr/sherpa_tokens.h"
 #include "daemon/asr/vad_segmentation.h"
@@ -73,10 +74,7 @@ bool WriteTemporaryHotwordFile(std::string_view content, std::string* path, std:
 // Own parsed/generated strings; resolved resource paths are borrowed from ModelInfo.
 // ---------------------------------------------------------------------------
 struct RecognizerConfigContext {
-  std::string p_decoding_method;
-  std::string p_provider;
-  std::string explicit_model_type;
-  std::string p_modeling_unit;
+  SherpaCommonConfigStrings common;
 
   std::string normalized_transducer_hotwords;
   std::vector<std::string> hotword_warnings;
@@ -95,50 +93,19 @@ struct RecognizerConfigContext {
 void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
                              RecognizerConfigContext& ctx,
                              SherpaOnnxOfflineRecognizerConfig& config) {
-  const auto& recognizer_cfg = info.recognizer_config;
   const auto& model_cfg = info.model_config;
-  const auto& feat_cfg = vinput::json::Object(recognizer_cfg, "feat_config");
-  const auto& lm_cfg = vinput::json::Object(recognizer_cfg, "lm_config");
+  const auto& lm_cfg = vinput::json::Object(info.recognizer_config, "lm_config");
 
-  config.feat_config.sample_rate = JsonInt(feat_cfg, "sample_rate", 16000);
-  config.feat_config.feature_dim = JsonInt(feat_cfg, "feature_dim", 80);
-
-  ctx.p_decoding_method = JsonString(recognizer_cfg, "decoding_method", "greedy_search");
-  config.decoding_method = ctx.p_decoding_method.c_str();
-  config.max_active_paths = JsonInt(recognizer_cfg, "max_active_paths", 4);
-  config.hotwords_score = JsonFloat(recognizer_cfg, "hotwords_score", 1.5F);
-  config.blank_penalty = JsonFloat(recognizer_cfg, "blank_penalty", 0.0F);
+  ApplyCommonSherpaConfig(info, ctx.common, config, "cjkchar");
 
   if (const auto& path = info.File("tokens"); !path.empty()) {
     config.model_config.tokens = path.c_str();
   }
   config.model_config.num_threads = JsonInt(model_cfg, "num_threads", asr_config.thread_num);
-  ctx.p_provider = JsonString(model_cfg, "provider", "cpu");
-  config.model_config.provider = ctx.p_provider.c_str();
-
-  ctx.explicit_model_type = JsonString(model_cfg, "model_type");
-  if (!ctx.explicit_model_type.empty()) {
-    config.model_config.model_type = ctx.explicit_model_type.c_str();
-  }
-
-  if (const auto& path = info.File("bpe_vocab"); !path.empty()) {
-    config.model_config.bpe_vocab = path.c_str();
-  }
-  ctx.p_modeling_unit = JsonString(model_cfg, "modeling_unit", "cjkchar");
-  if (!ctx.p_modeling_unit.empty()) {
-    config.model_config.modeling_unit = ctx.p_modeling_unit.c_str();
-  }
 
   if (const auto& path = info.File("lm"); !path.empty()) {
     config.lm_config.model = path.c_str();
     config.lm_config.scale = JsonFloat(lm_cfg, "scale", 0.5F);
-  }
-
-  if (const auto& path = info.File("rule_fsts"); !path.empty()) {
-    config.rule_fsts = path.c_str();
-  }
-  if (const auto& path = info.File("rule_fars"); !path.empty()) {
-    config.rule_fars = path.c_str();
   }
 }
 
@@ -432,7 +399,7 @@ CreateRecognizerInstance(const ModelInfo& info, const AsrConfig& asr_config,
       config.hotwords_file = ctx.temporary_hotwords_file.c_str();
     } else {
       ctx.hotword_warnings.push_back(std::move(hotword_error));
-      config.decoding_method = ctx.p_decoding_method.c_str();
+      config.decoding_method = ctx.common.decoding_method.c_str();
     }
   }
 
@@ -467,10 +434,7 @@ CreateOfflineRecognizer(const ModelInfo& info, const AsrConfig& asr_config,
   ConfigureCommonSettings(info, asr_config, ctx, config);
   ConfigureHotwordSettings(info, asr_config, ctx, config);
   if (IsTransducerHotwordFamily(info.family) && !ctx.hotword_warnings.empty()) {
-    // BPE assets are only needed for contextual biasing. Do not let a bad
-    // hotword vocabulary fail the upstream model config validation.
-    config.model_config.modeling_unit = "cjkchar";
-    config.model_config.bpe_vocab = nullptr;
+    ResetHotwordBiasingConfig(config);
   }
   if (!ConfigureModelFamily(info, asr_config, ctx, config, error)) {
     return std::nullopt;

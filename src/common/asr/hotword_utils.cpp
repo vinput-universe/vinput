@@ -450,14 +450,6 @@ bool LoadHotwordEntries(const std::string& path, std::vector<HotwordEntry>* entr
   return LoadHotwordEntriesFromContent(content, entries, error);
 }
 
-constexpr bool IsSupportedTransducerUnit(std::string_view unit) noexcept {
-  return unit == "cjkchar" || unit == "bpe" || unit == "bbpe" || unit == "cjkchar+bpe";
-}
-
-constexpr bool RequiresBpeVocabulary(std::string_view unit) noexcept {
-  return unit == "bpe" || unit == "bbpe" || unit == "cjkchar+bpe";
-}
-
 bool ValidateTransducerBpeAsset(const ModelInfo& info, std::string_view modeling_unit,
                                 std::string* error) {
   const std::string bpe_vocab = info.File("bpe_vocab");
@@ -632,6 +624,14 @@ bool IsTransducerHotwordFamily(std::string_view family) {
 
 bool IsPromptHotwordFamily(std::string_view family) {
   return family == "funasr_nano" || family == "qwen3_asr";
+}
+
+bool IsSupportedTransducerUnit(std::string_view unit) noexcept {
+  return unit == "cjkchar" || unit == "bpe" || unit == "bbpe" || unit == "cjkchar+bpe";
+}
+
+bool RequiresBpeVocabulary(std::string_view unit) noexcept {
+  return unit == "bpe" || unit == "bbpe" || unit == "cjkchar+bpe";
 }
 
 bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std::string* error) {

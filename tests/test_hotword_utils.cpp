@@ -39,6 +39,17 @@ void TestFamilyCheckers() {
   TEST_ASSERT(!IsTransducerHotwordFamily("whisper"));
   TEST_ASSERT(!IsTransducerHotwordFamily(""));
 
+  TEST_ASSERT(IsSupportedTransducerUnit("cjkchar"));
+  TEST_ASSERT(IsSupportedTransducerUnit("bpe"));
+  TEST_ASSERT(IsSupportedTransducerUnit("bbpe"));
+  TEST_ASSERT(IsSupportedTransducerUnit("cjkchar+bpe"));
+  TEST_ASSERT(!IsSupportedTransducerUnit("invalid_unit"));
+  TEST_ASSERT(!IsSupportedTransducerUnit(""));
+  TEST_ASSERT(!RequiresBpeVocabulary("cjkchar"));
+  TEST_ASSERT(RequiresBpeVocabulary("bpe"));
+  TEST_ASSERT(RequiresBpeVocabulary("bbpe"));
+  TEST_ASSERT(RequiresBpeVocabulary("cjkchar+bpe"));
+
   // Prompt families
   TEST_ASSERT(IsPromptHotwordFamily("funasr_nano"));
   TEST_ASSERT(IsPromptHotwordFamily("qwen3_asr"));
