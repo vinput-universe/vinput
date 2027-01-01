@@ -2,7 +2,9 @@
 # Keep all inherited checks, including include-cleaner for non-Qt headers.
 # Match Qt module directories in SDK/distro includes and macOS frameworks, not
 # arbitrary repository paths containing "qt" (e.g. qt_workspace).
+# Include the filename: clang-tidy 21 anchors IgnoreHeaders patterns at the end.
+# The second entry covers module-qualified verbatim headers (e.g. QtCore/QObject).
 InheritParentConfig: true
 
 CheckOptions:
-  misc-include-cleaner.IgnoreHeaders: '(^|/)(include/([^/]+/)?(qt[56]?/)?Qt[A-Z][^/]*/|Qt[A-Z][^/]*[.]framework/(Versions/[^/]+/)?Headers/)'
+  misc-include-cleaner.IgnoreHeaders: '(^|/)(include/([^/]+/)?(qt[56]?/)?Qt[A-Z][^/]*/|Qt[A-Z][^/]*[.]framework/(Versions/[^/]+/)?Headers/)[^/]+$;^Qt[A-Z][^/]*/[^/]+$'
