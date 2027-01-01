@@ -265,52 +265,18 @@ private:
   std::vector<RecognitionEvent> events_;
 };
 
+// Own metadata strings and hotword buffers; resource paths are borrowed from ModelInfo.
 struct StreamingRecognizerConfigContext {
-  std::string tokens_path;
-  std::string f_model;
-  std::string f_encoder;
-  std::string f_decoder;
-  std::string f_joiner;
-  std::string f_bpe_vocab;
-  std::string f_rule_fsts;
-  std::string f_rule_fars;
-  std::string f_hotwords_file;
-  std::string f_graph;
-  std::string f_hr_lexicon;
-  std::string f_hr_rule_fsts;
   std::string explicit_model_type;
   std::string modeling_unit;
   std::string tokens_buf;
   std::string hotwords_buf;
-  std::string selected_hotwords_file;
   std::string normalized_transducer_hotwords;
   std::vector<std::string> hotword_warnings;
   std::string p_provider;
   std::string p_decoding_method;
   bool use_hotwords_buf = false;
 };
-
-void ResolveAssetPaths(const ModelInfo& info, StreamingRecognizerConfigContext& ctx) {
-  const auto& recognizer_cfg = info.recognizer_config;
-  const auto& model_cfg = info.model_config;
-
-  ctx.tokens_path = info.File("tokens");
-  ctx.f_model = info.File("model");
-  ctx.f_encoder = info.File("encoder");
-  ctx.f_decoder = info.File("decoder");
-  ctx.f_joiner = info.File("joiner");
-  ctx.f_bpe_vocab = info.File("bpe_vocab");
-  ctx.f_rule_fsts = info.File("rule_fsts");
-  ctx.f_rule_fars = info.File("rule_fars");
-  ctx.f_hotwords_file = info.File("hotwords_file");
-  ctx.f_graph = info.File("graph");
-  ctx.f_hr_lexicon = info.File("hr_lexicon");
-  ctx.f_hr_rule_fsts = info.File("hr_rule_fsts");
-  ctx.explicit_model_type = JsonString(model_cfg, "model_type");
-  ctx.modeling_unit = JsonString(model_cfg, "modeling_unit");
-  ctx.tokens_buf = JsonString(model_cfg, "tokens_buf");
-  ctx.hotwords_buf = JsonString(recognizer_cfg, "hotwords_buf");
-}
 
 void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
                              StreamingRecognizerConfigContext& ctx,
@@ -319,10 +285,15 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   const auto& model_cfg = info.model_config;
   const auto& feat_cfg = vinput::json::Object(recognizer_cfg, "feat_config");
 
+  ctx.explicit_model_type = JsonString(model_cfg, "model_type");
+  ctx.modeling_unit = JsonString(model_cfg, "modeling_unit");
+  ctx.tokens_buf = JsonString(model_cfg, "tokens_buf");
+  ctx.hotwords_buf = JsonString(recognizer_cfg, "hotwords_buf");
+
   config.feat_config.sample_rate = JsonInt(feat_cfg, "sample_rate", 16000);
   config.feat_config.feature_dim = JsonInt(feat_cfg, "feature_dim", 80);
 
-  config.model_config.tokens = ctx.tokens_path.c_str();
+  config.model_config.tokens = info.File("tokens").c_str();
   config.model_config.num_threads = ChooseNumThreads(model_cfg, asr_config.thread_num);
   ctx.p_provider = JsonString(model_cfg, "provider", "cpu");
   config.model_config.provider = ctx.p_provider.c_str();
@@ -343,29 +314,29 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   if (!ctx.modeling_unit.empty()) {
     config.model_config.modeling_unit = ctx.modeling_unit.c_str();
   }
-  if (!ctx.f_bpe_vocab.empty()) {
-    config.model_config.bpe_vocab = ctx.f_bpe_vocab.c_str();
+  if (const auto& path = info.File("bpe_vocab"); !path.empty()) {
+    config.model_config.bpe_vocab = path.c_str();
   }
   if (!ctx.tokens_buf.empty()) {
     config.model_config.tokens_buf = ctx.tokens_buf.c_str();
     config.model_config.tokens_buf_size = static_cast<int32_t>(ctx.tokens_buf.size());
   }
-  if (!ctx.f_rule_fsts.empty()) {
-    config.rule_fsts = ctx.f_rule_fsts.c_str();
+  if (const auto& path = info.File("rule_fsts"); !path.empty()) {
+    config.rule_fsts = path.c_str();
   }
-  if (!ctx.f_rule_fars.empty()) {
-    config.rule_fars = ctx.f_rule_fars.c_str();
+  if (const auto& path = info.File("rule_fars"); !path.empty()) {
+    config.rule_fars = path.c_str();
   }
-  if (!ctx.f_graph.empty()) {
-    config.ctc_fst_decoder_config.graph = ctx.f_graph.c_str();
+  if (const auto& path = info.File("graph"); !path.empty()) {
+    config.ctc_fst_decoder_config.graph = path.c_str();
     config.ctc_fst_decoder_config.max_active =
         JsonInt(vinput::json::Object(recognizer_cfg, "ctc_fst_decoder_config"), "max_active", 3000);
   }
-  if (!ctx.f_hr_lexicon.empty()) {
-    config.hr.lexicon = ctx.f_hr_lexicon.c_str();
+  if (const auto& path = info.File("hr_lexicon"); !path.empty()) {
+    config.hr.lexicon = path.c_str();
   }
-  if (!ctx.f_hr_rule_fsts.empty()) {
-    config.hr.rule_fsts = ctx.f_hr_rule_fsts.c_str();
+  if (const auto& path = info.File("hr_rule_fsts"); !path.empty()) {
+    config.hr.rule_fsts = path.c_str();
   }
 }
 
@@ -386,10 +357,10 @@ bool ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
     return true;
   }
 
-  ctx.selected_hotwords_file =
-      !asr_config.hotwords_file.empty() ? asr_config.hotwords_file : ctx.f_hotwords_file;
-  if (!ctx.selected_hotwords_file.empty()) {
-    auto loaded = LoadTransducerHotwordsForModel(info, ctx.selected_hotwords_file);
+  const auto& selected_hotwords_file =
+      !asr_config.hotwords_file.empty() ? asr_config.hotwords_file : info.File("hotwords_file");
+  if (!selected_hotwords_file.empty()) {
+    auto loaded = LoadTransducerHotwordsForModel(info, selected_hotwords_file);
     if (!loaded) {
       if (error != nullptr) {
         *error = std::move(loaded).error();
@@ -432,29 +403,29 @@ bool ConfigureHotwords(const ModelInfo& info, const AsrConfig& asr_config,
   return true;
 }
 
-bool ConfigureModelFamily(const ModelInfo& info, const StreamingRecognizerConfigContext& ctx,
-                          SherpaOnnxOnlineRecognizerConfig& config, std::string* error) {
+bool ConfigureModelFamily(const ModelInfo& info, SherpaOnnxOnlineRecognizerConfig& config,
+                          std::string* error) {
   if (info.family == "transducer") {
-    config.model_config.transducer.encoder = ctx.f_encoder.c_str();
-    config.model_config.transducer.decoder = ctx.f_decoder.c_str();
-    config.model_config.transducer.joiner = ctx.f_joiner.c_str();
+    config.model_config.transducer.encoder = info.File("encoder").c_str();
+    config.model_config.transducer.decoder = info.File("decoder").c_str();
+    config.model_config.transducer.joiner = info.File("joiner").c_str();
     return true;
   }
   if (info.family == "zipformer2_ctc") {
-    config.model_config.zipformer2_ctc.model = ctx.f_model.c_str();
+    config.model_config.zipformer2_ctc.model = info.File("model").c_str();
     return true;
   }
   if (info.family == "paraformer") {
-    config.model_config.paraformer.encoder = ctx.f_encoder.c_str();
-    config.model_config.paraformer.decoder = ctx.f_decoder.c_str();
+    config.model_config.paraformer.encoder = info.File("encoder").c_str();
+    config.model_config.paraformer.decoder = info.File("decoder").c_str();
     return true;
   }
   if (info.family == "nemo_ctc") {
-    config.model_config.nemo_ctc.model = ctx.f_model.c_str();
+    config.model_config.nemo_ctc.model = info.File("model").c_str();
     return true;
   }
   if (info.family == "t_one_ctc") {
-    config.model_config.t_one_ctc.model = ctx.f_model.c_str();
+    config.model_config.t_one_ctc.model = info.File("model").c_str();
     return true;
   }
   if (error != nullptr) {
@@ -530,7 +501,6 @@ private:
     }
 
     StreamingRecognizerConfigContext ctx;
-    ResolveAssetPaths(model_info_, ctx);
 
     SherpaOnnxOnlineRecognizerConfig config = {};
     ConfigureCommonSettings(model_info_, asr_config_, ctx, config);
@@ -539,7 +509,7 @@ private:
       return false;
     }
 
-    if (!ConfigureModelFamily(model_info_, ctx, config, error)) {
+    if (!ConfigureModelFamily(model_info_, config, error)) {
       return false;
     }
 
