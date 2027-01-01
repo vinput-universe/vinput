@@ -65,30 +65,9 @@ bool WriteTemporaryHotwordFile(std::string_view content, std::string* path, std:
 }
 
 // ---------------------------------------------------------------------------
-// Context holding string buffers required for the lifetime of C API config
-// pointers.
+// Own parsed/generated strings; resolved resource paths are borrowed from ModelInfo.
 // ---------------------------------------------------------------------------
 struct RecognizerConfigContext {
-  std::string tokens_path;
-  std::string f_model;
-  std::string f_encoder;
-  std::string f_decoder;
-  std::string f_joiner;
-  std::string f_preprocessor;
-  std::string f_uncached_decoder;
-  std::string f_cached_decoder;
-  std::string f_merged_decoder;
-  std::string f_encoder_adaptor;
-  std::string f_llm;
-  std::string f_embedding;
-  std::string f_tokenizer;
-  std::string f_conv_frontend;
-  std::string f_lm;
-  std::string f_hotwords_file;
-  std::string f_bpe_vocab;
-  std::string f_rule_fsts;
-  std::string f_rule_fars;
-
   std::string p_decoding_method;
   std::string p_provider;
   std::string explicit_model_type;
@@ -105,31 +84,8 @@ struct RecognizerConfigContext {
   std::string cfg_system_prompt;
   std::string cfg_user_prompt;
   std::string cfg_hotwords;
-  std::string cfg_telespeech_path;
   std::string temporary_hotwords_file;
 };
-
-void ResolveAssetPaths(const ModelInfo& info, RecognizerConfigContext& ctx) {
-  ctx.tokens_path = info.File("tokens");
-  ctx.f_model = info.File("model");
-  ctx.f_encoder = info.File("encoder");
-  ctx.f_decoder = info.File("decoder");
-  ctx.f_joiner = info.File("joiner");
-  ctx.f_preprocessor = info.File("preprocessor");
-  ctx.f_uncached_decoder = info.File("uncached_decoder");
-  ctx.f_cached_decoder = info.File("cached_decoder");
-  ctx.f_merged_decoder = info.File("merged_decoder");
-  ctx.f_encoder_adaptor = info.File("encoder_adaptor");
-  ctx.f_llm = info.File("llm");
-  ctx.f_embedding = info.File("embedding");
-  ctx.f_tokenizer = info.File("tokenizer");
-  ctx.f_conv_frontend = info.File("conv_frontend");
-  ctx.f_lm = info.File("lm");
-  ctx.f_hotwords_file = info.File("hotwords_file");
-  ctx.f_bpe_vocab = info.File("bpe_vocab");
-  ctx.f_rule_fsts = info.File("rule_fsts");
-  ctx.f_rule_fars = info.File("rule_fars");
-}
 
 void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
                              RecognizerConfigContext& ctx,
@@ -148,8 +104,8 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   config.hotwords_score = JsonFloat(recognizer_cfg, "hotwords_score", 1.5F);
   config.blank_penalty = JsonFloat(recognizer_cfg, "blank_penalty", 0.0F);
 
-  if (!ctx.tokens_path.empty()) {
-    config.model_config.tokens = ctx.tokens_path.c_str();
+  if (const auto& path = info.File("tokens"); !path.empty()) {
+    config.model_config.tokens = path.c_str();
   }
   config.model_config.num_threads = JsonInt(model_cfg, "num_threads", asr_config.thread_num);
   ctx.p_provider = JsonString(model_cfg, "provider", "cpu");
@@ -160,24 +116,24 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
     config.model_config.model_type = ctx.explicit_model_type.c_str();
   }
 
-  if (!ctx.f_bpe_vocab.empty()) {
-    config.model_config.bpe_vocab = ctx.f_bpe_vocab.c_str();
+  if (const auto& path = info.File("bpe_vocab"); !path.empty()) {
+    config.model_config.bpe_vocab = path.c_str();
   }
   ctx.p_modeling_unit = JsonString(model_cfg, "modeling_unit", "cjkchar");
   if (!ctx.p_modeling_unit.empty()) {
     config.model_config.modeling_unit = ctx.p_modeling_unit.c_str();
   }
 
-  if (!ctx.f_lm.empty()) {
-    config.lm_config.model = ctx.f_lm.c_str();
+  if (const auto& path = info.File("lm"); !path.empty()) {
+    config.lm_config.model = path.c_str();
     config.lm_config.scale = JsonFloat(lm_cfg, "scale", 0.5F);
   }
 
-  if (!ctx.f_rule_fsts.empty()) {
-    config.rule_fsts = ctx.f_rule_fsts.c_str();
+  if (const auto& path = info.File("rule_fsts"); !path.empty()) {
+    config.rule_fsts = path.c_str();
   }
-  if (!ctx.f_rule_fars.empty()) {
-    config.rule_fars = ctx.f_rule_fars.c_str();
+  if (const auto& path = info.File("rule_fars"); !path.empty()) {
+    config.rule_fars = path.c_str();
   }
 }
 
@@ -226,8 +182,8 @@ bool ConfigureHotwordSettings(const ModelInfo& info, const AsrConfig& asr_config
     return false;
   }
 
-  return ConfigureTransducerHotwords(info, asr_config.hotwords_file, ctx.f_hotwords_file, config,
-                                     ctx, error);
+  return ConfigureTransducerHotwords(info, asr_config.hotwords_file, info.File("hotwords_file"),
+                                     config, ctx, error);
 }
 
 bool TryConfigureSingleModel(std::string_view family, const std::string& model_path,
@@ -289,18 +245,20 @@ bool TryConfigureEncoderDecoder(std::string_view family, const std::string& enco
   return false;
 }
 
-void ConfigureSenseVoice(const glz::json_t& family_cfg, const std::string& fallback_lang,
-                         RecognizerConfigContext& ctx, SherpaOnnxOfflineRecognizerConfig& config) {
-  config.model_config.sense_voice.model = ctx.f_model.c_str();
+void ConfigureSenseVoice(const ModelInfo& info, const glz::json_t& family_cfg,
+                         const std::string& fallback_lang, RecognizerConfigContext& ctx,
+                         SherpaOnnxOfflineRecognizerConfig& config) {
+  config.model_config.sense_voice.model = info.File("model").c_str();
   ctx.cfg_language = JsonString(family_cfg, "language", fallback_lang);
   config.model_config.sense_voice.language = ctx.cfg_language.c_str();
   config.model_config.sense_voice.use_itn = JsonBool(family_cfg, "use_itn") ? 1 : 0;
 }
 
-void ConfigureWhisper(const glz::json_t& family_cfg, const std::string& fallback_lang,
-                      RecognizerConfigContext& ctx, SherpaOnnxOfflineRecognizerConfig& config) {
-  config.model_config.whisper.encoder = ctx.f_encoder.c_str();
-  config.model_config.whisper.decoder = ctx.f_decoder.c_str();
+void ConfigureWhisper(const ModelInfo& info, const glz::json_t& family_cfg,
+                      const std::string& fallback_lang, RecognizerConfigContext& ctx,
+                      SherpaOnnxOfflineRecognizerConfig& config) {
+  config.model_config.whisper.encoder = info.File("encoder").c_str();
+  config.model_config.whisper.decoder = info.File("decoder").c_str();
   ctx.cfg_language = JsonString(family_cfg, "language", fallback_lang);
   ctx.cfg_task = JsonString(family_cfg, "task", "transcribe");
   config.model_config.whisper.language = ctx.cfg_language.c_str();
@@ -312,21 +270,21 @@ void ConfigureWhisper(const glz::json_t& family_cfg, const std::string& fallback
       JsonBool(family_cfg, "enable_segment_timestamps") ? 1 : 0;
 }
 
-void ConfigureMoonshine(RecognizerConfigContext& ctx, SherpaOnnxOfflineRecognizerConfig& config) {
-  config.model_config.moonshine.preprocessor = ctx.f_preprocessor.c_str();
-  config.model_config.moonshine.encoder = ctx.f_encoder.c_str();
-  config.model_config.moonshine.uncached_decoder = ctx.f_uncached_decoder.c_str();
-  config.model_config.moonshine.cached_decoder = ctx.f_cached_decoder.c_str();
-  if (!ctx.f_merged_decoder.empty()) {
-    config.model_config.moonshine.merged_decoder = ctx.f_merged_decoder.c_str();
+void ConfigureMoonshine(const ModelInfo& info, SherpaOnnxOfflineRecognizerConfig& config) {
+  config.model_config.moonshine.preprocessor = info.File("preprocessor").c_str();
+  config.model_config.moonshine.encoder = info.File("encoder").c_str();
+  config.model_config.moonshine.uncached_decoder = info.File("uncached_decoder").c_str();
+  config.model_config.moonshine.cached_decoder = info.File("cached_decoder").c_str();
+  if (const auto& path = info.File("merged_decoder"); !path.empty()) {
+    config.model_config.moonshine.merged_decoder = path.c_str();
   }
 }
 
-void ConfigureCanary(const glz::json_t& family_cfg, const std::string& fallback_lang,
-                     const std::string& asr_lang, RecognizerConfigContext& ctx,
-                     SherpaOnnxOfflineRecognizerConfig& config) {
-  config.model_config.canary.encoder = ctx.f_encoder.c_str();
-  config.model_config.canary.decoder = ctx.f_decoder.c_str();
+void ConfigureCanary(const ModelInfo& info, const glz::json_t& family_cfg,
+                     const std::string& fallback_lang, const std::string& asr_lang,
+                     RecognizerConfigContext& ctx, SherpaOnnxOfflineRecognizerConfig& config) {
+  config.model_config.canary.encoder = info.File("encoder").c_str();
+  config.model_config.canary.decoder = info.File("decoder").c_str();
   ctx.cfg_src_lang = JsonString(family_cfg, "src_lang", fallback_lang);
   ctx.cfg_tgt_lang = JsonString(family_cfg, "tgt_lang", asr_lang);
   config.model_config.canary.src_lang = ctx.cfg_src_lang.c_str();
@@ -337,10 +295,10 @@ void ConfigureCanary(const glz::json_t& family_cfg, const std::string& fallback_
 void ConfigureFunasrNano(const glz::json_t& family_cfg, const AsrConfig& asr_config,
                          const ModelInfo& info, RecognizerConfigContext& ctx,
                          SherpaOnnxOfflineRecognizerConfig& config) {
-  config.model_config.funasr_nano.encoder_adaptor = ctx.f_encoder_adaptor.c_str();
-  config.model_config.funasr_nano.llm = ctx.f_llm.c_str();
-  config.model_config.funasr_nano.embedding = ctx.f_embedding.c_str();
-  config.model_config.funasr_nano.tokenizer = ctx.f_tokenizer.c_str();
+  config.model_config.funasr_nano.encoder_adaptor = info.File("encoder_adaptor").c_str();
+  config.model_config.funasr_nano.llm = info.File("llm").c_str();
+  config.model_config.funasr_nano.embedding = info.File("embedding").c_str();
+  config.model_config.funasr_nano.tokenizer = info.File("tokenizer").c_str();
   ctx.cfg_language = JsonString(family_cfg, "language", asr_config.language);
   config.model_config.funasr_nano.language = ctx.cfg_language.c_str();
   config.model_config.funasr_nano.itn = JsonBool(family_cfg, "itn") ? 1 : 0;
@@ -370,10 +328,10 @@ void ConfigureFunasrNano(const glz::json_t& family_cfg, const AsrConfig& asr_con
 void ConfigureQwen3Asr(const glz::json_t& family_cfg, const AsrConfig& asr_config,
                        const ModelInfo& info, RecognizerConfigContext& ctx,
                        SherpaOnnxOfflineRecognizerConfig& config) {
-  config.model_config.qwen3_asr.conv_frontend = ctx.f_conv_frontend.c_str();
-  config.model_config.qwen3_asr.encoder = ctx.f_encoder.c_str();
-  config.model_config.qwen3_asr.decoder = ctx.f_decoder.c_str();
-  config.model_config.qwen3_asr.tokenizer = ctx.f_tokenizer.c_str();
+  config.model_config.qwen3_asr.conv_frontend = info.File("conv_frontend").c_str();
+  config.model_config.qwen3_asr.encoder = info.File("encoder").c_str();
+  config.model_config.qwen3_asr.decoder = info.File("decoder").c_str();
+  config.model_config.qwen3_asr.tokenizer = info.File("tokenizer").c_str();
   config.model_config.qwen3_asr.max_total_len = JsonInt(family_cfg, "max_total_len", 4096);
   config.model_config.qwen3_asr.max_new_tokens = JsonInt(family_cfg, "max_new_tokens", 1024);
   config.model_config.qwen3_asr.temperature = JsonFloat(family_cfg, "temperature", 1.0F);
@@ -394,19 +352,19 @@ bool ConfigureSpecialModelFamily(const ModelInfo& info, const AsrConfig& asr_con
                                  SherpaOnnxOfflineRecognizerConfig& config) {
   const auto& family = info.family;
   if (family == "sense_voice") {
-    ConfigureSenseVoice(family_cfg, asr_config.language, ctx, config);
+    ConfigureSenseVoice(info, family_cfg, asr_config.language, ctx, config);
     return true;
   }
   if (family == "whisper") {
-    ConfigureWhisper(family_cfg, asr_config.language, ctx, config);
+    ConfigureWhisper(info, family_cfg, asr_config.language, ctx, config);
     return true;
   }
   if (family == "canary") {
-    ConfigureCanary(family_cfg, asr_config.language, asr_config.language, ctx, config);
+    ConfigureCanary(info, family_cfg, asr_config.language, asr_config.language, ctx, config);
     return true;
   }
   if (family == "moonshine") {
-    ConfigureMoonshine(ctx, config);
+    ConfigureMoonshine(info, config);
     return true;
   }
   if (family == "funasr_nano") {
@@ -418,8 +376,7 @@ bool ConfigureSpecialModelFamily(const ModelInfo& info, const AsrConfig& asr_con
     return true;
   }
   if (family == "telespeech_ctc") {
-    ctx.cfg_telespeech_path = info.File("telespeech_ctc");
-    config.model_config.telespeech_ctc = ctx.cfg_telespeech_path.c_str();
+    config.model_config.telespeech_ctc = info.File("telespeech_ctc").c_str();
     return true;
   }
   return false;
@@ -432,8 +389,9 @@ bool ConfigureModelFamily(const ModelInfo& info, const AsrConfig& asr_config,
   const auto& family_cfg = vinput::json::Object(info.model_config, family);
 
   const bool configured =
-      TryConfigureSingleModel(family, ctx.f_model, config) ||
-      TryConfigureEncoderDecoder(family, ctx.f_encoder, ctx.f_decoder, ctx.f_joiner, config) ||
+      TryConfigureSingleModel(family, info.File("model"), config) ||
+      TryConfigureEncoderDecoder(family, info.File("encoder"), info.File("decoder"),
+                                 info.File("joiner"), config) ||
       ConfigureSpecialModelFamily(info, asr_config, family_cfg, ctx, config);
 
   if (!configured) {
@@ -489,7 +447,6 @@ CreateOfflineRecognizer(const ModelInfo& info, const AsrConfig& asr_config,
   RecognizerConfigContext ctx;
   SherpaOnnxOfflineRecognizerConfig config = {};
 
-  ResolveAssetPaths(info, ctx);
   ConfigureCommonSettings(info, asr_config, ctx, config);
   if (!ConfigureHotwordSettings(info, asr_config, ctx, config, error)) {
     return std::nullopt;
