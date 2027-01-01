@@ -6,6 +6,7 @@
 #include <ios>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/asr/hotword_utils.h"
@@ -27,6 +28,35 @@ void AssertTrue(bool condition, const char* message, const char* file, int line)
 }
 
 #define TEST_ASSERT(cond) AssertTrue((cond), #cond, __FILE__, __LINE__)
+
+ModelInfo MakeCjkTransducerModel() {
+  ModelInfo info;
+  info.family = "transducer";
+  info.supports_hotwords = true;
+  info.model_config["modeling_unit"] = "cjkchar";
+  return info;
+}
+
+bool LoadCjkTransducerHotwords(const std::string& path, std::string* hotwords, std::string* error) {
+  auto res = LoadTransducerHotwordsForModel(MakeCjkTransducerModel(), path);
+  if (!res) {
+    if (hotwords != nullptr) {
+      hotwords->clear();
+    }
+    if (error != nullptr) {
+      *error = std::move(res).error();
+    }
+    return false;
+  }
+  TEST_ASSERT(res->warnings.empty());
+  if (hotwords != nullptr) {
+    *hotwords = std::move(res->hotwords);
+  }
+  if (error != nullptr) {
+    error->clear();
+  }
+  return true;
+}
 
 void TestFamilyCheckers() {
   using namespace vinput::daemon::asr;
@@ -66,7 +96,7 @@ void TestEmptyAndNonexistentFiles() {
   std::string error;
 
   // Empty path string
-  TEST_ASSERT(LoadTransducerHotwords("", &hotwords, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords("", &hotwords, &error));
   TEST_ASSERT(hotwords.empty());
   TEST_ASSERT(error.empty());
 
@@ -75,7 +105,7 @@ void TestEmptyAndNonexistentFiles() {
   TEST_ASSERT(error.empty());
 
   // Non-existent path
-  TEST_ASSERT(!LoadTransducerHotwords("/path/to/nonexistent/hotwords.txt", &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords("/path/to/nonexistent/hotwords.txt", &hotwords, &error));
   TEST_ASSERT(!error.empty());
   TEST_ASSERT(error.find("not a regular file") != std::string::npos);
 
@@ -87,14 +117,14 @@ void TestEmptyAndNonexistentFiles() {
   // Directory path
   auto temp_dir = vinput::file::ScopedTempDir::Create();
   TEST_ASSERT(temp_dir != nullptr);
-  TEST_ASSERT(!LoadTransducerHotwords(temp_dir->Path().string(), &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords(temp_dir->Path().string(), &hotwords, &error));
   TEST_ASSERT(error.find("not a regular file") != std::string::npos);
 
   // Empty regular file
   const auto empty_file = temp_dir->Path() / "empty.txt";
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(empty_file, "").has_value());
 
-  TEST_ASSERT(LoadTransducerHotwords(empty_file.string(), &hotwords, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords(empty_file.string(), &hotwords, &error));
   TEST_ASSERT(hotwords.empty());
   TEST_ASSERT(error.empty());
 
@@ -116,7 +146,7 @@ void TestValidHotwordsParsing() {
 
   std::string hotwords;
   std::string error;
-  TEST_ASSERT(LoadTransducerHotwords(simple_file.string(), &hotwords, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords(simple_file.string(), &hotwords, &error));
   TEST_ASSERT(hotwords == "apple\nbanana\ncherry\n");
   TEST_ASSERT(error.empty());
 
@@ -130,7 +160,7 @@ void TestValidHotwordsParsing() {
       "alpha:2.5\nbeta:+10.0\ngamma:-1.5\ndelta:0\nhex:0x1p+2\nhexfrac:-0X1.8p+1\n";
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(weighted_file, content).has_value());
 
-  TEST_ASSERT(LoadTransducerHotwords(weighted_file.string(), &hotwords, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords(weighted_file.string(), &hotwords, &error));
   TEST_ASSERT(hotwords ==
               "alpha :2.5\nbeta :+10.0\ngamma :-1.5\ndelta :0\nhex :0x1p+2\nhexfrac :-0X1.8p+1\n");
   TEST_ASSERT(error.empty());
@@ -149,8 +179,8 @@ void TestValidHotwordsParsing() {
 
   std::string long_out;
   std::string short_out;
-  TEST_ASSERT(LoadTransducerHotwords(long_hex_file.string(), &long_out, &error));
-  TEST_ASSERT(LoadTransducerHotwords(short_hex_file.string(), &short_out, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords(long_hex_file.string(), &long_out, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords(short_hex_file.string(), &short_out, &error));
   TEST_ASSERT(long_out == "word :" + trailing_zero_hex + "\n");
   TEST_ASSERT(short_out == "word :0x1.0\n");
 
@@ -167,7 +197,7 @@ void TestValidHotwordsParsing() {
                                      "\nzeroexp:0x0p-10000\nsubmin:0x1p-149\nsubtie:0x1.000001p-150"
                                      "\nsublong:0x1000000000000001p-210\n")
                   .has_value());
-  TEST_ASSERT(LoadTransducerHotwords(zero_hex_file.string(), &hotwords, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords(zero_hex_file.string(), &hotwords, &error));
 
   // Large integer/fractional zero runs compensated by large opposite exponents
   const auto compensated_hex_file = temp_dir->Path() / "compensated_hex.txt";
@@ -176,7 +206,7 @@ void TestValidHotwordsParsing() {
                                                     "p-1000300\nneg:0x0." +
                                                     std::string(250032, '0') + "1p+1000200\n")
                   .has_value());
-  TEST_ASSERT(LoadTransducerHotwords(compensated_hex_file.string(), &hotwords, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords(compensated_hex_file.string(), &hotwords, &error));
 
   // Mixed blank lines, whitespace trimming, and CRLF line endings
   const auto mixed_file = temp_dir->Path() / "mixed.txt";
@@ -189,7 +219,7 @@ void TestValidHotwordsParsing() {
                                     "   \n";
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(mixed_file, mixed_content).has_value());
 
-  TEST_ASSERT(LoadTransducerHotwords(mixed_file.string(), &hotwords, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords(mixed_file.string(), &hotwords, &error));
   TEST_ASSERT(hotwords == "alpha :2.5\nbeta\ngamma :3.0\n");
 
   TEST_ASSERT(LoadPromptHotwordsCsv(mixed_file.string(), &hotwords, &error));
@@ -200,7 +230,7 @@ void TestValidHotwordsParsing() {
   const std::string cjk_content = "语音输入:5.0\n开源项目:2.0\n自然语言\n";
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(cjk_file, cjk_content).has_value());
 
-  TEST_ASSERT(LoadTransducerHotwords(cjk_file.string(), &hotwords, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords(cjk_file.string(), &hotwords, &error));
   TEST_ASSERT(hotwords == "语音输入 :5.0\n开源项目 :2.0\n自然语言\n");
 
   TEST_ASSERT(LoadPromptHotwordsCsv(cjk_file.string(), &hotwords, &error));
@@ -220,7 +250,7 @@ void TestColonHandling() {
 
   std::string hotwords;
   std::string error;
-  TEST_ASSERT(LoadTransducerHotwords(literal_file.string(), &hotwords, &error));
+  TEST_ASSERT(LoadCjkTransducerHotwords(literal_file.string(), &hotwords, &error));
   TEST_ASSERT(hotwords == "https://example.com/api\nstd::vector\nprefix:suffix\n");
 
   TEST_ASSERT(LoadPromptHotwordsCsv(literal_file.string(), &hotwords, &error));
@@ -229,28 +259,28 @@ void TestColonHandling() {
   // Invalid: space before colon ("word :2.5")
   const auto space_before_file = temp_dir->Path() / "space_before.txt";
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(space_before_file, "word :2.5\n").has_value());
-  TEST_ASSERT(!LoadTransducerHotwords(space_before_file.string(), &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords(space_before_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("invalid hotword score; use 'word:3.5' without spaces") !=
               std::string::npos);
 
   // Invalid: space after colon ("word: 2.5")
   const auto space_after_file = temp_dir->Path() / "space_after.txt";
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(space_after_file, "word: 2.5\n").has_value());
-  TEST_ASSERT(!LoadTransducerHotwords(space_after_file.string(), &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords(space_after_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("invalid hotword score; use 'word:3.5' without spaces") !=
               std::string::npos);
 
   // Invalid: trailing colon with no score ("word:")
   const auto trailing_colon_file = temp_dir->Path() / "trailing_colon.txt";
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(trailing_colon_file, "word:\n").has_value());
-  TEST_ASSERT(!LoadTransducerHotwords(trailing_colon_file.string(), &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords(trailing_colon_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("invalid hotword score; use 'word:3.5' without spaces") !=
               std::string::npos);
 
   // Invalid: score with no word (":2.5")
   const auto no_word_file = temp_dir->Path() / "no_word.txt";
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(no_word_file, ":2.5\n").has_value());
-  TEST_ASSERT(!LoadTransducerHotwords(no_word_file.string(), &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords(no_word_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("hotword score has no preceding word or phrase") != std::string::npos);
 }
 
@@ -265,7 +295,7 @@ void TestInvalidScores() {
     TEST_ASSERT(vinput::file::AtomicWriteTextFile(test_file, line + "\n").has_value());
     std::string hotwords;
     std::string error;
-    TEST_ASSERT(!LoadTransducerHotwords(test_file.string(), &hotwords, &error));
+    TEST_ASSERT(!LoadCjkTransducerHotwords(test_file.string(), &hotwords, &error));
     TEST_ASSERT(error.find("invalid hotword score; use 'word:3.5' without spaces") !=
                 std::string::npos);
   };
@@ -322,7 +352,7 @@ void TestUtf8Validation() {
     const char bad_bytes[] = {'\xff', '\xfe'};
     out.write(bad_bytes, sizeof(bad_bytes));
   }
-  TEST_ASSERT(!LoadTransducerHotwords(bad_utf8_file.string(), &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords(bad_utf8_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("invalid hotwords file at byte") != std::string::npos);
 
   // Embedded NUL
@@ -332,7 +362,7 @@ void TestUtf8Validation() {
     const char nul_bytes[] = {'h', 'e', 'l', 'l', 'o', '\0', 'w', 'o', 'r', 'l', 'd', '\n'};
     out.write(nul_bytes, sizeof(nul_bytes));
   }
-  TEST_ASSERT(!LoadTransducerHotwords(nul_file.string(), &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords(nul_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("embedded NUL is not allowed") != std::string::npos);
 
   // Disallowed control character (e.g. 0x07 Bell)
@@ -341,7 +371,7 @@ void TestUtf8Validation() {
     std::ofstream out(ctrl_file, std::ios::binary);
     out << "hello\x07world\n";
   }
-  TEST_ASSERT(!LoadTransducerHotwords(ctrl_file.string(), &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords(ctrl_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("control character is not allowed") != std::string::npos);
 }
 
@@ -363,7 +393,7 @@ void TestFileSizeLimit() {
 
   std::string hotwords;
   std::string error;
-  TEST_ASSERT(!LoadTransducerHotwords(large_file.string(), &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords(large_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("exceeds 1 MiB limit") != std::string::npos);
 
   // Boundary: File size exceeding 1 MiB by exactly 1 byte (1024 * 1024 + 1)
@@ -378,7 +408,7 @@ void TestFileSizeLimit() {
   }
 
   error.clear();
-  TEST_ASSERT(!LoadTransducerHotwords(boundary_file.string(), &hotwords, &error));
+  TEST_ASSERT(!LoadCjkTransducerHotwords(boundary_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("exceeds 1 MiB limit") != std::string::npos);
 }
 

@@ -630,15 +630,6 @@ bool RequiresBpeVocabulary(std::string_view unit) noexcept {
   return unit == "bpe" || unit == "bbpe" || unit == "cjkchar+bpe";
 }
 
-bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std::string* error) {
-  std::vector<HotwordEntry> entries;
-  if (!LoadHotwordEntries(path, &entries, error)) {
-    return false;
-  }
-  SerializeTransducerHotwords(entries, hotwords);
-  return true;
-}
-
 namespace {
 
 // Work around sherpa-onnx v2.0.3 silently embedding <unk> for connected
