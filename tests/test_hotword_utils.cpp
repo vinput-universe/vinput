@@ -8,14 +8,16 @@
 #include <string_view>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/notify/notification_bridge.h"
 #include "common/utils/file_utils.h"
 
-#include "daemon/asr/hotword_utils.h"
 #include "daemon/asr/local_asr_model_loader.h"
 
 namespace {
+
+using namespace vinput::asr;
 
 void AssertTrue(bool condition, const char* message, const char* file, int line) {
   if (!condition) {
@@ -478,7 +480,8 @@ void TestBpeHotwordAdaptationAndWarnings() {
       vinput::file::AtomicWriteTextFile(colon_hw, "\xe4\xbc\x9a:abc\n").has_value()); // 会:abc
   auto colon_res = LoadTransducerHotwordsForModel(bpe_info, colon_hw.string());
   TEST_ASSERT(colon_res.has_value());
-  TEST_ASSERT(colon_res->hotwords == "\xe4\xbc\x9a:abc\n");
+  TEST_ASSERT(colon_res->hotwords.empty());
+  TEST_ASSERT(colon_res->issues.size() == 1);
   TEST_ASSERT(colon_res->warnings.size() == 1);
 
   // Pretokenized line with missing piece emits warning while preserving text
@@ -488,7 +491,8 @@ void TestBpeHotwordAdaptationAndWarnings() {
                   .has_value()); // ▁会 ▁龘:3
   auto bad_pretok_res = LoadTransducerHotwordsForModel(bpe_info, bad_pretok_hw.string());
   TEST_ASSERT(bad_pretok_res.has_value());
-  TEST_ASSERT(bad_pretok_res->hotwords == "\xe2\x96\x81\xe4\xbc\x9a \xe2\x96\x81\xe9\xbe\x98 :3\n");
+  TEST_ASSERT(bad_pretok_res->hotwords.empty());
+  TEST_ASSERT(bad_pretok_res->issues.size() == 1);
   TEST_ASSERT(bad_pretok_res->warnings.size() == 1);
   TEST_ASSERT(bad_pretok_res->warnings[0].find("\xe2\x96\x81\xe9\xbe\x98") != std::string::npos);
 
@@ -499,7 +503,8 @@ void TestBpeHotwordAdaptationAndWarnings() {
                   .has_value());
   auto oov_res = LoadTransducerHotwordsForModel(bpe_info, oov_file.string());
   TEST_ASSERT(oov_res.has_value());
-  TEST_ASSERT(oov_res->hotwords == "\xe4\xbc\x9a \xe8\xaf\x9d \xe9\xbe\x98 :3\n");
+  TEST_ASSERT(oov_res->hotwords.empty());
+  TEST_ASSERT(oov_res->issues.size() == 1);
   TEST_ASSERT(oov_res->warnings.size() == 1);
   TEST_ASSERT(oov_res->warnings[0].find("\xe9\xbe\x98") != std::string::npos);
 
@@ -518,7 +523,7 @@ void TestBpeHotwordAdaptationAndWarnings() {
   NotifyLocalAsrWarnings(multi_warnings, sink);
   TEST_ASSERT(delivered.size() == 1);
   TEST_ASSERT(delivered[0].level == vinput::notify::NotificationLevel::Warning);
-  TEST_ASSERT(delivered[0].body.find('3') != std::string::npos);
+  TEST_ASSERT(delivered[0].body == "warning one\nwarning two\nwarning three");
 
   // Vocab with multi-char Chinese merge leaves connected word intact
   const auto merged_vocab = temp_dir->Path() / "merged_bpe.vocab";
@@ -536,9 +541,12 @@ void TestBpeHotwordAdaptationAndWarnings() {
   TEST_ASSERT(merged_res->warnings.empty());
   TEST_ASSERT(merged_res->hotwords == "\xe4\xbc\x9a\xe8\xaf\x9d :3\n");
 
-  // Non-bpe modeling unit skips BPE adaptation
+  // cjkchar checks tokens without applying BPE adaptation.
+  const auto cjk_tokens = temp_dir->Path() / "cjk_tokens.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(cjk_tokens, "会 1\n话 2\n").has_value());
   ModelInfo cjkchar_info;
   cjkchar_info.model_config["modeling_unit"] = "cjkchar";
+  cjkchar_info.files["tokens"] = cjk_tokens.string();
   auto non_bpe_res = LoadTransducerHotwordsForModel(cjkchar_info, simple_hw.string());
   TEST_ASSERT(non_bpe_res.has_value());
   TEST_ASSERT(non_bpe_res->warnings.empty());
@@ -583,6 +591,196 @@ void TestBpeHotwordShorterTiePreservesValidWord() {
   TEST_ASSERT(res->hotwords == "\xe4\xbc\x9a\xe8\xaf\x9d\xe9\x9f\xb3 :3\n");
 }
 
+void TestHotwordValidationByLine() {
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+  const auto vocab = temp_dir->Path() / "validation.vocab";
+  TEST_ASSERT(
+      vinput::file::AtomicWriteTextFile(
+          vocab, "<unk>\t0\n\xe2\x96\x81\xe8\xaf\xad\t-4.2\n\xe2\x96\x81\xe9\x9f\xb3\t-4.3\n")
+          .has_value());
+
+  ModelInfo info;
+  info.family = "transducer";
+  info.supports_hotwords = true;
+  info.model_config["modeling_unit"] = "bpe";
+  info.files["bpe_vocab"] = vocab.string();
+
+  const std::string mixed = "\xe2\x96\x81\xe8\xaf\xad \xe2\x96\x81\xe9\x9f\xb3\n\n"
+                            "\xe2\x96\x81\xe8\xaf\xad <unk>\n";
+  auto valid_result = ValidateHotwordContent(info, mixed);
+  TEST_ASSERT(valid_result.has_value());
+  TEST_ASSERT(valid_result->entry_count == 2);
+  TEST_ASSERT(valid_result->issues.size() == 1);
+  TEST_ASSERT(valid_result->issues[0].line == 3);
+  TEST_ASSERT(valid_result->issues[0].text == "\xe2\x96\x81\xe8\xaf\xad <unk>");
+
+  const auto delta = temp_dir->Path() / "valid.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(
+                  delta, "\xe2\x96\x81\xe8\xaf\xad \xe2\x96\x81\xe9\x9f\xb3\n")
+                  .has_value());
+  auto file_result = ValidateHotwordFile(info, delta.string());
+  TEST_ASSERT(file_result.has_value());
+  TEST_ASSERT(file_result->entry_count == 1);
+  TEST_ASSERT(file_result->issues.empty());
+
+  auto malformed = ValidateHotwordContent(info, "word :3\n");
+  TEST_ASSERT(!malformed.has_value());
+  TEST_ASSERT(malformed.error().find("line 1") != std::string::npos);
+
+  info.supports_hotwords = false;
+  auto unsupported = ValidateHotwordContent(info, mixed);
+  TEST_ASSERT(unsupported.has_value());
+  TEST_ASSERT(unsupported->issues.size() == 1);
+  TEST_ASSERT(unsupported->issues[0].line == 0);
+
+  info.family = "qwen3_asr";
+  info.supports_hotwords = true;
+  auto prompt = ValidateHotwordContent(info, mixed);
+  TEST_ASSERT(prompt.has_value());
+  TEST_ASSERT(prompt->issues.empty());
+
+  std::string with_nul = "word";
+  with_nul.push_back('\0');
+  auto invalid_content = ValidateHotwordContent(info, with_nul);
+  TEST_ASSERT(!invalid_content.has_value());
+  TEST_ASSERT(invalid_content.error().find("embedded NUL") != std::string::npos);
+
+  info.family = "transducer";
+  info.files.clear();
+  auto missing = ValidateHotwordContent(info, mixed);
+  TEST_ASSERT(missing.has_value());
+  TEST_ASSERT(missing->issues.size() == 1);
+  TEST_ASSERT(missing->issues[0].line == 0);
+  TEST_ASSERT(missing->issues[0].reason.find("requires model.bpe_vocab") != std::string::npos);
+}
+
+void TestCjkcharHotwordValidation() {
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+  const auto tokens = temp_dir->Path() / "tokens.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(
+                  tokens, "<blk> 0\n会 1\n话 2\nhello 3\nworld 4\n- 5\nöffnen 6\n"
+                          "l'été 7\n， 8\n▁known 9\npiece 10\n11\n")
+                  .has_value());
+  ModelInfo info;
+  info.family = "transducer";
+  info.supports_hotwords = true;
+  info.model_config["modeling_unit"] = "cjkchar";
+  info.files["tokens"] = tokens.string();
+  const std::string valid = "会话:3\n会\t话\nhello-world\nöffnen\nl'été\nhello，会话\n"
+                            "▁known piece:2\n";
+  auto checked = ValidateHotwordContent(info, valid);
+  TEST_ASSERT(checked.has_value());
+  TEST_ASSERT(checked->issues.empty());
+  const auto hotwords = temp_dir->Path() / "shared.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, valid).has_value());
+  auto loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
+  TEST_ASSERT(loaded.has_value());
+  TEST_ASSERT(loaded->warnings.empty());
+  TEST_ASSERT(loaded->hotwords == "会话 :3\n会\t话\nhello-world\nöffnen\nl'été\n"
+                                  "hello，会话\n▁known piece :2\n");
+
+  const std::string mixed = "会话:3\n\n龘:2\nhello龘\n▁known missing\n";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, mixed).has_value());
+  auto invalid = ValidateHotwordFile(info, hotwords.string());
+  TEST_ASSERT(invalid.has_value());
+  TEST_ASSERT(invalid->entry_count == 4);
+  TEST_ASSERT(invalid->issues.size() == 3);
+  TEST_ASSERT(invalid->issues[0].line == 3);
+  TEST_ASSERT(invalid->issues[0].text == "龘");
+  TEST_ASSERT(invalid->issues[0].reason.find("cannot be encoded") != std::string::npos);
+  TEST_ASSERT(invalid->issues[1].text == "hello龘");
+  TEST_ASSERT(invalid->issues[2].text == "▁known missing");
+  loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
+  TEST_ASSERT(loaded.has_value());
+  TEST_ASSERT(loaded->hotwords.empty());
+  TEST_ASSERT(loaded->warnings.size() == 3);
+  TEST_ASSERT(loaded->warnings[0].find("龘") != std::string::npos);
+  const auto unchanged = vinput::file::ReadTextFile(hotwords);
+  TEST_ASSERT(unchanged.has_value() && *unchanged == mixed);
+
+  // Upstream merges Latin letters: a character-only vocabulary cannot encode "hello".
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(tokens, "h 0\ne 1\nl 2\no 3\n").has_value());
+  checked = ValidateHotwordContent(info, "hello\n");
+  TEST_ASSERT(checked.has_value());
+  TEST_ASSERT(checked->issues.size() == 1);
+  TEST_ASSERT(checked->issues[0].line == 1);
+  TEST_ASSERT(checked->issues[0].text == "hello");
+
+  for (const auto* content : {"", "会 not-an-id\n", "会 0 extra\n"}) {
+    TEST_ASSERT(vinput::file::AtomicWriteTextFile(tokens, content).has_value());
+    checked = ValidateHotwordContent(info, "会\n");
+    TEST_ASSERT(checked.has_value());
+    TEST_ASSERT(checked->issues.size() == 1);
+    TEST_ASSERT(checked->issues[0].line == 0);
+    TEST_ASSERT(checked->issues[0].reason.find("cannot validate") != std::string::npos);
+  }
+  info.files.clear();
+  checked = ValidateHotwordContent(info, "会\n");
+  TEST_ASSERT(checked.has_value());
+  TEST_ASSERT(checked->issues[0].reason.find("missing model.tokens") != std::string::npos);
+}
+
+void TestHotwordAssetFilesystemErrors() {
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+  const auto vocab = temp_dir->Path() / "loop.vocab";
+  std::filesystem::create_symlink(vocab.filename(), vocab);
+  const auto hotwords = temp_dir->Path() / "shared.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, "hello\n").has_value());
+  ModelInfo info;
+  info.family = "transducer";
+  info.supports_hotwords = true;
+  info.files["bpe_vocab"] = vocab.string();
+  for (const auto* unit : {"bpe", "bbpe", "cjkchar+bpe"}) {
+    info.model_config["modeling_unit"] = unit;
+    const auto checked = ValidateHotwordContent(info, "hello\n");
+    TEST_ASSERT(checked.has_value());
+    TEST_ASSERT(checked->issues.size() == 1);
+    TEST_ASSERT(checked->issues[0].line == 0);
+    const auto loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
+    TEST_ASSERT(!loaded.has_value());
+    std::string error;
+    TEST_ASSERT(!ValidateTransducerHotwordAssets(info, &error));
+    TEST_ASSERT(!error.empty());
+  }
+  info.model_config["modeling_unit"] = "cjkchar";
+  info.files["tokens"] = vocab.string();
+  const auto checked = ValidateHotwordContent(info, "hello\n");
+  TEST_ASSERT(checked.has_value());
+  TEST_ASSERT(checked->issues[0].reason.find("cannot validate") != std::string::npos);
+}
+
+void TestUnvalidatedHotwordUnits() {
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+  const auto vocab = temp_dir->Path() / "bpe.vocab";
+  const auto hotwords = temp_dir->Path() / "shared.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(vocab, "<unk>\t0\n▁hello\t-1\n").has_value());
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, "hello\n").has_value());
+  ModelInfo info;
+  info.family = "transducer";
+  info.supports_hotwords = true;
+  info.files["bpe_vocab"] = vocab.string();
+  for (const auto* unit : {"bbpe", "cjkchar+bpe"}) {
+    info.model_config["modeling_unit"] = unit;
+    const auto checked = ValidateHotwordContent(info, "hello\n");
+    TEST_ASSERT(checked.has_value());
+    TEST_ASSERT(checked->issues.size() == 1);
+    TEST_ASSERT(checked->issues[0].line == 0);
+    TEST_ASSERT(checked->issues[0].reason.find("cannot validate") != std::string::npos);
+    TEST_ASSERT(checked->issues[0].reason.find("unsupported") == std::string::npos);
+    // GUI/CLI explain that entry encoding was not checked; runtime keeps the
+    // previously accepted asset-check and serialization behavior.
+    const auto loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
+    TEST_ASSERT(loaded.has_value());
+    TEST_ASSERT(loaded->issues.empty());
+    TEST_ASSERT(loaded->warnings.empty());
+    TEST_ASSERT(loaded->hotwords == "hello\n");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -596,6 +794,10 @@ int main() {
   TestValidateTransducerHotwordAssets();
   TestBpeHotwordAdaptationAndWarnings();
   TestBpeHotwordShorterTiePreservesValidWord();
+  TestHotwordValidationByLine();
+  TestCjkcharHotwordValidation();
+  TestHotwordAssetFilesystemErrors();
+  TestUnvalidatedHotwordUnits();
 
   std::printf("All test_hotword_utils tests passed!\n");
   return 0;

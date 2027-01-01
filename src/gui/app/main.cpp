@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 
+#include "common/i18n.h"
 #include "common/utils/string_utils.h"
 
 #include "mainwindow.h"
@@ -77,6 +78,7 @@ bool TryLoadTranslation(QTranslator& translator) {
 } // namespace
 
 int main(int argc, char* argv[]) {
+  vinput::i18n::Init();
   vinput::gui::ApplyImEnvironment(argc, argv);
 
   // Defer widget styling to the active Qt platform theme and system palette.

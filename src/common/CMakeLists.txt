@@ -53,6 +53,7 @@ target_link_libraries(
 if (VINPUT_BUILD_CORE)
   set(VINPUT_REGISTRY_SOURCES
       asr/bpe_vocab_exporter.cpp
+      asr/hotword_utils.cpp
       net/http_client.cpp
       registry/registry_fetch.cpp
       registry/registry_models.cpp

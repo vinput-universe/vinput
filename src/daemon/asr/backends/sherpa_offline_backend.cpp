@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/config/core_config_types.h"
 #include "common/i18n.h"
@@ -28,7 +29,6 @@
 #include "common/utils/file_utils.h"
 
 #include "daemon/asr/asr_config.h"
-#include "daemon/asr/hotword_utils.h"
 #include "daemon/asr/local_asr_model_loader.h"
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/sherpa_capi.h"
@@ -38,6 +38,11 @@
 #include "daemon/asr/vad_trimmer.h"
 
 namespace vinput::daemon::asr {
+
+using vinput::asr::IsPromptHotwordFamily;
+using vinput::asr::IsTransducerHotwordFamily;
+using vinput::asr::LoadPromptHotwordsCsv;
+using vinput::asr::LoadTransducerHotwordsForModel;
 
 namespace {
 
@@ -137,53 +142,62 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   }
 }
 
-bool ConfigureTransducerHotwords(const ModelInfo& info, std::string_view configured_hotwords,
+void ConfigureTransducerHotwords(const ModelInfo& info, std::string_view configured_hotwords,
                                  std::string_view fallback_hotwords,
                                  SherpaOnnxOfflineRecognizerConfig& config,
-                                 RecognizerConfigContext& ctx, std::string* error) {
+                                 RecognizerConfigContext& ctx) {
   if (!info.supports_hotwords || !IsTransducerHotwordFamily(info.family)) {
-    return true;
+    return;
   }
   const std::string_view selected =
       configured_hotwords.empty() ? fallback_hotwords : configured_hotwords;
   if (selected.empty()) {
-    return true;
+    return;
   }
   auto loaded = LoadTransducerHotwordsForModel(info, std::string(selected));
   if (!loaded) {
-    if (error != nullptr) {
-      *error = std::move(loaded).error();
-    }
-    return false;
+    ctx.hotword_warnings.push_back(std::move(loaded).error());
+    return;
   }
   ctx.normalized_transducer_hotwords = std::move(loaded->hotwords);
   ctx.hotword_warnings = std::move(loaded->warnings);
   if (!ctx.normalized_transducer_hotwords.empty()) {
     config.decoding_method = "modified_beam_search";
   }
-  return true;
 }
 
-bool ConfigureHotwordSettings(const ModelInfo& info, const AsrConfig& asr_config,
+void ConfigureHotwordSettings(const ModelInfo& info, const AsrConfig& asr_config,
                               RecognizerConfigContext& ctx,
-                              SherpaOnnxOfflineRecognizerConfig& config, std::string* error) {
-  const bool provider_hotwords_configured =
-      info.supports_hotwords && !asr_config.hotwords_file.empty();
-
-  if (provider_hotwords_configured && IsPromptHotwordFamily(info.family)) {
-    if (!LoadPromptHotwordsCsv(asr_config.hotwords_file, &ctx.provider_prompt_hotwords, error)) {
-      return false;
-    }
-  } else if (provider_hotwords_configured && !IsTransducerHotwordFamily(info.family)) {
-    if (error != nullptr) {
-      *error = fmt::sprintf(
-          _("model family '%s' does not expose an ASR hotword input in sherpa-onnx"), info.family);
-    }
-    return false;
+                              SherpaOnnxOfflineRecognizerConfig& config) {
+  if (asr_config.hotwords_file.empty()) {
+    ConfigureTransducerHotwords(info, {}, info.File("hotwords_file"), config, ctx);
+    return;
+  }
+  if (!info.supports_hotwords) {
+    ctx.hotword_warnings.push_back(fmt::sprintf(
+        _("model family '%s' does not support hotwords; recognition will continue without them"),
+        info.family));
+    return;
   }
 
-  return ConfigureTransducerHotwords(info, asr_config.hotwords_file, info.File("hotwords_file"),
-                                     config, ctx, error);
+  if (IsPromptHotwordFamily(info.family)) {
+    std::string error;
+    if (!LoadPromptHotwordsCsv(asr_config.hotwords_file, &ctx.provider_prompt_hotwords, &error)) {
+      ctx.hotword_warnings.push_back(
+          error.empty() ? std::string(_("failed to load prompt hotwords")) : std::move(error));
+    }
+    return;
+  }
+  if (!IsTransducerHotwordFamily(info.family)) {
+    ctx.hotword_warnings.push_back(fmt::sprintf(
+        _("model family '%s' does not expose an ASR hotword input in sherpa-onnx; recognition will "
+          "continue without them"),
+        info.family));
+    return;
+  }
+
+  ConfigureTransducerHotwords(info, asr_config.hotwords_file, info.File("hotwords_file"), config,
+                              ctx);
 }
 
 bool TryConfigureSingleModel(std::string_view family, const std::string& model_path,
@@ -412,11 +426,14 @@ CreateRecognizerInstance(const ModelInfo& info, const AsrConfig& asr_config,
                          RecognizerConfigContext& ctx, SherpaOnnxOfflineRecognizerConfig& config,
                          std::string* error) {
   if (!ctx.normalized_transducer_hotwords.empty()) {
-    if (!WriteTemporaryHotwordFile(ctx.normalized_transducer_hotwords, &ctx.temporary_hotwords_file,
-                                   error)) {
-      return std::nullopt;
+    std::string hotword_error;
+    if (WriteTemporaryHotwordFile(ctx.normalized_transducer_hotwords, &ctx.temporary_hotwords_file,
+                                  &hotword_error)) {
+      config.hotwords_file = ctx.temporary_hotwords_file.c_str();
+    } else {
+      ctx.hotword_warnings.push_back(std::move(hotword_error));
+      config.decoding_method = ctx.p_decoding_method.c_str();
     }
-    config.hotwords_file = ctx.temporary_hotwords_file.c_str();
   }
 
   auto recognizer = sherpa::OfflineRecognizer::Create(config);
@@ -448,8 +465,12 @@ CreateOfflineRecognizer(const ModelInfo& info, const AsrConfig& asr_config,
   SherpaOnnxOfflineRecognizerConfig config = {};
 
   ConfigureCommonSettings(info, asr_config, ctx, config);
-  if (!ConfigureHotwordSettings(info, asr_config, ctx, config, error)) {
-    return std::nullopt;
+  ConfigureHotwordSettings(info, asr_config, ctx, config);
+  if (IsTransducerHotwordFamily(info.family) && !ctx.hotword_warnings.empty()) {
+    // BPE assets are only needed for contextual biasing. Do not let a bad
+    // hotword vocabulary fail the upstream model config validation.
+    config.model_config.modeling_unit = "cjkchar";
+    config.model_config.bpe_vocab = nullptr;
   }
   if (!ConfigureModelFamily(info, asr_config, ctx, config, error)) {
     return std::nullopt;

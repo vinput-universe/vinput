@@ -1,7 +1,8 @@
-#include "daemon/asr/hotword_utils.h"
+#include "common/asr/hotword_utils.h"
 
 #include <algorithm>
 #include <bit>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -15,19 +16,19 @@
 #include <system_error>
 #include <unicodelib.h>
 #include <unicodelib_encodings.h>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "common/asr/bpe_vocab_exporter.h"
 #include "common/asr/model_manager.h"
 #include "common/i18n.h"
+#include "common/json/json_access.h"
 #include "common/utils/expected.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/string_utils.h"
 
-#include "daemon/asr/sherpa_json_helpers.h"
-
-namespace vinput::daemon::asr {
+namespace vinput::asr {
 
 namespace {
 
@@ -277,7 +278,7 @@ bool CheckHotwordFileMetadata(const std::filesystem::path& file_path, std::strin
   return true;
 }
 
-bool ValidateLoadedHotwordContent(const std::string& text, const std::string& path,
+bool ValidateLoadedHotwordContent(std::string_view text, const std::string& path,
                                   std::string* error) {
   if (text.size() > kMaxHotwordFileBytes) {
     return SetError(error, "hotwords file exceeds 1 MiB limit: " + path);
@@ -328,6 +329,7 @@ bool ReadHotwordFile(const std::string& path, std::string* content, std::string*
 struct HotwordEntry {
   std::string text;
   std::string score;
+  std::size_t line = 0;
 };
 
 bool IsValidScore(std::string_view value) {
@@ -412,22 +414,24 @@ bool ParseHotwordEntry(std::string_view raw_line, HotwordEntry* entry, std::stri
   return ParseColonHotwordEntry(pair->first, pair->second, line, entry, error);
 }
 
-bool LoadHotwordEntries(const std::string& path, std::vector<HotwordEntry>* entries,
-                        std::string* error) {
-  std::string content;
-  if (!ReadHotwordFile(path, &content, error)) {
-    return false;
-  }
-
+bool LoadHotwordEntriesFromContent(std::string_view content, std::vector<HotwordEntry>* entries,
+                                   std::string* error) {
   entries->clear();
   const auto lines = vinput::str::SplitLines(content);
   entries->reserve(lines.size());
+  std::size_t line_number = 0;
   for (const std::string_view line : lines) {
+    ++line_number;
     HotwordEntry entry;
-    if (!ParseHotwordEntry(line, &entry, error)) {
+    std::string entry_error;
+    if (!ParseHotwordEntry(line, &entry, &entry_error)) {
+      if (error != nullptr) {
+        *error = "line " + std::to_string(line_number) + ": " + std::move(entry_error);
+      }
       return false;
     }
     if (!entry.text.empty()) {
+      entry.line = line_number;
       entries->push_back(std::move(entry));
     }
   }
@@ -435,6 +439,15 @@ bool LoadHotwordEntries(const std::string& path, std::vector<HotwordEntry>* entr
     error->clear();
   }
   return true;
+}
+
+bool LoadHotwordEntries(const std::string& path, std::vector<HotwordEntry>* entries,
+                        std::string* error) {
+  std::string content;
+  if (!ReadHotwordFile(path, &content, error)) {
+    return false;
+  }
+  return LoadHotwordEntriesFromContent(content, entries, error);
 }
 
 constexpr bool IsSupportedTransducerUnit(std::string_view unit) noexcept {
@@ -448,7 +461,8 @@ constexpr bool RequiresBpeVocabulary(std::string_view unit) noexcept {
 bool ValidateTransducerBpeAsset(const ModelInfo& info, std::string_view modeling_unit,
                                 std::string* error) {
   const std::string bpe_vocab = info.File("bpe_vocab");
-  if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab)) {
+  std::error_code ec;
+  if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab, ec)) {
     return SetError(error,
                     "modeling_unit '" + std::string(modeling_unit) + "' requires model.bpe_vocab");
   }
@@ -528,10 +542,10 @@ void AppendUnencodableWarning(std::string_view original_text,
   }
   const std::string original(original_text);
   const std::string unmatched = vinput::str::Join(unencodable, " ");
-  warnings->push_back(fmt::sprintf(
-      _("Hotword '%s' cannot be fully encoded by BPE vocabulary (unmatched: %s) and will "
-        "partially map to <unk>"),
-      original.c_str(), unmatched.c_str()));
+  warnings->push_back(
+      fmt::sprintf(_("Hotword '%s' cannot be fully encoded by BPE vocabulary (unmatched: %s); "
+                     "hotwords will be disabled for this model"),
+                   original.c_str(), unmatched.c_str()));
 }
 
 void AdaptBpeWord(std::string_view word, const vinput::asr::BpeVocabIndex& vocab,
@@ -629,6 +643,162 @@ bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std:
   return true;
 }
 
+namespace {
+
+vinput::Expected<std::unordered_set<std::string>> ParseModelTokens(std::string_view content,
+                                                                   const std::string& path) {
+  std::unordered_set<std::string> tokens;
+  for (const auto line : vinput::str::SplitLines(content)) {
+    const auto fields = SplitWhitespaceTokens(line);
+    if (fields.empty()) {
+      continue;
+    }
+    const auto id_text = fields.back();
+    int id = -1;
+    const auto [end, ec] = std::from_chars(id_text.data(), id_text.data() + id_text.size(), id);
+    if (fields.size() > 2 || ec != std::errc{} || end != id_text.data() + id_text.size() ||
+        id < 0) {
+      return vinput::UnexpectedError("cannot validate hotwords: malformed model.tokens: " + path);
+    }
+    // sherpa-onnx ReadTokens treats an ID-only line as the space symbol.
+    tokens.emplace(fields.size() == 1 ? " " : fields.front());
+  }
+  if (tokens.empty()) {
+    return vinput::UnexpectedError("cannot validate hotwords: empty model.tokens");
+  }
+  return tokens;
+}
+
+vinput::Expected<std::unordered_set<std::string>> LoadModelTokens(const ModelInfo& info) {
+  const auto& path = info.File("tokens");
+  if (!info.tokens_buf.empty()) {
+    return ParseModelTokens(info.tokens_buf, path);
+  }
+  if (path.empty()) {
+    return vinput::UnexpectedError("cannot validate hotwords: missing model.tokens");
+  }
+  constexpr std::size_t kMaxTokenFileBytes = 256ULL * 1024ULL * 1024ULL;
+  auto content = vinput::file::ReadTextFile(path, kMaxTokenFileBytes + 1);
+  if (!content || content->size() > kMaxTokenFileBytes) {
+    return vinput::UnexpectedError("cannot validate hotwords: failed to read model.tokens: " +
+                                   path);
+  }
+  return ParseModelTokens(*content, path);
+}
+
+bool IsCjkcharWordCharacter(std::string_view ch) {
+  // Match v2.0.3 text-utils.cc MergeCharactersIntoWords: ASCII runs (including
+  // apostrophes) and its German/Spanish/French diacritics merge; other UTF-8
+  // characters, including CJK and punctuation, are separate symbols.
+  if (ch.size() == 1) {
+    return ch == "'" || std::ispunct(static_cast<unsigned char>(ch.front())) == 0;
+  }
+  constexpr std::string_view kMergedDiacritics = "äöüÄÖÜßáéíóúñÁÉÍÓÚÑàèùçâêîôûëïÀÈÙÇÂÊÎÔÛËÏ";
+  return ch.size() == 2 && kMergedDiacritics.find(ch) != std::string_view::npos;
+}
+
+bool CanEncodeCjkcharWord(std::string_view word, const std::unordered_set<std::string>& tokens) {
+  std::size_t offset = 0;
+  while (offset < word.size()) {
+    const std::size_t start = offset;
+    bool merged = false;
+    do {
+      std::size_t bytes = 0;
+      char32_t cp = 0;
+      if (!unicode::utf8::decode_codepoint(word.data() + offset, word.size() - offset, bytes, cp)) {
+        return false;
+      }
+      const bool word_character = IsCjkcharWordCharacter(word.substr(offset, bytes));
+      if (offset != start && !word_character) {
+        break;
+      }
+      offset += bytes;
+      merged = word_character;
+    } while (merged && offset < word.size());
+    if (!tokens.contains(std::string(word.substr(start, offset - start)))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+vinput::Expected<void> CheckCjkcharEntries(const ModelInfo& info,
+                                           const std::vector<HotwordEntry>& entries,
+                                           TransducerHotwordsResult* result) {
+  auto tokens = LoadModelTokens(info);
+  if (!tokens) {
+    return vinput::UnexpectedError(std::move(tokens).error());
+  }
+  for (const auto& entry : entries) {
+    const auto words = SplitWhitespaceTokens(entry.text);
+    const bool pretokenized =
+        entry.text.starts_with("▁") && std::ranges::all_of(words, [&](std::string_view word) {
+          return tokens->contains(std::string(word));
+        });
+    if (pretokenized || std::ranges::all_of(words, [&](std::string_view word) {
+          return CanEncodeCjkcharWord(word, *tokens);
+        })) {
+      continue;
+    }
+    result->issues.push_back({.line = entry.line,
+                              .text = entry.text,
+                              .reason = _("cannot be encoded by the current model vocabulary")});
+    result->warnings.push_back(
+        fmt::sprintf(_("Hotword '%s' at line %zu cannot be encoded by the current model "
+                       "vocabulary; hotwords will be disabled for this model"),
+                     entry.text, entry.line));
+  }
+  return {};
+}
+
+vinput::Expected<void> CheckTransducerEntries(const ModelInfo& info,
+                                              std::vector<HotwordEntry>& entries,
+                                              TransducerHotwordsResult* result,
+                                              bool report_unvalidated) {
+  if (entries.empty()) {
+    return {};
+  }
+
+  const std::string modeling_unit = vinput::json::String(info.model_config, "modeling_unit");
+  if (modeling_unit == "cjkchar") {
+    return CheckCjkcharEntries(info, entries, result);
+  }
+  if (modeling_unit != "bpe") {
+    std::string error;
+    if (!ValidateTransducerHotwordAssets(info, &error)) {
+      return vinput::UnexpectedError(std::move(error));
+    }
+    if (report_unvalidated) {
+      return vinput::UnexpectedError("cannot validate hotwords for modeling_unit '" +
+                                     modeling_unit + "': encoding validation is not implemented");
+    }
+    return {};
+  }
+
+  const std::string bpe_vocab = info.File("bpe_vocab");
+  std::error_code ec;
+  if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab, ec)) {
+    return vinput::UnexpectedError("modeling_unit 'bpe' requires model.bpe_vocab");
+  }
+  auto vocab_res = vinput::asr::LoadBpeVocabIndex(bpe_vocab);
+  if (!vocab_res) {
+    return vinput::UnexpectedError(vocab_res.error());
+  }
+  for (auto& entry : entries) {
+    const std::string original = entry.text;
+    const std::size_t warning_count = result->warnings.size();
+    entry.text = AdaptHotwordTextForBpe(entry.text, *vocab_res, &result->warnings);
+    if (result->warnings.size() != warning_count) {
+      result->issues.push_back({.line = entry.line,
+                                .text = original,
+                                .reason = _("cannot be encoded by the current model vocabulary")});
+    }
+  }
+  return {};
+}
+
+} // namespace
+
 vinput::Expected<TransducerHotwordsResult> LoadTransducerHotwordsForModel(const ModelInfo& info,
                                                                           const std::string& path) {
   std::vector<HotwordEntry> entries;
@@ -638,29 +808,66 @@ vinput::Expected<TransducerHotwordsResult> LoadTransducerHotwordsForModel(const 
   }
 
   TransducerHotwordsResult result;
-  if (entries.empty()) {
-    return result;
+  auto checked = CheckTransducerEntries(info, entries, &result, false);
+  if (!checked) {
+    return vinput::UnexpectedError(std::move(checked).error());
   }
+  if (result.issues.empty()) {
+    SerializeTransducerHotwords(entries, &result.hotwords);
+  }
+  return result;
+}
 
-  const std::string modeling_unit = JsonString(info.model_config, "modeling_unit");
-  if (modeling_unit == "bpe") {
-    const std::string bpe_vocab = info.File("bpe_vocab");
-    if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab)) {
-      return vinput::UnexpectedError("modeling_unit 'bpe' requires model.bpe_vocab");
-    }
-    auto vocab_res = vinput::asr::LoadBpeVocabIndex(bpe_vocab);
-    if (!vocab_res) {
-      return vinput::UnexpectedError(vocab_res.error());
-    }
-    for (auto& entry : entries) {
-      entry.text = AdaptHotwordTextForBpe(entry.text, *vocab_res, &result.warnings);
-    }
-  } else if (!ValidateTransducerHotwordAssets(info, &error)) {
+vinput::Expected<HotwordValidationResult> ValidateHotwordContent(const ModelInfo& info,
+                                                                 std::string_view content) {
+  std::vector<HotwordEntry> entries;
+  std::string error;
+  if (!ValidateLoadedHotwordContent(content, "edited hotwords", &error)) {
+    return vinput::UnexpectedError(std::move(error));
+  }
+  if (!LoadHotwordEntriesFromContent(content, &entries, &error)) {
     return vinput::UnexpectedError(std::move(error));
   }
 
-  SerializeTransducerHotwords(entries, &result.hotwords);
+  HotwordValidationResult result;
+  result.entry_count = entries.size();
+  if (entries.empty()) {
+    return result;
+  }
+  if (!info.supports_hotwords) {
+    result.issues.push_back(
+        {.line = 0, .text = {}, .reason = _("the selected model does not support hotwords")});
+    return result;
+  }
+  if (IsPromptHotwordFamily(info.family)) {
+    return result;
+  }
+  if (!IsTransducerHotwordFamily(info.family)) {
+    result.issues.push_back(
+        {.line = 0,
+         .text = {},
+         .reason = fmt::sprintf(_("model family '%s' does not support hotwords"), info.family)});
+    return result;
+  }
+
+  TransducerHotwordsResult checked;
+  auto check_result = CheckTransducerEntries(info, entries, &checked, true);
+  if (!check_result) {
+    result.issues.push_back({.line = 0, .text = {}, .reason = std::move(check_result).error()});
+    return result;
+  }
+  result.issues = std::move(checked.issues);
   return result;
+}
+
+vinput::Expected<HotwordValidationResult> ValidateHotwordFile(const ModelInfo& info,
+                                                              const std::string& path) {
+  std::string content;
+  std::string error;
+  if (!ReadHotwordFile(path, &content, &error)) {
+    return vinput::UnexpectedError(std::move(error));
+  }
+  return ValidateHotwordContent(info, content);
 }
 
 bool LoadPromptHotwordsCsv(const std::string& path, std::string* hotwords, std::string* error) {
@@ -679,7 +886,7 @@ bool LoadPromptHotwordsCsv(const std::string& path, std::string* hotwords, std::
 }
 
 bool ValidateTransducerHotwordAssets(const ModelInfo& info, std::string* error) {
-  const std::string modeling_unit = JsonString(info.model_config, "modeling_unit");
+  const std::string modeling_unit = vinput::json::String(info.model_config, "modeling_unit");
   if (modeling_unit.empty()) {
     return SetError(error, "hotword-capable transducer is missing model.modeling_unit; "
                            "reinstall or update the model");
@@ -699,4 +906,4 @@ bool ValidateTransducerHotwordAssets(const ModelInfo& info, std::string* error) 
   return true;
 }
 
-} // namespace vinput::daemon::asr
+} // namespace vinput::asr

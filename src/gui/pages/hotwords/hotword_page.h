@@ -1,10 +1,14 @@
 #pragma once
 
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QString>
 #include <QTextEdit>
+#include <QTimer>
 #include <QWidget>
+#include <cstddef>
+#include <vector>
 
 namespace vinput::gui {
 
@@ -24,12 +28,20 @@ public:
 private:
   void loadContent(const QString& path);
   void onConfigHotwordsChanged();
+  void onConfigAsrChanged();
   void onBrowseClicked();
+  void validateNow();
+  void scheduleValidation();
+  void onRemoveInvalidClicked();
 
   QLineEdit* editFile_;
   QTextEdit* textContent_;
   QPushButton* btnBrowse_;
+  QLabel* validationLabel_;
+  QPushButton* btnRemoveInvalid_;
+  QTimer* validationTimer_;
   QString last_config_path_;
+  std::vector<std::size_t> invalid_lines_;
   bool load_failed_{false};
 };
 

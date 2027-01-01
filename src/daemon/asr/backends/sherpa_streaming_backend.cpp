@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/asr/recognition_result.h"
 #include "common/config/core_config_types.h"
@@ -25,7 +26,6 @@
 #include "common/utils/string_utils.h"
 
 #include "daemon/asr/asr_config.h"
-#include "daemon/asr/hotword_utils.h"
 #include "daemon/asr/local_asr_model_loader.h"
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/sherpa_capi.h"
@@ -33,6 +33,10 @@
 #include "daemon/asr/sherpa_tokens.h"
 
 namespace vinput::daemon::asr {
+
+using vinput::asr::IsTransducerHotwordFamily;
+using vinput::asr::LoadTransducerHotwordsForModel;
+using vinput::asr::ValidateTransducerHotwordAssets;
 
 namespace {
 
@@ -265,11 +269,11 @@ private:
   std::vector<RecognitionEvent> events_;
 };
 
-// Own metadata strings and hotword buffers; resource paths are borrowed from ModelInfo.
+// Own metadata strings and hotword buffers; resource paths and the token
+// snapshot are borrowed from ModelInfo.
 struct StreamingRecognizerConfigContext {
   std::string explicit_model_type;
   std::string modeling_unit;
-  std::string tokens_buf;
   std::string hotwords_buf;
   std::string normalized_transducer_hotwords;
   std::vector<std::string> hotword_warnings;
@@ -287,13 +291,19 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
 
   ctx.explicit_model_type = JsonString(model_cfg, "model_type");
   ctx.modeling_unit = JsonString(model_cfg, "modeling_unit");
-  ctx.tokens_buf = JsonString(model_cfg, "tokens_buf");
   ctx.hotwords_buf = JsonString(recognizer_cfg, "hotwords_buf");
 
   config.feat_config.sample_rate = JsonInt(feat_cfg, "sample_rate", 16000);
   config.feat_config.feature_dim = JsonInt(feat_cfg, "feature_dim", 80);
 
-  config.model_config.tokens = info.File("tokens").c_str();
+  const auto& tokens_path = info.File("tokens");
+  if (!info.tokens_buf.empty()) {
+    config.model_config.tokens_buf = info.tokens_buf.c_str();
+    config.model_config.tokens_buf_size = static_cast<int32_t>(info.tokens_buf.size());
+  } else if (!tokens_path.empty()) {
+    // Upstream rejects a token file alongside tokens_buf, so keep them exclusive.
+    config.model_config.tokens = tokens_path.c_str();
+  }
   config.model_config.num_threads = ChooseNumThreads(model_cfg, asr_config.thread_num);
   ctx.p_provider = JsonString(model_cfg, "provider", "cpu");
   config.model_config.provider = ctx.p_provider.c_str();
@@ -317,10 +327,6 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   if (const auto& path = info.File("bpe_vocab"); !path.empty()) {
     config.model_config.bpe_vocab = path.c_str();
   }
-  if (!ctx.tokens_buf.empty()) {
-    config.model_config.tokens_buf = ctx.tokens_buf.c_str();
-    config.model_config.tokens_buf_size = static_cast<int32_t>(ctx.tokens_buf.size());
-  }
   if (const auto& path = info.File("rule_fsts"); !path.empty()) {
     config.rule_fsts = path.c_str();
   }
@@ -340,21 +346,26 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   }
 }
 
-bool ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
-                           StreamingRecognizerConfigContext& ctx, std::string* error) {
+void ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
+                           StreamingRecognizerConfigContext& ctx) {
+  if (!asr_config.hotwords_file.empty() && !info.supports_hotwords) {
+    ctx.hotword_warnings.push_back(fmt::sprintf(
+        _("model family '%s' does not support hotwords; recognition will continue without them"),
+        info.family));
+    return;
+  }
   const bool provider_hotwords_configured =
       info.supports_hotwords && !asr_config.hotwords_file.empty();
   if (provider_hotwords_configured && !IsTransducerHotwordFamily(info.family)) {
-    if (error != nullptr) {
-      *error =
-          fmt::sprintf(_("model family '%s' does not expose streaming ASR hotwords in sherpa-onnx"),
-                       info.family);
-    }
-    return false;
+    ctx.hotword_warnings.push_back(fmt::sprintf(_("model family '%s' does not expose streaming ASR "
+                                                  "hotwords in sherpa-onnx; recognition will "
+                                                  "continue without them"),
+                                                info.family));
+    return;
   }
 
   if (!info.supports_hotwords || !IsTransducerHotwordFamily(info.family)) {
-    return true;
+    return;
   }
 
   const auto& selected_hotwords_file =
@@ -362,20 +373,21 @@ bool ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
   if (!selected_hotwords_file.empty()) {
     auto loaded = LoadTransducerHotwordsForModel(info, selected_hotwords_file);
     if (!loaded) {
-      if (error != nullptr) {
-        *error = std::move(loaded).error();
-      }
-      return false;
+      ctx.hotword_warnings.push_back(std::move(loaded).error());
+      return;
     }
     ctx.normalized_transducer_hotwords = std::move(loaded->hotwords);
     ctx.hotword_warnings = std::move(loaded->warnings);
-    return true;
+    return;
   }
   if (!ctx.hotwords_buf.empty()) {
+    std::string error;
+    if (!ValidateTransducerHotwordAssets(info, &error)) {
+      ctx.hotword_warnings.push_back(std::move(error));
+      return;
+    }
     ctx.use_hotwords_buf = true;
-    return ValidateTransducerHotwordAssets(info, error);
   }
-  return true;
 }
 
 void ApplyHotwordsConfig(const StreamingRecognizerConfigContext& ctx,
@@ -393,14 +405,15 @@ void ApplyHotwordsConfig(const StreamingRecognizerConfigContext& ctx,
   }
 }
 
-bool ConfigureHotwords(const ModelInfo& info, const AsrConfig& asr_config,
+void ConfigureHotwords(const ModelInfo& info, const AsrConfig& asr_config,
                        StreamingRecognizerConfigContext& ctx,
-                       SherpaOnnxOnlineRecognizerConfig& config, std::string* error) {
-  if (!ResolveHotwordsBuffer(info, asr_config, ctx, error)) {
-    return false;
+                       SherpaOnnxOnlineRecognizerConfig& config) {
+  ResolveHotwordsBuffer(info, asr_config, ctx);
+  if (!ctx.hotword_warnings.empty()) {
+    config.model_config.modeling_unit = "cjkchar";
+    config.model_config.bpe_vocab = nullptr;
   }
   ApplyHotwordsConfig(ctx, config);
-  return true;
 }
 
 bool ConfigureModelFamily(const ModelInfo& info, SherpaOnnxOnlineRecognizerConfig& config,
@@ -505,9 +518,7 @@ private:
     SherpaOnnxOnlineRecognizerConfig config = {};
     ConfigureCommonSettings(model_info_, asr_config_, ctx, config);
 
-    if (!ConfigureHotwords(model_info_, asr_config_, ctx, config, error)) {
-      return false;
-    }
+    ConfigureHotwords(model_info_, asr_config_, ctx, config);
 
     if (!ConfigureModelFamily(model_info_, config, error)) {
       return false;
