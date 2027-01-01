@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "common/asr/bpe_vocab_exporter.h"
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/json/json_access.h"
 #include "common/registry/registry_cache.h"
@@ -138,7 +139,7 @@ bool ValidateModelFamilyAndHotwords(const glz::json_t& vinput_model, std::string
     return false;
   }
   const std::string family = family_node->get<std::string>();
-  return family == "transducer" || family == "nemo_transducer";
+  return vinput::asr::IsTransducerHotwordFamily(family);
 }
 
 bool ValidateModelingUnit(const glz::json_t& model, std::string* unit_out, std::string* error) {
@@ -150,13 +151,13 @@ bool ValidateModelingUnit(const glz::json_t& model, std::string* unit_out, std::
     return false;
   }
   const std::string unit = unit_node->get<std::string>();
-  if (unit != "cjkchar" && unit != "bpe" && unit != "bbpe" && unit != "cjkchar+bpe") {
+  if (!vinput::asr::IsSupportedTransducerUnit(unit)) {
     if (error != nullptr) {
       *error = "unsupported hotword modeling_unit: " + unit;
     }
     return false;
   }
-  if (unit == "cjkchar") {
+  if (!vinput::asr::RequiresBpeVocabulary(unit)) {
     return false;
   }
   *unit_out = unit;
