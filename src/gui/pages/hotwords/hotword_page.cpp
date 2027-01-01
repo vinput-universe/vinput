@@ -17,7 +17,9 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QtGlobal>
 #include <algorithm>
+#include <string>
 #include <variant>
 
 #include "common/asr/hotword_utils.h"
@@ -48,6 +50,11 @@ HotwordPage::HotwordPage(QWidget* parent)
       btnRemoveInvalid_(new QPushButton(tr("Remove unsupported hotwords"))),
       validationTimer_(new QTimer(this)) {
   auto* layout = new QVBoxLayout(this);
+  editFile_->setObjectName(QStringLiteral("hotwordFile"));
+  textContent_->setObjectName(QStringLiteral("hotwordContent"));
+  validationLabel_->setObjectName(QStringLiteral("hotwordValidation"));
+  validationLabel_->setTextFormat(Qt::PlainText);
+  btnRemoveInvalid_->setObjectName(QStringLiteral("removeUnsupportedHotwords"));
 
   auto* fileLayout = new QHBoxLayout();
   editFile_->setPlaceholderText(tr("Path to hotwords file..."));
@@ -179,7 +186,7 @@ void HotwordPage::validateNow() {
     if (issue.line > 0) {
       invalid_lines_.push_back(issue.line);
       details << tr("Line %1: '%2' - %3")
-                     .arg(issue.line)
+                     .arg(static_cast<qulonglong>(issue.line))
                      .arg(QString::fromStdString(issue.text))
                      .arg(QString::fromStdString(issue.reason));
     } else {
@@ -208,7 +215,7 @@ void HotwordPage::onRemoveInvalidClicked() {
   const auto model_id = CoreConfigView(ConfigManager::Get().Load()).PreferredLocalModel();
   QStringList invalid;
   for (const std::size_t line : invalid_snapshot) {
-    invalid << QString::number(line);
+    invalid << QString::number(static_cast<qulonglong>(line));
   }
   const QString message =
       tr("Remove these unsupported hotword lines from the editor? This changes shared hotword "

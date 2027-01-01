@@ -407,6 +407,10 @@ void ConfigureHotwords(const ModelInfo& info, const AsrConfig& asr_config,
                        StreamingRecognizerConfigContext& ctx,
                        SherpaOnnxOnlineRecognizerConfig& config) {
   ResolveHotwordsBuffer(info, asr_config, ctx);
+  if (!ctx.hotword_warnings.empty()) {
+    config.model_config.modeling_unit = "cjkchar";
+    config.model_config.bpe_vocab = nullptr;
+  }
   ApplyHotwordsConfig(ctx, config);
 }
 

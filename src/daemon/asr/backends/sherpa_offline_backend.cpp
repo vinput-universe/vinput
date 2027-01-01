@@ -43,7 +43,6 @@ using vinput::asr::IsPromptHotwordFamily;
 using vinput::asr::IsTransducerHotwordFamily;
 using vinput::asr::LoadPromptHotwordsCsv;
 using vinput::asr::LoadTransducerHotwordsForModel;
-using vinput::asr::ValidateTransducerHotwordAssets;
 
 namespace {
 
@@ -427,11 +426,14 @@ CreateRecognizerInstance(const ModelInfo& info, const AsrConfig& asr_config,
                          RecognizerConfigContext& ctx, SherpaOnnxOfflineRecognizerConfig& config,
                          std::string* error) {
   if (!ctx.normalized_transducer_hotwords.empty()) {
-    if (!WriteTemporaryHotwordFile(ctx.normalized_transducer_hotwords, &ctx.temporary_hotwords_file,
-                                   error)) {
-      return std::nullopt;
+    std::string hotword_error;
+    if (WriteTemporaryHotwordFile(ctx.normalized_transducer_hotwords, &ctx.temporary_hotwords_file,
+                                  &hotword_error)) {
+      config.hotwords_file = ctx.temporary_hotwords_file.c_str();
+    } else {
+      ctx.hotword_warnings.push_back(std::move(hotword_error));
+      config.decoding_method = ctx.p_decoding_method.c_str();
     }
-    config.hotwords_file = ctx.temporary_hotwords_file.c_str();
   }
 
   auto recognizer = sherpa::OfflineRecognizer::Create(config);
@@ -464,6 +466,12 @@ CreateOfflineRecognizer(const ModelInfo& info, const AsrConfig& asr_config,
 
   ConfigureCommonSettings(info, asr_config, ctx, config);
   ConfigureHotwordSettings(info, asr_config, ctx, config);
+  if (IsTransducerHotwordFamily(info.family) && !ctx.hotword_warnings.empty()) {
+    // BPE assets are only needed for contextual biasing. Do not let a bad
+    // hotword vocabulary fail the upstream model config validation.
+    config.model_config.modeling_unit = "cjkchar";
+    config.model_config.bpe_vocab = nullptr;
+  }
   if (!ConfigureModelFamily(info, asr_config, ctx, config, error)) {
     return std::nullopt;
   }
