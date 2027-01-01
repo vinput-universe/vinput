@@ -283,9 +283,14 @@ namespace {
 void OnDeviceQueryTimeout(void* arg) {
   auto* mod = static_cast<VinputModule*>(arg);
   mod->device_query_timeout_id = 0;
+  if (mod->menu_mode != MenuMode::Palette) {
+    mod->device_query.Cancel();
+    return;
+  }
   if (auto devices = mod->device_query.Poll()) {
-    mod->palette.UpdateDevices(std::move(*devices));
-    RebuildPaletteMenu(mod, true);
+    const int focus =
+        mod->palette.UpdateDevices(std::move(*devices), CurrentMenuFocusIndex(mod->instance));
+    RebuildPaletteMenuWithFocus(mod, focus, nullptr);
   } else {
     mod->device_query_timeout_id =
         FcitxInstanceAddTimeout(mod->instance, 50, OnDeviceQueryTimeout, mod);
@@ -362,6 +367,7 @@ void OpenResultMenu(VinputModule* mod, const vinput::result::Payload& payload) {
   if (!mod) {
     return;
   }
+  CloseMenu(mod);
   mod->result_candidates = payload.candidates;
   FcitxCandidateWordList* cand_list = PrepareVerticalCandidateList(mod->instance);
   for (std::size_t i = 0; i < mod->result_candidates.size(); ++i) {

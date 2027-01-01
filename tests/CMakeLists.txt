@@ -69,6 +69,24 @@ vinput_add_test(test_registry_archive)
 vinput_add_test(test_locale_utils)
 vinput_add_test(test_logging)
 vinput_add_test(test_frontend_core LIBS frontend)
+
+if (VINPUT_BUILD_IBUS_FRONTEND)
+  # Exercise the real engine/menu sources without the standalone executable's main().
+  get_target_property(_ibus_engine_sources ibus-engine-vinput SOURCES)
+  list(REMOVE_ITEM _ibus_engine_sources main.cpp)
+  list(TRANSFORM _ibus_engine_sources PREPEND "${CMAKE_SOURCE_DIR}/src/ibus/")
+  vinput_add_test(
+    test_ibus_device_menu
+    SOURCES
+    test_ibus_device_menu.cpp
+    ${_ibus_engine_sources}
+    LIBS
+    frontend
+    PkgConfig::IBUS
+    ENV
+    "PULSE_SERVER=unix:/tmp/vinput-945-no-pulse.socket"
+  )
+endif ()
 vinput_add_test(test_audio_realtime_queue LIBS readerwriterqueue::readerwriterqueue)
 
 # 1. CLI utility tests

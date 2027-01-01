@@ -112,7 +112,7 @@ private:
   bool handlePaletteMenuKeyEvent(fcitx::KeyEvent& keyEvent);
   void toggleCommandPalette(fcitx::InputContext* ic);
   void reloadPaletteItems();
-  void rebuildPaletteMenu(fcitx::InputContext* ic);
+  void rebuildPaletteMenu(fcitx::InputContext* ic, int focused_index = -1);
   void requestDeviceSnapshot();
   void requestPaletteStateRefresh(fcitx::InputContext* ic);
   void showResultMenu(fcitx::InputContext* ic, const vinput::result::Payload& payload);

@@ -328,7 +328,9 @@ void TestPaletteDeviceListing() {
   Expect(session.IsDeviceQuery(), "Entering /device requests a device snapshot");
   Expect(!session.HasDeviceSnapshot(), "Entering /device never blocks on introspection");
   Expect(session.VisibleCount() == 2, "Default and configured device are usable before snapshot");
-  session.UpdateDevices(SampleDevices());
+  const int usb_focus = session.UpdateDevices(SampleDevices(), 1);
+  Expect(usb_focus == 2 && session.VisibleItem(usb_focus)->id == "alsa_input.usb",
+         "Snapshot update preserves device focus by ID, not the old index");
   Expect(session.HasDeviceSnapshot(), "Completed device snapshot is retained");
   Expect(session.VisibleCount() == 3, "Device list includes default and physical inputs only");
   Expect(session.FindVisibleIndex(PaletteKind::Device, "default") == 0,
@@ -341,6 +343,8 @@ void TestPaletteDeviceListing() {
   Expect(session.FindVisibleIndex(PaletteKind::Device, "alsa_output.speakers.monitor") == -1,
          "Sink monitor sources are hidden");
   Expect(session.ActiveVisibleIndex() == 2, "Configured microphone is marked active");
+  Expect(session.UpdateDevices(SampleDevices(), 0) == 0,
+         "Updating devices preserves an explicitly focused system-default item");
 
   session.SetQuery("/d usb");
   Expect(session.IsDeviceQuery() && session.VisibleCount() == 1,

@@ -64,7 +64,7 @@ public:
   void ReloadFromConfig(const CoreConfig& config,
                         const std::vector<vinput::dbus::ClientStatus>* cached_statuses = nullptr);
   void SetQuery(std::string query);
-  void UpdateDevices(std::vector<vinput::pulse::DeviceInfo> devices);
+  int UpdateDevices(std::vector<vinput::pulse::DeviceInfo> devices, int focused_index = -1);
   [[nodiscard]] bool IsDeviceQuery() const;
   [[nodiscard]] bool HasDeviceSnapshot() const noexcept { return has_device_snapshot_; }
   void Clear();

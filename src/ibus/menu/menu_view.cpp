@@ -133,10 +133,19 @@ using DeviceQueryContext = std::pair<IBusEngine*, EngineState*>;
 
 gboolean OnDeviceQueryTimeout(gpointer arg) {
   const auto [engine, state] = *static_cast<DeviceQueryContext*>(arg);
+  if (state->menu_mode != MenuMode::Palette) {
+    state->device_query_source = 0;
+    state->device_query.Cancel();
+    return G_SOURCE_REMOVE;
+  }
   if (auto devices = state->device_query.Poll()) {
     state->device_query_source = 0;
-    state->palette.UpdateDevices(std::move(*devices));
-    RebuildPaletteMenuWithFocus(engine, state, -1, nullptr);
+    const int old_focus =
+        state->lookup_table
+            ? static_cast<int>(ibus_lookup_table_get_cursor_pos(state->lookup_table.get()))
+            : -1;
+    const int focus = state->palette.UpdateDevices(std::move(*devices), old_focus);
+    RebuildPaletteMenuWithFocus(engine, state, focus, nullptr);
     return G_SOURCE_REMOVE;
   }
   return G_SOURCE_CONTINUE;
@@ -290,6 +299,7 @@ void OpenResultMenu(IBusEngine* engine, EngineState* state,
   if (state == nullptr) {
     return;
   }
+  CloseMenu(engine, state);
   state->result_candidates = payload.candidates;
   IBusLookupTable* table = EnsureLookupTable(state);
   for (const auto& cand : state->result_candidates) {

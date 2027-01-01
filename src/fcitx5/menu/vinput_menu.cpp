@@ -421,25 +421,29 @@ void VinputEngine::requestDeviceSnapshot() {
     return;
   }
   const std::weak_ptr<bool> token = lifetime_token_;
-  device_query_event_ =
-      instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 50'000, 0,
-                                          [this, token](auto* event, uint64_t) {
-                                            if (token.expired() || !palette_menu_visible_) {
-                                              return false;
-                                            }
-                                            if (auto devices = device_query_.Poll()) {
-                                              palette_session_.UpdateDevices(std::move(*devices));
-                                              rebuildPaletteMenu(palette_menu_ic_);
-                                              return false;
-                                            }
-                                            event->setNextInterval(50'000);
-                                            event->setOneShot();
-                                            return true;
-                                          });
+  device_query_event_ = instance_->eventLoop().addTimeEvent(
+      CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 50'000, 0,
+      [this, token](auto* event, uint64_t) {
+        if (token.expired() || !palette_menu_visible_) {
+          return false;
+        }
+        if (auto devices = device_query_.Poll()) {
+          const auto list = palette_menu_ic_->inputPanel().candidateList();
+          const int old_focus = list != nullptr && list->toBulkCursor() != nullptr
+                                    ? list->toBulkCursor()->globalCursorIndex()
+                                    : -1;
+          const int focus = palette_session_.UpdateDevices(std::move(*devices), old_focus);
+          rebuildPaletteMenu(palette_menu_ic_, focus);
+          return false;
+        }
+        event->setNextInterval(50'000);
+        event->setOneShot();
+        return true;
+      });
   device_query_event_->setOneShot();
 }
 
-void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic) {
+void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic, int focused_index) {
   if (ic == nullptr) {
     return;
   }
@@ -454,6 +458,9 @@ void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic) {
     }
   }
   SelectFirstCandidate(candidate_list.get());
+  if (focused_index >= 0 && focused_index < candidate_list->totalSize()) {
+    candidate_list->setGlobalCursorIndex(focused_index);
+  }
 
   requestDeviceSnapshot();
   SetMenuTitle(ic, palette_session_.MenuTitle(), candidate_list.get());

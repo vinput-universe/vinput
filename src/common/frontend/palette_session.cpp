@@ -473,12 +473,18 @@ bool PaletteSession::IsDeviceQuery() const {
   return parsed.command != nullptr && parsed.command->target == PaletteKind::Device;
 }
 
-void PaletteSession::UpdateDevices(std::vector<vinput::pulse::DeviceInfo> devices) {
+int PaletteSession::UpdateDevices(std::vector<vinput::pulse::DeviceInfo> devices,
+                                  int focused_index) {
+  const auto* focused =
+      focused_index >= 0 ? VisibleItem(static_cast<std::size_t>(focused_index)) : nullptr;
+  const PaletteKind focused_kind = focused != nullptr ? focused->kind : PaletteKind::Device;
+  const std::string focused_id = focused != nullptr ? focused->id : std::string{};
   devices_ = std::move(devices);
   has_device_snapshot_ = true;
   std::erase_if(items_, [](const PaletteItem& item) { return item.kind == PaletteKind::Device; });
   AppendDeviceItems(selected_device_, devices_, has_device_snapshot_, &items_);
   RefreshFilter();
+  return FindVisibleIndex(focused_kind, focused_id);
 }
 
 void PaletteSession::Clear() {
