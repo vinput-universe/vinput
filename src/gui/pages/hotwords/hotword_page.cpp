@@ -142,12 +142,16 @@ void HotwordPage::validateNow() {
   }
 
   const CoreConfig config = ConfigManager::Get().Load();
-  const std::string model_id = CoreConfigView(config).PreferredLocalModel();
-  if (model_id.empty()) {
-    validationLabel_->setText(tr("No local ASR model is selected; hotwords cannot be validated."));
-    validationLabel_->show();
+  const auto* active = CoreConfigView(config).ActiveLocalAsrProvider();
+  if (active == nullptr) {
     return;
   }
+  const auto& local = std::get<LocalAsrProvider>(*active);
+  if (local.hotwordsFile.empty() ||
+      local.hotwordsFile != editFile_->text().trimmed().toStdString() || local.model.empty()) {
+    return;
+  }
+  const std::string& model_id = local.model;
   const ModelManager manager(CoreConfigView::ModelBaseDir().string());
   const auto info = manager.Load(model_id);
   if (!info) {

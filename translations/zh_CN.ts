@@ -848,10 +848,6 @@
         <translation>移除不支持的热词</translation>
     </message>
     <message>
-        <source>No local ASR model is selected; hotwords cannot be validated.</source>
-        <translation>未选择本地 ASR 模型，无法校验热词。</translation>
-    </message>
-    <message>
         <source>Cannot validate because the selected model failed to load: %1</source>
         <translation>无法校验，因为所选模型加载失败：%1</translation>
     </message>
