@@ -18,7 +18,8 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtGlobal>
-#include <algorithm>
+#include <cstddef>
+#include <ranges>
 #include <string>
 #include <variant>
 
@@ -236,12 +237,10 @@ void HotwordPage::onRemoveInvalidClicked() {
   }
 
   QStringList lines = content.split('\n');
-  auto lines_to_remove = invalid_snapshot;
-  std::sort(lines_to_remove.begin(), lines_to_remove.end());
-  for (auto it = lines_to_remove.rbegin(); it != lines_to_remove.rend(); ++it) {
-    if (*it > 0 && *it <= static_cast<std::size_t>(lines.size())) {
-      lines.removeAt(static_cast<qsizetype>(*it - 1));
-    }
+  // Validation emits one issue per line in file order, and the content snapshot
+  // has just been checked. Remove backwards so the remaining indices stay valid.
+  for (const auto line : std::views::reverse(invalid_snapshot)) {
+    lines.removeAt(static_cast<qsizetype>(line - 1));
   }
   textContent_->setPlainText(lines.join("\n"));
   validateNow();
