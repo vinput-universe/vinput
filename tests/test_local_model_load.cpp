@@ -1,5 +1,9 @@
+#include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
@@ -7,7 +11,12 @@
 #include <sstream>
 #include <stdlib.h>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
+#if defined(__linux__)
+#include <sys/inotify.h>
+#endif
 
 #include "common/asr/model_manager.h"
 #include "common/config/core_config.h"
@@ -16,6 +25,7 @@
 #include "common/utils/file_utils.h"
 #include "common/utils/path_utils.h"
 #include "common/utils/scope_guard.h"
+#include "common/utils/unique_fd.h"
 
 #include "daemon/asr/local_asr_model_loader.h"
 
@@ -245,6 +255,29 @@ void TestCliHotwordSuccessWithBrokenModel() {
   Expect(unchanged.has_value() && *unchanged == "word\n", "No model-driven hotword rewrite");
 }
 
+#if defined(__linux__)
+int CountInotifyOpenEvents(int inotify_fd) {
+  alignas(struct inotify_event) char buffer[4096];
+  int count = 0;
+  for (;;) {
+    const ssize_t n = ::read(inotify_fd, buffer, sizeof(buffer));
+    if (n <= 0) {
+      if (n < 0 && errno == EINTR) {
+        continue;
+      }
+      Expect(n == 0 || errno == EAGAIN || errno == EWOULDBLOCK, "Failed to read inotify events");
+      return count;
+    }
+    for (ssize_t offset = 0; offset < n;) {
+      struct inotify_event event{};
+      std::memcpy(&event, buffer + offset, sizeof(event));
+      count += (event.mask & IN_OPEN) != 0 ? 1 : 0;
+      offset += static_cast<ssize_t>(sizeof(event) + event.len);
+    }
+  }
+}
+#endif
+
 void TestDaemonStreamingTokenSnapshot() {
   const LocalModelFixture fixture;
   const CoreConfig config;
@@ -270,10 +303,22 @@ void TestDaemonStreamingTokenSnapshot() {
              .has_value(),
          "Write initial streaming tokens");
 
+#if defined(__linux__)
+  const vinput::file::UniqueFd ifd(::inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
+  Expect(ifd.IsValid(), "Initialize inotify fd");
+  const int wd =
+      ::inotify_add_watch(ifd.Get(), (fixture.dir / "vinput-model.json").c_str(), IN_OPEN);
+  Expect(wd >= 0, "Watch vinput-model.json for single metadata parse");
+#endif
+
   const auto loaded = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
   Expect(loaded.has_value(), "Streaming model load must succeed");
   Expect(loaded->tokens_buf == "<blk> 0\nhello 1\n",
          "Daemon snapshot comes from tokens.txt, not inline tokens_buf");
+#if defined(__linux__)
+  Expect(CountInotifyOpenEvents(ifd.Get()) == 1,
+         "Daemon must parse vinput-model.json only once per context load");
+#endif
 
   // Modifying or deleting tokens.txt on disk must not alter an existing snapshot.
   Expect(vinput::file::AtomicWriteTextFile(fixture.dir / "tokens.txt", "<blk> 0\nworld 1\n")
@@ -295,11 +340,59 @@ void TestDaemonStreamingTokenSnapshot() {
          "Reload failure retains localized provider context");
 }
 
+void TestDaemonStreamingTokenEdgeCases() {
+  const LocalModelFixture fixture;
+  const CoreConfig config;
+  LocalAsrProvider provider;
+  provider.id = "local.fixture";
+  provider.model = fixture.id;
+
+  glz::json_t streaming_meta;
+  Expect(!bool(glz::read_json(streaming_meta, R"({
+    "backend":"sherpa-streaming","runtime":"online","family":"transducer",
+    "model":{"tokens":"tokens.txt","transducer":{"encoder":"model.onnx"}}
+  })")),
+         "Parse streaming metadata for edge-case checks");
+  fixture.WriteMetadata(streaming_meta);
+  const auto tokens_path = fixture.dir / "tokens.txt";
+
+  // Empty tokens.txt must be rejected.
+  Expect(vinput::file::AtomicWriteTextFile(tokens_path, "").has_value(), "Write empty tokens");
+  auto res = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
+  Expect(!res.has_value(), "Daemon must reject empty streaming tokens");
+  Expect(res.error().find("Localized Local ASR") != std::string::npos,
+         "Empty tokens error retains localized provider context");
+
+  // FIFO at tokens.txt must be rejected without blocking.
+  std::filesystem::remove(tokens_path);
+  Expect(::mkfifo(tokens_path.c_str(), 0600) == 0, "Create FIFO at tokens path");
+  res = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
+  Expect(!res.has_value(), "Daemon must reject FIFO at streaming tokens path without blocking");
+  Expect(res.error().find("Localized Local ASR") != std::string::npos,
+         "FIFO rejection retains localized provider context");
+  std::filesystem::remove(tokens_path);
+
+  // Directory at tokens.txt must be rejected.
+  std::filesystem::create_directory(tokens_path);
+  res = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
+  Expect(!res.has_value(), "Daemon must reject directory at streaming tokens path");
+  std::filesystem::remove(tokens_path);
+
+  // Oversized sparse file (> 256 MiB) must be rejected without reading into memory.
+  Expect(vinput::file::AtomicWriteTextFile(tokens_path, "a").has_value(), "Write seed tokens");
+  std::filesystem::resize_file(tokens_path, vinput::asr::kMaxStreamingTokenFileBytes + 1);
+  res = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
+  Expect(!res.has_value(), "Daemon must reject oversized streaming tokens");
+  Expect(res.error().find("exceeds 256 MiB limit") != std::string::npos,
+         "Oversized rejection reports 256 MiB limit");
+}
+
 } // namespace
 
 int main() {
   TestDaemonConsumesLoadedMetadata();
   TestDaemonStreamingTokenSnapshot();
+  TestDaemonStreamingTokenEdgeCases();
   TestCliModelInfoPreservesJsonAndTable();
   TestDaemonAndCliShareValidation();
   TestCliHotwordSuccessWithBrokenModel();

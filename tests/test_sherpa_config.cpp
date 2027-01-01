@@ -1,14 +1,20 @@
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <glaze/json/read.hpp>
+#include <memory>
 #include <sherpa-onnx/c-api/c-api.h>
 #include <string>
 #include <string_view>
 
 #include "common/asr/model_manager.h"
+#include "common/config/core_config_types.h"
 
 #include "daemon/asr/asr_config.h"
 #include "daemon/asr/backends/sherpa_streaming_backend.h"
+#include "daemon/asr/local_asr_model_loader.h"
+#include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/sherpa_config_helpers.h"
 
 namespace {
@@ -16,6 +22,8 @@ namespace {
 using vinput::daemon::asr::ApplyCommonSherpaConfig;
 using vinput::daemon::asr::AsrConfig;
 using vinput::daemon::asr::ConfigureStreamingRecognizerConfig;
+using vinput::daemon::asr::CreateSherpaStreamingBackend;
+using vinput::daemon::asr::LocalAsrModelContext;
 using vinput::daemon::asr::ResetHotwordBiasingConfig;
 using vinput::daemon::asr::SherpaCommonConfigStrings;
 using vinput::daemon::asr::StreamingRecognizerConfigContext;
@@ -150,7 +158,8 @@ void TestStreamingTokenConfig() {
                 {"joiner", "/models/joiner.onnx"}};
   const AsrConfig asr_config;
 
-  const std::string snapshot = "<blk> 0\nhello 1\n";
+  const std::string snapshot =
+      "<blk> 0\nhello 1\nworld 2\nstreaming_snapshot_long_enough_for_heap_allocation 3\n";
   StreamingRecognizerConfigContext ctx;
   SherpaOnnxOnlineRecognizerConfig online = {};
   std::string error;
@@ -162,6 +171,10 @@ void TestStreamingTokenConfig() {
          "Streaming recognizer config must borrow tokens_buf directly");
   Expect(online.model_config.tokens_buf_size == static_cast<int32_t>(snapshot.size()),
          "Streaming recognizer config must set exact tokens_buf_size");
+  Expect(std::string_view(online.model_config.tokens_buf,
+                          static_cast<std::size_t>(online.model_config.tokens_buf_size)) ==
+             snapshot,
+         "Streaming recognizer config must preserve exact snapshot contents");
 
   const std::string empty_snapshot;
   StreamingRecognizerConfigContext missing_ctx;
@@ -175,6 +188,62 @@ void TestStreamingTokenConfig() {
          "Missing snapshot must not fall back to the tokens file path");
 }
 
+void TestStreamingBackendSnapshotOwnershipAndLifetime() {
+  LocalAsrProvider provider;
+  provider.id = "local.streaming";
+
+  std::unique_ptr<vinput::daemon::asr::AsrBackend> backend;
+  {
+    LocalAsrModelContext context;
+    context.info.backend = "sherpa-streaming";
+    context.info.family = "unsupported_family";
+    context.info.supports_hotwords = true;
+    context.info.supports_token_timestamps = true;
+    context.info.files = {{"tokens", "/models/tokens.txt"}};
+    context.tokens_buf =
+        "<blk> 0\nstreaming_heap_token_snapshot_owned_by_backend_beyond_sso_threshold 1\n";
+
+    std::string error;
+    backend = CreateSherpaStreamingBackend(provider, std::move(context), &error);
+    Expect(backend != nullptr && error.empty(),
+           "CreateSherpaStreamingBackend must succeed with moved context");
+    Expect(context.tokens_buf.empty(),
+           "CreateSherpaStreamingBackend must move tokens_buf instead of copying");
+  }
+
+  const auto descriptor = backend->Describe();
+  Expect(descriptor.provider_id == provider.id, "Backend retains provider id");
+  Expect(descriptor.backend_id == "sherpa-streaming", "Backend reports sherpa-streaming id");
+  Expect(descriptor.capabilities.supports_streaming, "Backend reports streaming capability");
+  Expect(descriptor.capabilities.supports_hotwords, "Backend preserves hotwords capability");
+  Expect(descriptor.capabilities.supports_token_timestamps,
+         "Backend preserves token timestamp capability");
+
+  // Even after the original context scope ends, Warmup reaches family validation
+  // (meaning the non-empty moved tokens_buf check passed without falling back to tokens path).
+  std::string warmup_error;
+  Expect(!backend->Warmup(&warmup_error), "Unsupported family fails cleanly during Warmup");
+  Expect(warmup_error.find("unsupported_family") != std::string::npos,
+         "Warmup uses the moved tokens snapshot and reaches family dispatch");
+
+  // Missing snapshot on a transducer model must still fail without falling back to tokens path.
+  LocalAsrModelContext missing_snapshot_context;
+  missing_snapshot_context.info.backend = "sherpa-streaming";
+  missing_snapshot_context.info.family = "transducer";
+  missing_snapshot_context.info.files = {{"tokens", "/models/tokens.txt"},
+                                         {"encoder", "/models/encoder.onnx"},
+                                         {"decoder", "/models/decoder.onnx"},
+                                         {"joiner", "/models/joiner.onnx"}};
+  std::string create_error;
+  auto missing_backend =
+      CreateSherpaStreamingBackend(provider, std::move(missing_snapshot_context), &create_error);
+  Expect(missing_backend != nullptr, "Backend construction stays lazy");
+  Expect(!missing_backend->Warmup(&warmup_error),
+         "Warmup must fail when tokens_buf is empty despite tokens path");
+  Expect(warmup_error.find("streaming tokens snapshot") != std::string::npos,
+         "Warmup refuses to fall back to tokens file path");
+}
+
 } // namespace
 
 int main() {
@@ -183,6 +252,7 @@ int main() {
   TestAcceptedInputFallbacks();
   TestHotwordReset();
   TestStreamingTokenConfig();
+  TestStreamingBackendSnapshotOwnershipAndLifetime();
   std::printf("All test_sherpa_config tests passed!\n");
   return 0;
 }

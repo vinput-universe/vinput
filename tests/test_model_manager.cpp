@@ -1,14 +1,23 @@
 #include <cctype>
+#include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <glaze/json/json_t.hpp>
 #include <ios>
 #include <memory>
 #include <string>
+#include <sys/stat.h>
 #include <system_error>
+#include <unistd.h>
 #include <vector>
+#if defined(__linux__)
+#include <sys/inotify.h>
+#endif
 
 #include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
@@ -21,6 +30,7 @@
 #include "common/utils/expected.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/scope_guard.h"
+#include "common/utils/unique_fd.h"
 
 #include "config.h"
 #include "scoped_xdg_config.h"
@@ -428,6 +438,128 @@ void TestStreamingTokenValidation() {
   const auto empty = manager.Load(id);
   TEST_ASSERT(!empty.has_value());
   TEST_ASSERT(empty.error().find("tokens file is empty") != std::string::npos);
+}
+
+#if defined(__linux__)
+bool DrainInotifyAccess(int inotify_fd) {
+  alignas(struct inotify_event) char buffer[4096];
+  bool saw_access = false;
+  for (;;) {
+    const ssize_t n = ::read(inotify_fd, buffer, sizeof(buffer));
+    if (n <= 0) {
+      if (n < 0 && errno == EINTR) {
+        continue;
+      }
+      TEST_ASSERT(n == 0 || errno == EAGAIN || errno == EWOULDBLOCK);
+      return saw_access;
+    }
+    for (ssize_t offset = 0; offset < n;) {
+      struct inotify_event event{};
+      std::memcpy(&event, buffer + offset, sizeof(event));
+      saw_access = saw_access || (event.mask & IN_ACCESS) != 0;
+      offset += static_cast<ssize_t>(sizeof(event) + event.len);
+    }
+  }
+}
+#endif
+
+void TestStreamingTokenBoundariesAndNonRegular() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "streaming-bounds");
+  const ModelManager manager(temp.path.string());
+  const auto dir = manager.ModelDir(id);
+  const auto tokens_path = dir / "tokens.txt";
+  WriteFile(dir / "vinput-model.json", R"({
+    "backend":"sherpa-streaming","runtime":"online","family":"transducer",
+    "model":{"tokens":"tokens.txt","transducer":{"encoder":"encoder.onnx"}}
+  })");
+
+  // Directory at tokens path must fail without treating it as a token file.
+  fs::remove(tokens_path);
+  fs::create_directory(tokens_path);
+  auto loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("not a regular file") != std::string::npos);
+  fs::remove(tokens_path);
+
+  // FIFO at tokens path must fail immediately without blocking.
+  TEST_ASSERT(::mkfifo(tokens_path.c_str(), 0600) == 0);
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("not a regular file") != std::string::npos);
+  fs::remove(tokens_path);
+
+  // Symlink pointing to a FIFO must also fail immediately without blocking.
+  const auto fifo_target = dir / "real.fifo";
+  TEST_ASSERT(::mkfifo(fifo_target.c_str(), 0600) == 0);
+  fs::create_symlink(fifo_target.filename(), tokens_path);
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("not a regular file") != std::string::npos);
+  fs::remove(tokens_path);
+  fs::remove(fifo_target);
+
+  // Sparse file at exact 256 MiB limit succeeds; 256 MiB + 1 byte fails.
+  WriteFile(tokens_path, "a");
+  fs::resize_file(tokens_path, vinput::asr::kMaxStreamingTokenFileBytes);
+  loaded = manager.Load(id);
+  TEST_ASSERT(loaded.has_value());
+
+  fs::resize_file(tokens_path, vinput::asr::kMaxStreamingTokenFileBytes + 1);
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("exceeds 256 MiB limit") != std::string::npos);
+
+  // Unreadable tokens file must fail inspection when DAC permissions are enforced.
+  WriteFile(tokens_path, "<blk> 0\n");
+  const auto perms = fs::status(tokens_path).permissions();
+  const auto restore_perms = vinput::MakeScopeExit([&]() { fs::permissions(tokens_path, perms); });
+  fs::permissions(tokens_path, fs::perms::none);
+  const vinput::file::UniqueFd probe_fd(::open(tokens_path.c_str(), O_RDONLY | O_NONBLOCK));
+  if (!probe_fd.IsValid()) {
+    loaded = manager.Load(id);
+    TEST_ASSERT(!loaded.has_value());
+    TEST_ASSERT(loaded.error().find("failed to inspect tokens file") != std::string::npos);
+  }
+}
+
+void TestStreamingSelectionSkipsTokenRead() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "no-body-read");
+  const ModelManager manager(temp.path.string());
+  const auto dir = manager.ModelDir(id);
+  const auto tokens_path = dir / "tokens.txt";
+  WriteFile(tokens_path, "<blk> 0\nhello 1\n");
+  WriteFile(dir / "vinput-model.json", R"({
+    "backend":"sherpa-streaming","runtime":"online","family":"transducer",
+    "model":{"tokens":"tokens.txt","transducer":{"encoder":"encoder.onnx"}}
+  })");
+
+#if defined(__linux__)
+  const vinput::file::UniqueFd ifd(::inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
+  TEST_ASSERT(ifd.IsValid());
+  const int wd = ::inotify_add_watch(ifd.Get(), tokens_path.c_str(), IN_ACCESS);
+  TEST_ASSERT(wd >= 0);
+
+  TEST_ASSERT(manager.Load(id).has_value());
+#if VINPUT_ENABLE_LOCAL_ASR
+  CoreConfig config;
+  LocalAsrProvider local;
+  local.id = "local";
+  config.asr.providers = {local};
+  TEST_ASSERT(vinput::asr::ApplySelection(config, id, manager).has_value());
+#endif
+  TEST_ASSERT(!DrainInotifyAccess(ifd.Get()));
+
+  // Positive control: reading 1 byte from tokens.txt must emit IN_ACCESS.
+  const vinput::file::UniqueFd rfd(::open(tokens_path.c_str(), O_RDONLY | O_CLOEXEC));
+  TEST_ASSERT(rfd.IsValid());
+  char byte = 0;
+  TEST_ASSERT(::read(rfd.Get(), &byte, 1) == 1);
+  TEST_ASSERT(DrainInotifyAccess(ifd.Get()));
+#else
+  TEST_ASSERT(manager.Load(id).has_value());
+#endif
 }
 
 void TestOfflineUsesTokenFile() {
@@ -1012,6 +1144,8 @@ int main() {
   TestLoadRejectsInvalidIds();
   TestLoadRejectsMissingStructureAndResources();
   TestStreamingTokenValidation();
+  TestStreamingTokenBoundariesAndNonRegular();
+  TestStreamingSelectionSkipsTokenRead();
   TestOfflineUsesTokenFile();
   TestLoadFilesystemErrors();
   TestLoadPermissionErrors();
