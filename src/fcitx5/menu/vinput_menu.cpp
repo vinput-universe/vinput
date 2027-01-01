@@ -16,7 +16,6 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
-#include <time.h>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -36,6 +35,8 @@ using vinput::frontend::PaletteContinueQuery;
 using vinput::frontend::PaletteDone;
 using vinput::frontend::PaletteError;
 using vinput::frontend::PopLastUtf8Char;
+
+constexpr auto kDeviceQueryClock = 1; // POSIX CLOCK_MONOTONIC
 
 // fcitx::Key::digitSelection() was added in Fcitx5 5.0.20 (Ubuntu 22.04 ships 5.0.14).
 int DigitSelection(const fcitx::Key& key) {
@@ -434,7 +435,7 @@ void VinputEngine::requestDeviceSnapshot() {
   }
   const std::weak_ptr<bool> token = lifetime_token_;
   device_query_event_ = instance_->eventLoop().addTimeEvent(
-      CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 50'000, 0,
+      kDeviceQueryClock, fcitx::now(kDeviceQueryClock) + 50'000, 0,
       [this, token](auto* event, uint64_t) {
         if (token.expired() || !palette_menu_visible_) {
           return false;

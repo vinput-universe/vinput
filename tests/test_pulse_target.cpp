@@ -249,8 +249,11 @@ void TestDeviceQuery() {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
   }
-  TEST_ASSERT(devices.has_value());
-  TEST_ASSERT(devices.value().empty());
+  if (devices.has_value()) {
+    TEST_ASSERT(devices->empty());
+  } else {
+    TEST_ASSERT(false);
+  }
   TEST_ASSERT(query.Start());
   query.Cancel();
   TEST_ASSERT(!query.Poll().has_value());
