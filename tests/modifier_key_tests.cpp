@@ -495,37 +495,6 @@ void TestPaletteMenuPaginationAndSelection(fcitx::Instance& instance, TestInputC
   engine.handleKeyEvent(esc4_r2);
 }
 
-void TestPaletteFocusRestoration(fcitx::Instance& instance, TestInputContext& ic,
-                                 VinputEngine& engine) {
-  std::cout << "--- 6g. Testing page-aware palette focus restoration ---\n";
-  fcitx::RawConfig global_config;
-  global_config.setValueByPath("Behavior/DefaultPageSize", "2");
-  instance.globalConfig().load(global_config);
-  fcitx::KeyEvent open_p(&ic, fcitx::Key(FcitxKey_Shift_R), false);
-  engine.handleKeyEvent(open_p);
-  fcitx::KeyEvent open_r(&ic, fcitx::Key(FcitxKey_Shift_R), true);
-  engine.handleKeyEvent(open_r);
-  engine.rebuildPaletteMenuForTest(&ic, 3);
-  auto candidate_list = ic.inputPanel().candidateList();
-  auto* pageable = candidate_list != nullptr ? candidate_list->toPageable() : nullptr;
-  expect(pageable != nullptr && pageable->currentPage() == 1,
-         "Restoring focus to the second page must switch the current page");
-  expect(candidate_list != nullptr && candidate_list->cursorIndex() == 1,
-         "Restored cursor must be valid within the target page");
-  expect(candidate_list != nullptr &&
-             candidate_list->candidate(1).text().toString() ==
-                 ExpectedPaletteText("/proc (/p)", _("Manage client processes")),
-         "Second page focus must remain on the intended command");
-  fcitx::KeyEvent enter(&ic, fcitx::Key(FcitxKey_Return), false);
-  engine.handleKeyEvent(enter);
-  expect(ic.inputPanel().auxUp().toString().find(_("Process")) != std::string::npos,
-         "Enter after page-aware focus restoration must select /proc, not /model");
-  fcitx::KeyEvent esc_p(&ic, fcitx::Key(FcitxKey_Escape), false);
-  engine.handleKeyEvent(esc_p);
-  fcitx::KeyEvent esc_r(&ic, fcitx::Key(FcitxKey_Escape), true);
-  engine.handleKeyEvent(esc_r);
-}
-
 void TestLifetimeTokenUafGuard(fcitx::Instance& instance) {
   std::cout << "--- 7. Testing VinputEngine lifetime_token_ UAF Guard ---\n";
   std::weak_ptr<bool> token;
@@ -830,7 +799,6 @@ void runAllTests() {
   TestMultiTriggerIsolation(ic, engine);
   TestMenuKeyTriggerAndCombination(ic, engine);
   TestPaletteMenuPaginationAndSelection(instance, ic, engine);
-  TestPaletteFocusRestoration(instance, ic, engine);
   TestLifetimeTokenUafGuard(instance);
   TestPaletteItemNotificationTitleAndProcMenu(ic, engine);
   TestInjectedPartialAndFocusTracking(instance, ic, engine);

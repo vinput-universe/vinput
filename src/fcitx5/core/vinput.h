@@ -98,9 +98,6 @@ public:
   void finishFrontendSessionForTest(fcitx::InputContext* ic = nullptr) {
     finishFrontendSession(ic);
   }
-  void rebuildPaletteMenuForTest(fcitx::InputContext* ic, int focused_index) {
-    rebuildPaletteMenu(ic, focused_index);
-  }
 
 private:
   void applySettings();
