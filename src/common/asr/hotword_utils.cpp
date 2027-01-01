@@ -276,7 +276,7 @@ bool CheckHotwordFileMetadata(const std::filesystem::path& file_path, std::strin
   return true;
 }
 
-bool ValidateLoadedHotwordContent(const std::string& text, const std::string& path,
+bool ValidateLoadedHotwordContent(std::string_view text, const std::string& path,
                                   std::string* error) {
   if (text.size() > kMaxHotwordFileBytes) {
     return SetError(error, "hotwords file exceeds 1 MiB limit: " + path);
@@ -704,6 +704,9 @@ vinput::Expected<HotwordValidationResult> ValidateHotwordContent(const ModelInfo
                                                                  std::string_view content) {
   std::vector<HotwordEntry> entries;
   std::string error;
+  if (!ValidateLoadedHotwordContent(content, "edited hotwords", &error)) {
+    return vinput::UnexpectedError(std::move(error));
+  }
   if (!LoadHotwordEntriesFromContent(content, &entries, &error)) {
     return vinput::UnexpectedError(std::move(error));
   }

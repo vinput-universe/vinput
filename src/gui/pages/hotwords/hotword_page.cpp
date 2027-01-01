@@ -73,6 +73,7 @@ HotwordPage::HotwordPage(QWidget* parent)
   connect(btnBrowse_, &QPushButton::clicked, this, &HotwordPage::onBrowseClicked);
   connect(editFile_, &QLineEdit::editingFinished, this,
           [this]() { loadContent(editFile_->text().trimmed()); });
+  connect(editFile_, &QLineEdit::textChanged, this, &HotwordPage::scheduleValidation);
   connect(&ConfigManager::Get(), &ConfigManager::hotwordsChanged, this,
           &HotwordPage::onConfigHotwordsChanged);
   connect(&ConfigManager::Get(), &ConfigManager::asrChanged, this,
@@ -120,6 +121,10 @@ void HotwordPage::onConfigAsrChanged() {
 }
 
 void HotwordPage::scheduleValidation() {
+  invalid_lines_.clear();
+  btnRemoveInvalid_->hide();
+  validationLabel_->clear();
+  validationLabel_->hide();
   validationTimer_->start();
 }
 
@@ -132,6 +137,7 @@ void HotwordPage::reload() {
 }
 
 void HotwordPage::validateNow() {
+  validationTimer_->stop();
   invalid_lines_.clear();
   btnRemoveInvalid_->hide();
   validationLabel_->hide();
@@ -192,11 +198,16 @@ void HotwordPage::validateNow() {
 }
 
 void HotwordPage::onRemoveInvalidClicked() {
+  validateNow();
   if (invalid_lines_.empty()) {
     return;
   }
+  const QString content = textContent_->toPlainText();
+  const QString path = editFile_->text();
+  const auto invalid_snapshot = invalid_lines_;
+  const auto model_id = CoreConfigView(ConfigManager::Get().Load()).PreferredLocalModel();
   QStringList invalid;
-  for (const std::size_t line : invalid_lines_) {
+  for (const std::size_t line : invalid_snapshot) {
     invalid << QString::number(line);
   }
   const QString message =
@@ -210,9 +221,17 @@ void HotwordPage::onRemoveInvalidClicked() {
     return;
   }
 
-  QStringList lines = textContent_->toPlainText().split('\n');
-  std::sort(invalid_lines_.begin(), invalid_lines_.end());
-  for (auto it = invalid_lines_.rbegin(); it != invalid_lines_.rend(); ++it) {
+  validateNow();
+  if (content != textContent_->toPlainText() || path != editFile_->text() ||
+      invalid_snapshot != invalid_lines_ ||
+      model_id != CoreConfigView(ConfigManager::Get().Load()).PreferredLocalModel()) {
+    return;
+  }
+
+  QStringList lines = content.split('\n');
+  auto lines_to_remove = invalid_snapshot;
+  std::sort(lines_to_remove.begin(), lines_to_remove.end());
+  for (auto it = lines_to_remove.rbegin(); it != lines_to_remove.rend(); ++it) {
     if (*it > 0 && *it <= static_cast<std::size_t>(lines.size())) {
       lines.removeAt(static_cast<qsizetype>(*it - 1));
     }

@@ -637,6 +637,12 @@ void TestHotwordValidationByLine() {
   TEST_ASSERT(prompt.has_value());
   TEST_ASSERT(prompt->issues.empty());
 
+  std::string with_nul = "word";
+  with_nul.push_back('\0');
+  auto invalid_content = ValidateHotwordContent(info, with_nul);
+  TEST_ASSERT(!invalid_content.has_value());
+  TEST_ASSERT(invalid_content.error().find("embedded NUL") != std::string::npos);
+
   info.family = "transducer";
   info.files.clear();
   auto missing = ValidateHotwordContent(info, mixed);

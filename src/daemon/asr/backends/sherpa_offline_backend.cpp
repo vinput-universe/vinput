@@ -171,6 +171,7 @@ void ConfigureHotwordSettings(const ModelInfo& info, const AsrConfig& asr_config
                               RecognizerConfigContext& ctx,
                               SherpaOnnxOfflineRecognizerConfig& config) {
   if (asr_config.hotwords_file.empty()) {
+    ConfigureTransducerHotwords(info, {}, info.File("hotwords_file"), config, ctx);
     return;
   }
   if (!info.supports_hotwords) {
