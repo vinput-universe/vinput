@@ -1,0 +1,6 @@
+# Match src/gui's handling of Qt forwarding headers (LLVM issue #73347).
+# Keep all inherited checks, including include-cleaner for non-Qt headers.
+InheritParentConfig: true
+
+CheckOptions:
+  misc-include-cleaner.IgnoreHeaders: '.*[Qq]t.*'
