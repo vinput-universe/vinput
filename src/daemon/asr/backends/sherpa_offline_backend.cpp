@@ -230,7 +230,7 @@ void ConfigureSenseVoice(const ModelInfo& info, const glz::json_t& family_cfg,
                          const std::string& fallback_lang, RecognizerConfigContext& ctx,
                          SherpaOnnxOfflineRecognizerConfig& config) {
   config.model_config.sense_voice.model = info.File("model").c_str();
-  ctx.cfg_language = JsonString(family_cfg, "language", fallback_lang);
+  ctx.cfg_language = vinput::json::String(family_cfg, "language", fallback_lang);
   config.model_config.sense_voice.language = ctx.cfg_language.c_str();
   config.model_config.sense_voice.use_itn = JsonBool(family_cfg, "use_itn") ? 1 : 0;
 }
@@ -240,8 +240,8 @@ void ConfigureWhisper(const ModelInfo& info, const glz::json_t& family_cfg,
                       SherpaOnnxOfflineRecognizerConfig& config) {
   config.model_config.whisper.encoder = info.File("encoder").c_str();
   config.model_config.whisper.decoder = info.File("decoder").c_str();
-  ctx.cfg_language = JsonString(family_cfg, "language", fallback_lang);
-  ctx.cfg_task = JsonString(family_cfg, "task", "transcribe");
+  ctx.cfg_language = vinput::json::String(family_cfg, "language", fallback_lang);
+  ctx.cfg_task = vinput::json::String(family_cfg, "task", "transcribe");
   config.model_config.whisper.language = ctx.cfg_language.c_str();
   config.model_config.whisper.task = ctx.cfg_task.c_str();
   config.model_config.whisper.tail_paddings = JsonInt(family_cfg, "tail_paddings", -1);
@@ -266,8 +266,8 @@ void ConfigureCanary(const ModelInfo& info, const glz::json_t& family_cfg,
                      RecognizerConfigContext& ctx, SherpaOnnxOfflineRecognizerConfig& config) {
   config.model_config.canary.encoder = info.File("encoder").c_str();
   config.model_config.canary.decoder = info.File("decoder").c_str();
-  ctx.cfg_src_lang = JsonString(family_cfg, "src_lang", fallback_lang);
-  ctx.cfg_tgt_lang = JsonString(family_cfg, "tgt_lang", asr_lang);
+  ctx.cfg_src_lang = vinput::json::String(family_cfg, "src_lang", fallback_lang);
+  ctx.cfg_tgt_lang = vinput::json::String(family_cfg, "tgt_lang", asr_lang);
   config.model_config.canary.src_lang = ctx.cfg_src_lang.c_str();
   config.model_config.canary.tgt_lang = ctx.cfg_tgt_lang.c_str();
   config.model_config.canary.use_pnc = JsonBool(family_cfg, "use_pnc") ? 1 : 0;
@@ -280,15 +280,15 @@ void ConfigureFunasrNano(const glz::json_t& family_cfg, const AsrConfig& asr_con
   config.model_config.funasr_nano.llm = info.File("llm").c_str();
   config.model_config.funasr_nano.embedding = info.File("embedding").c_str();
   config.model_config.funasr_nano.tokenizer = info.File("tokenizer").c_str();
-  ctx.cfg_language = JsonString(family_cfg, "language", asr_config.language);
+  ctx.cfg_language = vinput::json::String(family_cfg, "language", asr_config.language);
   config.model_config.funasr_nano.language = ctx.cfg_language.c_str();
   config.model_config.funasr_nano.itn = JsonBool(family_cfg, "itn") ? 1 : 0;
 
-  ctx.cfg_system_prompt = JsonString(family_cfg, "system_prompt");
+  ctx.cfg_system_prompt = vinput::json::String(family_cfg, "system_prompt");
   if (!ctx.cfg_system_prompt.empty()) {
     config.model_config.funasr_nano.system_prompt = ctx.cfg_system_prompt.c_str();
   }
-  ctx.cfg_user_prompt = JsonString(family_cfg, "user_prompt");
+  ctx.cfg_user_prompt = vinput::json::String(family_cfg, "user_prompt");
   if (!ctx.cfg_user_prompt.empty()) {
     config.model_config.funasr_nano.user_prompt = ctx.cfg_user_prompt.c_str();
   }
@@ -296,7 +296,7 @@ void ConfigureFunasrNano(const glz::json_t& family_cfg, const AsrConfig& asr_con
   const bool provider_hotwords_configured =
       info.supports_hotwords && !asr_config.hotwords_file.empty();
   ctx.cfg_hotwords = provider_hotwords_configured ? ctx.provider_prompt_hotwords
-                                                  : JsonString(family_cfg, "hotwords");
+                                                  : vinput::json::String(family_cfg, "hotwords");
   if (!ctx.cfg_hotwords.empty()) {
     config.model_config.funasr_nano.hotwords = ctx.cfg_hotwords.c_str();
   }
@@ -322,7 +322,7 @@ void ConfigureQwen3Asr(const glz::json_t& family_cfg, const AsrConfig& asr_confi
   const bool provider_hotwords_configured =
       info.supports_hotwords && !asr_config.hotwords_file.empty();
   ctx.cfg_hotwords = provider_hotwords_configured ? ctx.provider_prompt_hotwords
-                                                  : JsonString(family_cfg, "hotwords");
+                                                  : vinput::json::String(family_cfg, "hotwords");
   if (!ctx.cfg_hotwords.empty()) {
     config.model_config.qwen3_asr.hotwords = ctx.cfg_hotwords.c_str();
   }
@@ -749,7 +749,8 @@ private:
     context->recognizer = std::move(*recognizer);
 
     if (asr_config_.vad_enabled && !asr_config_.vad_model_path.empty()) {
-      const std::string vad_provider = JsonString(model_info_.model_config, "provider", "cpu");
+      const std::string vad_provider =
+          vinput::json::String(model_info_.model_config, "provider", "cpu");
       VadTrimParams vad_params;
       vad_params.threshold = asr_config_.vad_threshold;
       vad_params.min_speech_duration = asr_config_.vad_min_speech_duration;

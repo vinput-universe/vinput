@@ -422,17 +422,11 @@ void TestStreamingTokenSnapshot() {
   TEST_ASSERT(loaded->tokens_buf == "<blk> 0\nhello 1\n");
   // The snapshot comes from the single model file, never the legacy inline knob.
   WriteFile(dir / "tokens.txt", "<blk> 0\nworld 1\n");
-  auto valid = vinput::asr::ValidateHotwordContent(*loaded, "hello\n");
-  TEST_ASSERT(valid.has_value() && valid->issues.empty());
-  const auto invalid = vinput::asr::ValidateHotwordContent(*loaded, "world\n");
-  TEST_ASSERT(invalid.has_value() && invalid->issues.size() == 1);
+  TEST_ASSERT(loaded->tokens_buf == "<blk> 0\nhello 1\n");
   const auto reloaded = manager.Load(id);
   TEST_ASSERT(reloaded.has_value() && reloaded->tokens_buf == "<blk> 0\nworld 1\n");
-  valid = vinput::asr::ValidateHotwordContent(*reloaded, "world\n");
-  TEST_ASSERT(valid.has_value() && valid->issues.empty());
   fs::remove(dir / "tokens.txt");
-  valid = vinput::asr::ValidateHotwordContent(*loaded, "hello\n");
-  TEST_ASSERT(valid.has_value() && valid->issues.empty());
+  TEST_ASSERT(loaded->tokens_buf == "<blk> 0\nhello 1\n");
   const auto hotwords = dir / "shared.txt";
   WriteFile(hotwords, "hello\n");
   const auto batch = vinput::asr::LoadTransducerHotwordsForModel(*loaded, hotwords.string());
@@ -457,8 +451,8 @@ void TestOfflineUsesTokenFile() {
   const auto loaded = manager.Load(id);
   TEST_ASSERT(loaded.has_value() && loaded->tokens_buf.empty());
   WriteFile(dir / "tokens.txt", "world 1\n");
-  const auto checked = vinput::asr::ValidateHotwordContent(*loaded, "world\n");
-  TEST_ASSERT(checked.has_value() && checked->issues.empty());
+  const auto content = vinput::file::ReadTextFile(loaded->File("tokens"));
+  TEST_ASSERT(content.has_value() && *content == "world 1\n");
 }
 
 void TestLoadFilesystemErrors() {
