@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common/audio/pulse_raii.h"
+#include "common/audio/pulse_source_collector.h"
 #include "common/utils/string_utils.h"
 
 namespace vinput::pulse {
@@ -47,31 +48,6 @@ void OnServerInfo(pa_context* /*ctx*/, const pa_server_info* info, void* userdat
     auto* snapshot = static_cast<AudioServerSnapshot*>(userdata);
     snapshot->default_source_name.clear();
     snapshot->default_sink_name.clear();
-  }
-}
-
-void OnSourceInfo(pa_context* /*ctx*/, const pa_source_info* info, int eol,
-                  void* userdata) noexcept {
-  if (eol != 0 || info == nullptr || userdata == nullptr || info->name == nullptr) {
-    return;
-  }
-  auto* devices = static_cast<std::vector<DeviceInfo>*>(userdata);
-  try {
-    const std::string name(info->name);
-    if (name.empty()) {
-      return;
-    }
-    const std::string desc = (info->description != nullptr && info->description[0] != '\0')
-                                 ? std::string(info->description)
-                                 : name;
-    devices->push_back(DeviceInfo{
-        .id = info->index,
-        .name = name,
-        .description = desc,
-        .is_sink_monitor = (info->monitor_of_sink != PA_INVALID_INDEX),
-    });
-  } catch (...) {
-    devices->clear();
   }
 }
 
@@ -193,9 +169,12 @@ AudioServerSnapshot QueryAudioServerSnapshot(int timeout_ms, const std::stop_tok
 
   (void)session.RunOperation(
       pa_context_get_server_info(session.Context(), &OnServerInfo, &snapshot), deadline);
-  (void)session.RunOperation(
-      pa_context_get_source_info_list(session.Context(), &OnSourceInfo, &snapshot.sources),
-      deadline);
+  SourceListCollector collector(snapshot);
+  const bool sources_done =
+      session.RunOperation(pa_context_get_source_info_list(
+                               session.Context(), &SourceListCollector::Callback, &collector),
+                           deadline);
+  collector.Finish(sources_done, stop.stop_requested());
 
   std::ranges::sort(snapshot.sources, [](const DeviceInfo& a, const DeviceInfo& b) {
     if (a.is_sink_monitor != b.is_sink_monitor) {

@@ -329,7 +329,8 @@ void TestPaletteDeviceListing() {
   Expect(session.IsDeviceQuery(), "Entering /device requests a device snapshot");
   Expect(!session.HasDeviceSnapshot(), "Entering /device never blocks on introspection");
   Expect(session.VisibleCount() == 2, "Default and configured device are usable before snapshot");
-  const int usb_focus = session.UpdateDevices(SampleDevices(), 1);
+  const int usb_focus =
+      session.UpdateDevices({.sources = SampleDevices(), .sources_complete = true}, 1);
   Expect(usb_focus == 2 && session.VisibleItem(usb_focus)->id == "alsa_input.usb",
          "Snapshot update preserves device focus by ID, not the old index");
   Expect(session.HasDeviceSnapshot(), "Completed device snapshot is retained");
@@ -344,7 +345,7 @@ void TestPaletteDeviceListing() {
   Expect(session.FindVisibleIndex(PaletteKind::Device, "alsa_output.speakers.monitor") == -1,
          "Sink monitor sources are hidden");
   Expect(session.ActiveVisibleIndex() == 2, "Configured microphone is marked active");
-  Expect(session.UpdateDevices(SampleDevices(), 0) == 0,
+  Expect(session.UpdateDevices({.sources = SampleDevices(), .sources_complete = true}, 0) == 0,
          "Updating devices preserves an explicitly focused system-default item");
 
   session.SetQuery("/d usb");
@@ -376,11 +377,26 @@ void TestPaletteDeviceListing() {
   default_cfg.global.captureDevice.clear();
   empty_session.ReloadFromConfig(default_cfg, nullptr);
   empty_session.SetQuery("/device ");
-  empty_session.UpdateDevices({});
+  empty_session.UpdateDevices({.sources_complete = true});
   Expect(empty_session.VisibleCount() == 1 && empty_session.HasDeviceSnapshot(),
-         "Unavailable audio service still lists system default without re-querying");
+         "A successful empty source list still lists system default");
   Expect(empty_session.VisibleItem(0)->id == "default" && empty_session.VisibleItem(0)->active,
          "System default is active for an empty capture device");
+  PaletteSession failed_session;
+  failed_session.ReloadFromConfig(cfg, nullptr);
+  failed_session.SetQuery("/device ");
+  failed_session.UpdateDevices({.sources = SampleDevices()});
+  Expect(!failed_session.HasDeviceSnapshot() && failed_session.VisibleCount() == 2,
+         "Partial or failed source lists preserve default and configured device");
+  Expect(failed_session.VisibleItem(1)->comment.find("offline") == std::string::npos &&
+             failed_session.VisibleItem(1)->comment.find("离线") == std::string::npos,
+         "Unavailable service cannot establish that the selected device is offline");
+  failed_session.UpdateDevices({.sources_complete = true});
+  Expect(failed_session.HasDeviceSnapshot() && failed_session.VisibleCount() == 2,
+         "Successful empty source list establishes absence of configured device");
+  Expect(failed_session.VisibleItem(1)->comment.find("offline") != std::string::npos ||
+             failed_session.VisibleItem(1)->comment.find("离线") != std::string::npos,
+         "Successful empty list marks the configured device offline");
   session.Clear();
   Expect(!session.HasDeviceSnapshot() && !session.IsDeviceQuery(),
          "Closing palette discards device snapshot and query");
@@ -393,7 +409,7 @@ void TestPaletteDeviceTargetNormalization() {
   cfg.global.captureDevice = "  alsa_input.usb  ";
   session.ReloadFromConfig(cfg, nullptr);
   session.SetQuery("/device ");
-  session.UpdateDevices(SampleDevices());
+  session.UpdateDevices({.sources = SampleDevices(), .sources_complete = true});
   Expect(session.VisibleCount() == 3 && session.ActiveVisibleIndex() == 2,
          "Padded configured microphone matches the actual recording target");
   Expect(session.VisibleItem(2)->id == "alsa_input.usb" && session.VisibleItem(2)->active,
@@ -417,7 +433,7 @@ void TestPaletteDeviceSelection() {
   PaletteSession session;
   session.ReloadFromConfig(cfg, nullptr);
   session.SetQuery("/device ");
-  session.UpdateDevices(SampleDevices());
+  session.UpdateDevices({.sources = SampleDevices(), .sources_complete = true});
   const int builtin_index = session.FindVisibleIndex(PaletteKind::Device, "alsa_input.builtin");
   Expect(builtin_index >= 0, "Built-in microphone must be selectable");
   cfg.preview.maxWidth = 73;

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <optional>
 #include <pulse/def.h>
+#include <pulse/introspect.h>
 #include <stdlib.h>
 #include <string>
 #include <string_view>
@@ -11,6 +12,7 @@
 
 #include "common/audio/device_query.h"
 #include "common/audio/pulse_device.h"
+#include "common/audio/pulse_source_collector.h"
 
 namespace {
 
@@ -226,6 +228,7 @@ void TestHermeticEnumerationAndInstantDefault() {
 
   const auto snapshot = vinput::pulse::QueryAudioServerSnapshot(80);
   TEST_ASSERT(!snapshot.connected);
+  TEST_ASSERT(!snapshot.sources_complete);
   TEST_ASSERT(snapshot.sources.empty());
 
   const auto sources = vinput::pulse::EnumerateAudioSources(80);
@@ -236,13 +239,66 @@ void TestHermeticEnumerationAndInstantDefault() {
   TEST_ASSERT(!instant.is_sink_monitor);
 }
 
+void TestSourceListCompletion() {
+  using vinput::pulse::AudioServerSnapshot;
+  using vinput::pulse::SourceListCollector;
+  pa_source_info source{};
+  source.name = "test.microphone";
+  source.monitor_of_sink = PA_INVALID_INDEX;
+  {
+    AudioServerSnapshot snapshot;
+    SourceListCollector collector(snapshot);
+    SourceListCollector::Callback(nullptr, nullptr, 1, &collector);
+    collector.Finish(true, false);
+    TEST_ASSERT(snapshot.sources_complete && snapshot.sources.empty());
+  }
+  {
+    // No server-default callback: a complete source list is independently useful.
+    AudioServerSnapshot snapshot;
+    SourceListCollector collector(snapshot);
+    SourceListCollector::Callback(nullptr, &source, 0, &collector);
+    SourceListCollector::Callback(nullptr, nullptr, 1, &collector);
+    collector.Finish(true, false);
+    TEST_ASSERT(snapshot.sources_complete && snapshot.sources.size() == 1);
+    TEST_ASSERT(snapshot.default_source_name.empty());
+  }
+  {
+    AudioServerSnapshot snapshot;
+    SourceListCollector collector(snapshot);
+    SourceListCollector::Callback(nullptr, &source, 0, &collector);
+    SourceListCollector::Callback(nullptr, nullptr, -1, &collector);
+    SourceListCollector::Callback(nullptr, &source, 0, &collector);
+    SourceListCollector::Callback(nullptr, nullptr, 1, &collector);
+    collector.Finish(true, false);
+    TEST_ASSERT(!snapshot.sources_complete && snapshot.sources.empty());
+  }
+  for (const bool cancelled : {false, true}) {
+    AudioServerSnapshot snapshot;
+    SourceListCollector collector(snapshot);
+    SourceListCollector::Callback(nullptr, &source, 0, &collector);
+    SourceListCollector::Callback(nullptr, nullptr, 1, &collector);
+    // A timeout or a cancellation invalidates even an observed positive eol.
+    collector.Finish(cancelled, cancelled);
+    TEST_ASSERT(!snapshot.sources_complete && snapshot.sources.empty());
+  }
+  {
+    AudioServerSnapshot snapshot;
+    SourceListCollector collector(snapshot);
+    SourceListCollector::Callback(nullptr, nullptr, 0, &collector);
+    SourceListCollector::Callback(nullptr, &source, 0, &collector);
+    SourceListCollector::Callback(nullptr, nullptr, 1, &collector);
+    collector.Finish(true, false);
+    TEST_ASSERT(!snapshot.sources_complete && snapshot.sources.empty());
+  }
+}
+
 void TestDeviceQuery() {
   const ScopedEnvVar pulse_server("PULSE_SERVER", "unix:/tmp/vinput_test_missing_pulse.sock");
   vinput::pulse::DeviceQuery query;
   TEST_ASSERT(!query.Poll().has_value());
   TEST_ASSERT(query.Start());
   TEST_ASSERT(!query.Start());
-  std::optional<std::vector<vinput::pulse::DeviceInfo>> devices;
+  std::optional<vinput::pulse::AudioServerSnapshot> devices;
   for (int i = 0; i < 200 && !devices; ++i) {
     devices = query.Poll();
     if (!devices) {
@@ -250,10 +306,14 @@ void TestDeviceQuery() {
     }
   }
   if (devices.has_value()) {
-    TEST_ASSERT(devices->empty());
+    TEST_ASSERT(devices->sources.empty());
+    TEST_ASSERT(!devices->sources_complete);
   } else {
     TEST_ASSERT(false);
   }
+  TEST_ASSERT(query.Start());
+  query.Cancel();
+  TEST_ASSERT(!query.Poll().has_value());
   TEST_ASSERT(query.Start());
   query.Cancel();
   TEST_ASSERT(!query.Poll().has_value());
@@ -267,6 +327,7 @@ int main() {
   TestDefaultSourceResolution();
   TestFormatConnectionError();
   TestHermeticEnumerationAndInstantDefault();
+  TestSourceListCompletion();
   TestDeviceQuery();
   std::printf("All pulse capture target tests passed!\n");
   return 0;
