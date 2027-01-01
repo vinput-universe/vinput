@@ -210,7 +210,7 @@ void TestCliHotwordSuccessWithBrokenModel() {
   config.asr.activeProvider = provider.id;
   Expect(SaveCoreConfig(config), "Configure a local provider with a broken model");
 
-  std::ostringstream output;
+  const std::ostringstream output;
   std::ostringstream errors;
   auto* old_output = std::cout.rdbuf(output.rdbuf());
   auto* old_errors = std::cerr.rdbuf(errors.rdbuf());
