@@ -169,6 +169,18 @@ bool IsPrintableMenuInput(const fcitx::Key& key) {
   return std::ranges::all_of(utf8, [](unsigned char ch) { return ch >= 0x20 && ch != 0x7f; });
 }
 
+int CandidateListFocusIndex(const fcitx::CandidateList* list, int page_size) {
+  if (list == nullptr || list->empty()) {
+    return -1;
+  }
+  int page = 0;
+  if (const auto* pageable = list->toPageable();
+      pageable != nullptr && pageable->currentPage() >= 0) {
+    page = pageable->currentPage();
+  }
+  return page * page_size + std::max(list->cursorIndex(), 0);
+}
+
 void SelectFirstCandidate(fcitx::CommonCandidateList* candidate_list) {
   if (candidate_list == nullptr || candidate_list->totalSize() <= 0) {
     return;
@@ -429,9 +441,8 @@ void VinputEngine::requestDeviceSnapshot() {
         }
         if (auto devices = device_query_.Poll()) {
           const auto list = palette_menu_ic_->inputPanel().candidateList();
-          const int old_focus = list != nullptr && list->toBulkCursor() != nullptr
-                                    ? list->toBulkCursor()->globalCursorIndex()
-                                    : -1;
+          const int old_focus =
+              CandidateListFocusIndex(list.get(), instance_->globalConfig().defaultPageSize());
           const int focus = palette_session_.UpdateDevices(std::move(*devices), old_focus);
           rebuildPaletteMenu(palette_menu_ic_, focus);
           return false;

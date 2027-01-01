@@ -2,9 +2,14 @@
 
 #include <chrono>
 #include <exception>
+#include <future>
+#include <optional>
 #include <stop_token>
 #include <system_error>
 #include <utility>
+#include <vector>
+
+#include "common/audio/pulse_device.h"
 
 namespace vinput::pulse {
 
@@ -38,7 +43,7 @@ std::optional<std::vector<DeviceInfo>> DeviceQuery::Poll() {
   try {
     devices = result_.get();
   } catch (const std::exception&) {
-    // Unavailable introspection still leaves the palette's system-default choice usable.
+    devices.clear();
   }
   return devices;
 }

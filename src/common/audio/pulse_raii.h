@@ -266,7 +266,7 @@ private:
 // Bounded-timeout synchronous PulseAudio control session for introspection and volume queries.
 class PulseSyncSession {
 public:
-  explicit PulseSyncSession(std::stop_token stop = {}) : stop_(stop) {}
+  explicit PulseSyncSession(const std::stop_token& stop = {}) : stop_(stop) {}
   ~PulseSyncSession() {
     ctx_.Reset();
     loop_.Reset();

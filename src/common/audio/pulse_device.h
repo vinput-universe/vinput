@@ -43,7 +43,8 @@ ResolvedCaptureTarget ResolveCaptureTarget(std::string_view target,
 std::string FormatConnectionError(int pa_err);
 
 // Queries server default source/sink and enumerates all available audio sources (mics + monitors).
-AudioServerSnapshot QueryAudioServerSnapshot(int timeout_ms = 1500, std::stop_token stop = {});
+AudioServerSnapshot QueryAudioServerSnapshot(int timeout_ms = 1500,
+                                             const std::stop_token& stop = {});
 
 // Convenience wrapper returning QueryAudioServerSnapshot().sources.
 std::vector<DeviceInfo> EnumerateAudioSources(int timeout_ms = 1500);
