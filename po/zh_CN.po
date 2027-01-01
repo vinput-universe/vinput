@@ -1456,6 +1456,43 @@ msgstr "适配器 '%s' 未引用可编辑的脚本文件。"
 msgid "Edit an LLM adapter script"
 msgstr "编辑 LLM 适配器脚本"
 
+#: src/common/frontend/palette_session.cpp
+msgid "Recording Device"
+msgstr "录音设备"
+
+#: src/common/frontend/palette_session.cpp
+msgid "Switch recording device"
+msgstr "切换录音设备"
+
+#: src/common/frontend/palette_session.cpp
+msgid "System default"
+msgstr "跟随系统默认"
+
+#: src/common/frontend/palette_session.cpp
+msgid "Device"
+msgstr "设备"
+
+#: src/common/frontend/palette_session.cpp
+msgid "Device *"
+msgstr "设备 *"
+
+#: src/common/frontend/palette_session.cpp
+msgid "Device (offline)"
+msgstr "设备（离线）"
+
+#: src/common/frontend/palette_session.cpp
+msgid "Device (offline) *"
+msgstr "设备（离线） *"
+
+#: src/common/frontend/palette_session.cpp
+msgid "Failed to save device config."
+msgstr "保存录音设备配置失败。"
+
+#: src/common/frontend/palette_session.cpp
+#, c-format
+msgid "Recording device set to '%s'."
+msgstr "录音设备已设置为 '%s'。"
+
 #: src/fcitx5/menu/vinput_menu.cpp
 msgid "Process"
 msgstr "进程"

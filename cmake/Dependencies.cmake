@@ -10,7 +10,15 @@ find_package(Threads REQUIRED)
 if (VINPUT_BUILD_CORE)
   find_package(LibArchive REQUIRED)
   find_package(CURL REQUIRED)
-  # Import PulseAudio client library via pkg-config
+endif ()
+
+if (VINPUT_BUILD_CORE
+    OR VINPUT_BUILD_FCITX5_ADDON
+    OR VINPUT_BUILD_FCITX4_ADDON
+    OR VINPUT_BUILD_IBUS_FRONTEND
+    OR BUILD_TESTING
+)
+  # Frontend palettes enumerate input devices; core, CLI, GUI, and daemon also use libpulse.
   pkg_check_modules(PULSEAUDIO REQUIRED IMPORTED_TARGET libpulse)
 endif ()
 

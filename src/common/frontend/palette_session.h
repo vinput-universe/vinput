@@ -19,6 +19,13 @@ enum class PaletteKind : std::uint8_t {
   Scene,
   CommandModel,
   Process,
+  Device,
+};
+
+struct PaletteDevice {
+  std::string id;
+  std::string label;
+  bool is_sink_monitor{false};
 };
 
 struct PaletteItem {
@@ -58,6 +65,9 @@ struct PaletteBackendOps {
 
 class PaletteSession {
 public:
+  PaletteSession();
+  explicit PaletteSession(std::function<std::vector<PaletteDevice>()> enumerate_devices);
+
   void Reload(const std::vector<vinput::dbus::ClientStatus>* cached_statuses = nullptr);
   void ReloadFromConfig(const CoreConfig& config,
                         const std::vector<vinput::dbus::ClientStatus>* cached_statuses = nullptr);
@@ -74,8 +84,12 @@ public:
                                                     const PaletteBackendOps& ops) const;
 
 private:
+  void EnsureDeviceItems();
   void RefreshFilter();
 
+  std::function<std::vector<PaletteDevice>()> enumerate_devices_;
+  std::string selected_device_;
+  bool device_items_loaded_{false};
   std::vector<PaletteItem> items_;
   std::vector<std::size_t> filtered_indices_;
   std::string query_;
