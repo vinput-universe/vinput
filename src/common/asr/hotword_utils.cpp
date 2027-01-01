@@ -461,7 +461,8 @@ constexpr bool RequiresBpeVocabulary(std::string_view unit) noexcept {
 bool ValidateTransducerBpeAsset(const ModelInfo& info, std::string_view modeling_unit,
                                 std::string* error) {
   const std::string bpe_vocab = info.File("bpe_vocab");
-  if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab)) {
+  std::error_code ec;
+  if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab, ec)) {
     return SetError(error,
                     "modeling_unit '" + std::string(modeling_unit) + "' requires model.bpe_vocab");
   }
@@ -764,7 +765,8 @@ vinput::Expected<void> CheckTransducerEntries(const ModelInfo& info,
   }
 
   const std::string bpe_vocab = info.File("bpe_vocab");
-  if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab)) {
+  std::error_code ec;
+  if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab, ec)) {
     return vinput::UnexpectedError("modeling_unit 'bpe' requires model.bpe_vocab");
   }
   auto vocab_res = vinput::asr::LoadBpeVocabIndex(bpe_vocab);

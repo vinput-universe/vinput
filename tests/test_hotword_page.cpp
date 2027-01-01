@@ -103,6 +103,14 @@ void TestLocalOnlyValidation() {
   path->setText(QString::fromStdString(local.hotwordsFile));
   WaitForValidation();
   Expect(!label->isHidden(), "Restoring the active file rechecks it");
+  const auto metadata = model_dir / "vinput-model.json";
+  std::filesystem::remove(metadata);
+  std::filesystem::create_symlink(metadata.filename(), metadata);
+  editor->setPlainText(QStringLiteral("unknown\n"));
+  WaitForValidation();
+  Expect(!label->isHidden() && remove->isHidden(), "Model-load failure is a non-removable hint");
+  Expect(label->text().contains(QStringLiteral("failed to inspect model path")),
+         "A filesystem failure becomes a diagnostic instead of escaping the callback");
   config.asr.activeProvider = cloud.id;
   Expect(settings.Save(config), "Switch back to cloud ASR");
   Expect(label->isHidden() && remove->isHidden(), "Cloud model change clears local hints");

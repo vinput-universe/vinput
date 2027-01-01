@@ -7,6 +7,7 @@
 #include <ios>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "common/asr/model_manager.h"
@@ -401,6 +402,52 @@ void TestLoadRejectsMissingStructureAndResources() {
   loaded = manager.Load(id);
   TEST_ASSERT(!loaded.has_value());
   TEST_ASSERT(loaded.error().find("model directory does not exist") != std::string::npos);
+}
+
+void TestLoadFilesystemErrors() {
+  const TempBaseDir temp;
+  const ModelManager manager(temp.path.string());
+  fs::create_directories(temp.path / "sherpa");
+  const auto loop_dir = temp.path / "sherpa" / "loop";
+  fs::create_directory_symlink(loop_dir.filename(), loop_dir);
+  auto loaded = manager.Load("model.sherpa.loop");
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("failed to inspect model path") != std::string::npos);
+  TEST_ASSERT(loaded.error().find(loop_dir.string()) != std::string::npos);
+
+  const auto id = CreateValidModel(temp.path, "sherpa", "fixture");
+  const auto metadata = manager.ModelDir(id) / "vinput-model.json";
+  fs::remove(metadata);
+  fs::create_symlink(metadata.filename(), metadata);
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("failed to inspect model path") != std::string::npos);
+  TEST_ASSERT(loaded.error().find(metadata.string()) != std::string::npos);
+  fs::remove(metadata);
+  fs::create_symlink("missing.json", metadata);
+  loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("vinput-model.json not found") != std::string::npos);
+}
+
+void TestLoadPermissionErrors() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "denied");
+  const ModelManager manager(temp.path.string());
+  const auto engine = temp.path / "sherpa";
+  const auto permissions = fs::status(engine).permissions();
+  const auto restore_permissions =
+      vinput::MakeScopeExit([&]() { fs::permissions(engine, permissions); });
+  fs::permissions(engine, fs::perms::none);
+  std::error_code ec;
+  (void)fs::status(manager.ModelDir(id), ec);
+  if (!ec) {
+    std::printf("Skipping denied-search test: process bypasses directory permissions.\n");
+    return;
+  }
+  const auto loaded = manager.Load(id);
+  TEST_ASSERT(!loaded.has_value());
+  TEST_ASSERT(loaded.error().find("failed to inspect model path") != std::string::npos);
 }
 
 void TestListModelsAndListDetailed() {
@@ -920,6 +967,8 @@ int main() {
   TestLoadById();
   TestLoadRejectsInvalidIds();
   TestLoadRejectsMissingStructureAndResources();
+  TestLoadFilesystemErrors();
+  TestLoadPermissionErrors();
   TestListModelsAndListDetailed();
   TestSupportsTokenTimestampsMetadata();
   TestSharedModelMetadataBehavior();

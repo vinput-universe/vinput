@@ -256,17 +256,37 @@ vinput::Expected<ModelInfo> ParseModelJson(const fs::path& dir, const fs::path& 
   return info;
 }
 
-// Check that at least one model/encoder file exists
-bool HasModelFiles(const ModelInfo& info) {
-  return std::ranges::any_of(info.files, [](const auto& pair) {
-    const auto& [key, path] = pair;
-    if (key == "tokens" || key == "tokenizer" || key == "bpe_vocab" || key == "bpe_model" ||
-        key == "hotwords_file" || key == "lm" || key == "rule_fsts" || key == "rule_fars" ||
-        key == "graph" || key == "hr_lexicon" || key == "hr_rule_fsts") {
-      return false;
+vinput::Expected<fs::file_status> InspectModelPath(const fs::path& path) {
+  std::error_code ec;
+  const auto status = fs::status(path, ec);
+  if (ec && status.type() != fs::file_type::not_found) {
+    return vinput::UnexpectedError("failed to inspect model path '" + path.string() +
+                                   "': " + ec.message());
+  }
+  return status;
+}
+
+// Check that at least one model/encoder file exists.
+vinput::Expected<void> CheckModelFiles(const ModelInfo& info) {
+  constexpr std::string_view kAuxiliaryFiles[] = {
+      "tokens",    "tokenizer", "bpe_vocab", "bpe_model",  "hotwords_file", "lm",
+      "rule_fsts", "rule_fars", "graph",     "hr_lexicon", "hr_rule_fsts"};
+  for (const auto& [key, path] : info.files) {
+    if (std::ranges::find(kAuxiliaryFiles, key) != std::end(kAuxiliaryFiles)) {
+      continue;
     }
-    return !path.empty() && fs::exists(path);
-  });
+    if (path.empty()) {
+      continue;
+    }
+    const auto status = InspectModelPath(path);
+    if (!status) {
+      return vinput::UnexpectedError(status.error());
+    }
+    if (fs::exists(*status)) {
+      return {};
+    }
+  }
+  return vinput::UnexpectedError("no model/encoder files found in model directory");
 }
 
 } // namespace
@@ -395,12 +415,20 @@ vinput::Expected<ModelInfo> ModelManager::Load(const std::string& model_id) cons
     return vinput::UnexpectedError("invalid model id: " + model_id);
   }
 
-  if (!fs::exists(dir) || !fs::is_directory(dir)) {
+  const auto dir_status = InspectModelPath(dir);
+  if (!dir_status) {
+    return vinput::UnexpectedError(dir_status.error());
+  }
+  if (!fs::is_directory(*dir_status)) {
     return vinput::UnexpectedError("model directory does not exist: " + dir.string());
   }
 
   const auto json_path = dir / "vinput-model.json";
-  if (!fs::exists(json_path) || !fs::is_regular_file(json_path)) {
+  const auto json_status = InspectModelPath(json_path);
+  if (!json_status) {
+    return vinput::UnexpectedError(json_status.error());
+  }
+  if (!fs::is_regular_file(*json_status)) {
     return vinput::UnexpectedError("vinput-model.json not found in " + dir.string());
   }
 
@@ -427,12 +455,17 @@ vinput::Expected<ModelInfo> ModelManager::Load(const std::string& model_id) cons
     return vinput::UnexpectedError("vinput-model.json missing required field: model." +
                                    text_asset_key);
   }
-  if (!fs::exists(text_asset_path)) {
+  const auto text_asset_status = InspectModelPath(text_asset_path);
+  if (!text_asset_status) {
+    return vinput::UnexpectedError(text_asset_status.error());
+  }
+  if (!fs::exists(*text_asset_status)) {
     return vinput::UnexpectedError(text_asset_key + " file not found: " + text_asset_path);
   }
 
-  if (!HasModelFiles(info)) {
-    return vinput::UnexpectedError("no model/encoder files found in model directory");
+  const auto model_files = CheckModelFiles(info);
+  if (!model_files) {
+    return vinput::UnexpectedError(model_files.error());
   }
 
   return info_result;

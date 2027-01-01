@@ -5,10 +5,12 @@
 #include <glaze/json/read.hpp>
 #include <iostream>
 #include <sstream>
+#include <stdlib.h>
 #include <string>
 #include <vector>
 
 #include "common/asr/model_manager.h"
+#include "common/config/core_config.h"
 #include "common/config/core_config_types.h"
 #include "common/json/json_access.h"
 #include "common/utils/file_utils.h"
@@ -178,12 +180,63 @@ void TestDaemonAndCliShareValidation() {
   }
 }
 
+void TestCliHotwordSuccessWithBrokenModel() {
+  const LocalModelFixture fixture;
+  const auto metadata = fixture.dir / "vinput-model.json";
+  std::filesystem::remove(metadata);
+  std::filesystem::create_symlink(metadata.filename(), metadata);
+  const auto hotwords = fixture.dir / "shared.txt";
+  Expect(vinput::file::AtomicWriteTextFile(hotwords, "word\n").has_value(), "Write shared words");
+  LocalAsrProvider provider;
+  provider.id = "local.fixture";
+  provider.model = fixture.id;
+  CoreConfig config = LoadCoreConfig();
+  config.asr.providers = {provider};
+  config.asr.activeProvider = provider.id;
+  Expect(SaveCoreConfig(config), "Configure a local provider with a broken model");
+
+  std::ostringstream output;
+  std::ostringstream errors;
+  auto* old_output = std::cout.rdbuf(output.rdbuf());
+  auto* old_errors = std::cerr.rdbuf(errors.rdbuf());
+  const auto restore_streams = vinput::MakeScopeExit([&]() {
+    std::cout.rdbuf(old_output);
+    std::cerr.rdbuf(old_errors);
+  });
+  const CliContext cli_context;
+  const auto formatter = CreateFormatter(cli_context);
+  Expect(RunAsrConfigSetHotword(hotwords.string(), *formatter, cli_context) == 0,
+         "Model validation must not change a successful set exit status");
+  Expect(errors.str().find("failed to inspect model path") != std::string::npos,
+         "CLI set reports the model-load diagnostic");
+
+  const char* visual = std::getenv("VISUAL");
+  const bool had_visual = visual != nullptr;
+  const std::string previous_visual = had_visual ? visual : "";
+  const auto restore_visual = vinput::MakeScopeExit([&]() {
+    if (had_visual) {
+      setenv("VISUAL", previous_visual.c_str(), 1);
+    } else {
+      unsetenv("VISUAL");
+    }
+  });
+  setenv("VISUAL", "true", 1);
+  errors.str("");
+  Expect(RunAsrConfigEditHotword(*formatter, cli_context) == 0,
+         "Model validation must not change a successful editor exit status");
+  Expect(errors.str().find("failed to inspect model path") != std::string::npos,
+         "CLI edit reports the model-load diagnostic");
+  const auto unchanged = vinput::file::ReadTextFile(hotwords);
+  Expect(unchanged.has_value() && *unchanged == "word\n", "Validation does not rewrite hotwords");
+}
+
 } // namespace
 
 int main() {
   TestDaemonConsumesLoadedMetadata();
   TestCliModelInfoPreservesJsonAndTable();
   TestDaemonAndCliShareValidation();
+  TestCliHotwordSuccessWithBrokenModel();
   std::cout << "All local model loading tests passed.\n";
   return 0;
 }

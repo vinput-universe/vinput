@@ -722,6 +722,36 @@ void TestCjkcharHotwordValidation() {
   TEST_ASSERT(checked->issues[0].reason.find("missing model.tokens") != std::string::npos);
 }
 
+void TestHotwordAssetFilesystemErrors() {
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+  const auto vocab = temp_dir->Path() / "loop.vocab";
+  std::filesystem::create_symlink(vocab.filename(), vocab);
+  const auto hotwords = temp_dir->Path() / "shared.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, "hello\n").has_value());
+  ModelInfo info;
+  info.family = "transducer";
+  info.supports_hotwords = true;
+  info.files["bpe_vocab"] = vocab.string();
+  for (const auto* unit : {"bpe", "bbpe", "cjkchar+bpe"}) {
+    info.model_config["modeling_unit"] = unit;
+    const auto checked = ValidateHotwordContent(info, "hello\n");
+    TEST_ASSERT(checked.has_value());
+    TEST_ASSERT(checked->issues.size() == 1);
+    TEST_ASSERT(checked->issues[0].line == 0);
+    const auto loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
+    TEST_ASSERT(!loaded.has_value());
+    std::string error;
+    TEST_ASSERT(!ValidateTransducerHotwordAssets(info, &error));
+    TEST_ASSERT(!error.empty());
+  }
+  info.model_config["modeling_unit"] = "cjkchar";
+  info.files["tokens"] = vocab.string();
+  const auto checked = ValidateHotwordContent(info, "hello\n");
+  TEST_ASSERT(checked.has_value());
+  TEST_ASSERT(checked->issues[0].reason.find("cannot validate") != std::string::npos);
+}
+
 void TestUnvalidatedHotwordUnits() {
   auto temp_dir = vinput::file::ScopedTempDir::Create();
   TEST_ASSERT(temp_dir != nullptr);
@@ -762,6 +792,7 @@ int main() {
   TestBpeHotwordShorterTiePreservesValidWord();
   TestHotwordValidationByLine();
   TestCjkcharHotwordValidation();
+  TestHotwordAssetFilesystemErrors();
   TestUnvalidatedHotwordUnits();
 
   std::printf("All test_hotword_utils tests passed!\n");
