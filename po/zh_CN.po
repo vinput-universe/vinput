@@ -2086,3 +2086,27 @@ msgstr "模型家族 '%s' 在 sherpa-onnx 中未提供流式 ASR 热词；识别
 #: src/common/asr/hotword_utils.cpp
 msgid "model family '%s' does not support hotwords; recognition will continue without them"
 msgstr "模型家族 '%s' 不支持热词；识别将在不启用热词的情况下继续"
+
+#: src/cli/config/asr_actions.cpp
+msgid "Cannot validate hotwords because the selected model failed to load: %s"
+msgstr "无法校验热词，因为所选模型加载失败：%s"
+
+#: src/cli/config/asr_actions.cpp
+msgid "Hotword check passed for model '%s'."
+msgstr "热词检查通过（模型 '%s'）。"
+
+#: src/cli/config/asr_actions.cpp
+msgid "Hotword file check failed: %s"
+msgstr "热词文件检查失败：%s"
+
+#: src/cli/config/asr_actions.cpp
+msgid "Line %zu: '%s' - %s"
+msgstr "第 %zu 行：'%s' - %s"
+
+#: src/cli/config/asr_actions.cpp
+msgid "No local ASR model is selected; hotwords were not validated."
+msgstr "未选择本地 ASR 模型，未校验热词。"
+
+#: src/cli/config/asr_actions.cpp
+msgid "The hotword file is shared by local models/providers and was not modified."
+msgstr "热词文件由本地模型或提供方共享，未修改该文件。"

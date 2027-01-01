@@ -23,6 +23,7 @@
 
 #include "config.h"
 #if VINPUT_ENABLE_LOCAL_ASR
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/registry/registry_models.h"
 #include "common/utils/download_progress.h"
@@ -157,6 +158,43 @@ std::optional<ModelInfo> LoadModelOrReport(const ModelManager& manager, const st
     return std::nullopt;
   }
   return std::move(*loaded);
+}
+
+void ValidateHotwordsForCurrentModel(const std::string& model_id, const std::string& path,
+                                     Formatter& fmt) {
+  if (path.empty()) {
+    return;
+  }
+  if (model_id.empty()) {
+    fmt.PrintWarning(_("No local ASR model is selected; hotwords were not validated."));
+    return;
+  }
+  const ModelManager manager(CoreConfigView::ModelBaseDir().string());
+  const auto info = manager.Load(model_id);
+  if (!info) {
+    fmt.PrintWarning(fmt::sprintf(_("Cannot validate hotwords because the selected model failed "
+                                    "to load: %s"),
+                                  info.error()));
+    return;
+  }
+  const auto result = vinput::asr::ValidateHotwordFile(*info, path);
+  if (!result) {
+    fmt.PrintWarning(fmt::sprintf(_("Hotword file check failed: %s"), result.error()));
+    return;
+  }
+  if (result->issues.empty()) {
+    fmt.PrintInfo(fmt::sprintf(_("Hotword check passed for model '%s'."), model_id));
+    return;
+  }
+  for (const auto& issue : result->issues) {
+    if (issue.line > 0) {
+      fmt.PrintWarning(
+          fmt::sprintf(_("Line %zu: '%s' - %s"), issue.line, issue.text, issue.reason));
+    } else {
+      fmt.PrintWarning(issue.reason);
+    }
+  }
+  fmt.PrintWarning(_("The hotword file is shared by local models/providers and was not modified."));
 }
 #endif
 
@@ -933,6 +971,7 @@ int RunAsrConfigSetHotword(const std::string& path, Formatter& fmt, const CliCon
     return 1;
   }
   fmt.PrintSuccess(_("Hotwords file path saved."));
+  ValidateHotwordsForCurrentModel(provider->model, provider->hotwordsFile, fmt);
   return 0;
 }
 
@@ -968,6 +1007,7 @@ int RunAsrConfigEditHotword(Formatter& fmt, const CliContext& ctx) {
     return result;
   }
   fmt.PrintSuccess(_("Hotwords file updated."));
+  ValidateHotwordsForCurrentModel(provider->model, hotwordPath, fmt);
   return 0;
 }
 #endif
