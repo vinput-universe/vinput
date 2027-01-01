@@ -221,9 +221,9 @@ void TestCliHotwordSuccessWithBrokenModel() {
   const CliContext cli_context;
   const auto formatter = CreateFormatter(cli_context);
   Expect(RunAsrConfigSetHotword(hotwords.string(), *formatter, cli_context) == 0,
-         "Model validation must not change a successful set exit status");
-  Expect(errors.str().find("failed to inspect model path") != std::string::npos,
-         "CLI set reports the model-load diagnostic");
+         "A successful set must not depend on model inspection");
+  Expect(errors.str().find("failed to inspect model path") == std::string::npos,
+         "CLI set does not inspect model metadata");
 
   const char* visual = std::getenv("VISUAL");
   const bool had_visual = visual != nullptr;
@@ -238,11 +238,11 @@ void TestCliHotwordSuccessWithBrokenModel() {
   setenv("VISUAL", "true", 1);
   errors.str("");
   Expect(RunAsrConfigEditHotword(*formatter, cli_context) == 0,
-         "Model validation must not change a successful editor exit status");
-  Expect(errors.str().find("failed to inspect model path") != std::string::npos,
-         "CLI edit reports the model-load diagnostic");
+         "A successful editor must not depend on model inspection");
+  Expect(errors.str().find("failed to inspect model path") == std::string::npos,
+         "CLI edit does not inspect model metadata");
   const auto unchanged = vinput::file::ReadTextFile(hotwords);
-  Expect(unchanged.has_value() && *unchanged == "word\n", "Validation does not rewrite hotwords");
+  Expect(unchanged.has_value() && *unchanged == "word\n", "No model-driven hotword rewrite");
 }
 
 } // namespace

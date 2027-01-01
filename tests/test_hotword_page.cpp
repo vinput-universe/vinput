@@ -1,11 +1,9 @@
 #include <QApplication>
-#include <QEventLoop>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QString>
 #include <QTextEdit>
-#include <QTimer>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -29,35 +27,17 @@ void Expect(bool condition, const char* message) {
   }
 }
 
-void WaitForValidation() {
-  QEventLoop loop;
-  QTimer::singleShot(450, &loop, &QEventLoop::quit);
-  loop.exec();
-}
-
-void TestLocalOnlyValidation() {
+void TestEditingDoesNotInspectModel() {
   const vinput::test::ScopedXdgConfigDir config_dir("vinput_hotword_page_config");
   const vinput::test::ScopedXdgConfigDir data_dir("vinput_hotword_page_data", "XDG_DATA_HOME");
   const auto model_dir = vinput::path::DefaultModelBaseDir() / "sherpa" / "fixture";
   std::filesystem::create_directories(model_dir);
-  for (const char* name : {"tokens.txt", "encoder.onnx"}) {
-    Expect(vinput::file::AtomicWriteTextFile(model_dir / name, "fixture").has_value(),
-           "Create presence-only model assets");
-  }
-  Expect(vinput::file::AtomicWriteTextFile(model_dir / "bpe.vocab",
-                                           "<unk>\t0\n\xe2\x96\x81known\t-1\n")
-             .has_value(),
-         "Create a vocabulary with one usable word");
-  Expect(vinput::file::AtomicWriteTextFile(model_dir / "vinput-model.json",
-                                           R"({"family":"transducer","supports_hotwords":true,
-                 "model":{"tokens":"tokens.txt","bpe_vocab":"bpe.vocab",
-                          "modeling_unit":"bpe","transducer":{"encoder":"encoder.onnx"}}})")
-             .has_value(),
-         "Create model metadata");
+  const auto metadata = model_dir / "vinput-model.json";
+  std::filesystem::create_symlink(metadata.filename(), metadata);
   const auto hotword_file = model_dir / "shared.txt";
   const std::string original = "known\nunknown\n";
   Expect(vinput::file::AtomicWriteTextFile(hotword_file, original).has_value(),
-         "Create shared hotwords");
+         "Create shared hotwords independently of broken model metadata");
   CommandAsrProvider cloud;
   cloud.id = "cloud";
   cloud.command = "not-executed";
@@ -67,61 +47,40 @@ void TestLocalOnlyValidation() {
   local.hotwordsFile = hotword_file.string();
   CoreConfig config;
   config.asr.providers = {cloud, local};
-  config.asr.activeProvider = cloud.id;
+  config.asr.activeProvider = local.id;
   auto& settings = vinput::gui::ConfigManager::Get();
-  Expect(settings.Save(config), "Save cloud-active settings");
+  Expect(settings.Save(config), "Save local-active settings");
 
   vinput::gui::HotwordPage page;
   page.reload();
-  auto* label = page.findChild<QLabel*>(QStringLiteral("hotwordValidation"));
-  auto* remove = page.findChild<QPushButton*>(QStringLiteral("removeUnsupportedHotwords"));
+  QApplication::processEvents();
   auto* editor = page.findChild<QTextEdit*>(QStringLiteral("hotwordContent"));
   auto* path = page.findChild<QLineEdit*>(QStringLiteral("hotwordFile"));
-  Expect(label != nullptr && remove != nullptr && editor != nullptr && path != nullptr,
-         "Use the real page widgets");
-  WaitForValidation();
-  Expect(label->isHidden() && remove->isHidden(), "No local-hotword hint for cloud ASR");
+  Expect(editor != nullptr && path != nullptr, "Use the real editor widgets");
+  Expect(page.findChild<QLabel*>(QStringLiteral("hotwordValidation")) == nullptr,
+         "No automatic model compatibility status");
+  Expect(page.findChild<QPushButton*>(QStringLiteral("removeUnsupportedHotwords")) == nullptr,
+         "No model-dependent removal action");
+  Expect(page.hotwordsContent() == QString::fromStdString(original), "Load existing words");
+  Expect(!page.hasLoadError(), "Broken model metadata does not prevent editing");
   editor->setPlainText(QStringLiteral("unknown\n"));
-  WaitForValidation();
-  Expect(label->isHidden(), "Editing shared hotwords while cloud is active stays quiet");
   config.global.duckOutputWhileRecording = !config.global.duckOutputWhileRecording;
   Expect(settings.Save(config), "Save an unrelated setting");
-  Expect(label->isHidden(), "Unrelated cloud-mode save does not show a hotword warning");
-
-  config.asr.activeProvider = local.id;
-  Expect(settings.Save(config), "Switch to local ASR");
-  Expect(!label->isHidden() && !remove->isHidden(), "Local model change rechecks the draft");
-  Expect(label->text().contains(QStringLiteral("unknown")), "Identify the unsupported word");
-  editor->setPlainText(QStringLiteral("known\nunknown\n"));
-  Expect(label->isHidden() && remove->isHidden(), "Editing invalidates stale removal results");
-  WaitForValidation();
-  Expect(!remove->isHidden(), "Fresh local validation permits explicit removal");
-  path->setText(QStringLiteral("not-the-active-file"));
-  Expect(remove->isHidden(), "Changing the path immediately invalidates removal");
-  WaitForValidation();
-  Expect(label->isHidden(), "A file unrelated to the active provider has no automatic hint");
-  path->setText(QString::fromStdString(local.hotwordsFile));
-  WaitForValidation();
-  Expect(!label->isHidden(), "Restoring the active file rechecks it");
-  const auto metadata = model_dir / "vinput-model.json";
-  std::filesystem::remove(metadata);
-  std::filesystem::create_symlink(metadata.filename(), metadata);
-  editor->setPlainText(QStringLiteral("unknown\n"));
-  WaitForValidation();
-  Expect(!label->isHidden() && remove->isHidden(), "Model-load failure is a non-removable hint");
-  Expect(label->text().contains(QStringLiteral("failed to inspect model path")),
-         "A filesystem failure becomes a diagnostic instead of escaping the callback");
   config.asr.activeProvider = cloud.id;
-  Expect(settings.Save(config), "Switch back to cloud ASR");
-  Expect(label->isHidden() && remove->isHidden(), "Cloud model change clears local hints");
+  Expect(settings.Save(config), "Switch to cloud ASR");
+  config.asr.activeProvider = local.id;
+  Expect(settings.Save(config), "Switch back to local ASR");
+  QApplication::processEvents();
+  Expect(page.hotwordsContent() == QStringLiteral("unknown\n"), "Keep the draft unchanged");
+  Expect(page.hotwordsFilePath() == QString::fromStdString(local.hotwordsFile), "Keep file path");
   const auto persisted = vinput::file::ReadTextFile(hotword_file);
-  Expect(persisted.has_value() && *persisted == original, "Validation never changes shared files");
+  Expect(persisted.has_value() && *persisted == original, "Editing does not write shared files");
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
   const QApplication app(argc, argv);
-  TestLocalOnlyValidation();
+  TestEditingDoesNotInspectModel();
   return 0;
 }
