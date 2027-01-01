@@ -54,12 +54,13 @@ void NotifyLocalAsrWarnings(std::span<const std::string> warnings,
   if (!notification_sink) {
     return;
   }
-  const std::string body =
-      warnings.size() == 1
-          ? warnings.front()
-          : fmt::sprintf(_("%zu hotwords cannot be fully encoded by the current BPE vocabulary and "
-                           "will partially map to <unk>. Check daemon logs for details."),
-                         warnings.size());
+  std::string body;
+  for (const std::string& warning : warnings) {
+    if (!body.empty()) {
+      body += "\n";
+    }
+    body += warning;
+  }
   notification_sink(vinput::daemon::notify::MakeDaemonWarningNotification(body));
 }
 

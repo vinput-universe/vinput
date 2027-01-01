@@ -480,7 +480,8 @@ void TestBpeHotwordAdaptationAndWarnings() {
       vinput::file::AtomicWriteTextFile(colon_hw, "\xe4\xbc\x9a:abc\n").has_value()); // 会:abc
   auto colon_res = LoadTransducerHotwordsForModel(bpe_info, colon_hw.string());
   TEST_ASSERT(colon_res.has_value());
-  TEST_ASSERT(colon_res->hotwords == "\xe4\xbc\x9a:abc\n");
+  TEST_ASSERT(colon_res->hotwords.empty());
+  TEST_ASSERT(colon_res->issues.size() == 1);
   TEST_ASSERT(colon_res->warnings.size() == 1);
 
   // Pretokenized line with missing piece emits warning while preserving text
@@ -490,7 +491,8 @@ void TestBpeHotwordAdaptationAndWarnings() {
                   .has_value()); // ▁会 ▁龘:3
   auto bad_pretok_res = LoadTransducerHotwordsForModel(bpe_info, bad_pretok_hw.string());
   TEST_ASSERT(bad_pretok_res.has_value());
-  TEST_ASSERT(bad_pretok_res->hotwords == "\xe2\x96\x81\xe4\xbc\x9a \xe2\x96\x81\xe9\xbe\x98 :3\n");
+  TEST_ASSERT(bad_pretok_res->hotwords.empty());
+  TEST_ASSERT(bad_pretok_res->issues.size() == 1);
   TEST_ASSERT(bad_pretok_res->warnings.size() == 1);
   TEST_ASSERT(bad_pretok_res->warnings[0].find("\xe2\x96\x81\xe9\xbe\x98") != std::string::npos);
 
@@ -501,7 +503,8 @@ void TestBpeHotwordAdaptationAndWarnings() {
                   .has_value());
   auto oov_res = LoadTransducerHotwordsForModel(bpe_info, oov_file.string());
   TEST_ASSERT(oov_res.has_value());
-  TEST_ASSERT(oov_res->hotwords == "\xe4\xbc\x9a \xe8\xaf\x9d \xe9\xbe\x98 :3\n");
+  TEST_ASSERT(oov_res->hotwords.empty());
+  TEST_ASSERT(oov_res->issues.size() == 1);
   TEST_ASSERT(oov_res->warnings.size() == 1);
   TEST_ASSERT(oov_res->warnings[0].find("\xe9\xbe\x98") != std::string::npos);
 
@@ -520,7 +523,7 @@ void TestBpeHotwordAdaptationAndWarnings() {
   NotifyLocalAsrWarnings(multi_warnings, sink);
   TEST_ASSERT(delivered.size() == 1);
   TEST_ASSERT(delivered[0].level == vinput::notify::NotificationLevel::Warning);
-  TEST_ASSERT(delivered[0].body.find('3') != std::string::npos);
+  TEST_ASSERT(delivered[0].body == "warning one\nwarning two\nwarning three");
 
   // Vocab with multi-char Chinese merge leaves connected word intact
   const auto merged_vocab = temp_dir->Path() / "merged_bpe.vocab";

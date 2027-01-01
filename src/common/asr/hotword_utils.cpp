@@ -540,10 +540,10 @@ void AppendUnencodableWarning(std::string_view original_text,
   }
   const std::string original(original_text);
   const std::string unmatched = vinput::str::Join(unencodable, " ");
-  warnings->push_back(fmt::sprintf(
-      _("Hotword '%s' cannot be fully encoded by BPE vocabulary (unmatched: %s) and will "
-        "partially map to <unk>"),
-      original.c_str(), unmatched.c_str()));
+  warnings->push_back(
+      fmt::sprintf(_("Hotword '%s' cannot be fully encoded by BPE vocabulary (unmatched: %s); "
+                     "hotwords will be disabled for this model"),
+                   original.c_str(), unmatched.c_str()));
 }
 
 void AdaptBpeWord(std::string_view word, const vinput::asr::BpeVocabIndex& vocab,
@@ -695,7 +695,9 @@ vinput::Expected<TransducerHotwordsResult> LoadTransducerHotwordsForModel(const 
   if (!checked) {
     return vinput::UnexpectedError(std::move(checked).error());
   }
-  SerializeTransducerHotwords(entries, &result.hotwords);
+  if (result.issues.empty()) {
+    SerializeTransducerHotwords(entries, &result.hotwords);
+  }
   return result;
 }
 

@@ -2026,10 +2026,6 @@ msgstr "从 '%s' 创建 VAD 失败"
 msgid "failed to locate temporary directory: %s"
 msgstr "定位临时目录失败：%s"
 
-#: src/daemon/asr/backends/sherpa_offline_backend.cpp:213
-msgid "model family '%s' does not expose an ASR hotword input in sherpa-onnx"
-msgstr "模型家族 '%s' 在 sherpa-onnx 中未提供 ASR 热词输入"
-
 #: src/daemon/asr/backends/sherpa_offline_backend.cpp:431
 msgid "unsupported model family '%s'"
 msgstr "不支持的模型家族 '%s'"
@@ -2043,10 +2039,6 @@ msgstr "为家族 '%s' 创建 sherpa-onnx 识别器失败"
 msgid "Streaming recognizer is not initialized."
 msgstr "流式识别器未初始化。"
 
-#: src/daemon/asr/backends/sherpa_streaming_backend.cpp:362
-msgid "model family '%s' does not expose streaming ASR hotwords in sherpa-onnx"
-msgstr "模型家族 '%s' 在 sherpa-onnx 中未提供流式 ASR 热词"
-
 #: src/daemon/asr/backends/sherpa_streaming_backend.cpp:443
 msgid "Unsupported sherpa-streaming model family '%s'"
 msgstr "不支持的 sherpa-streaming 模型家族 '%s'"
@@ -2058,14 +2050,6 @@ msgstr "创建 sherpa-streaming 流失败"
 #: src/daemon/asr/backends/sherpa_streaming_backend.cpp:527
 msgid "failed to create sherpa-streaming recognizer for family '%s'"
 msgstr "为家族 '%s' 创建 sherpa-streaming 识别器失败"
-
-#: src/daemon/asr/hotword_utils.cpp:535
-msgid "Hotword '%s' cannot be fully encoded by BPE vocabulary (unmatched: %s) and will partially map to <unk>"
-msgstr "热词 '%s' 无法被 BPE 词表完整编码（未匹配：%s），将部分退化为 <unk>"
-
-#: src/daemon/asr/local_asr_model_loader.cpp:64
-msgid "%zu hotwords cannot be fully encoded by the current BPE vocabulary and will partially map to <unk>. Check daemon logs for details."
-msgstr "%zu 条热词无法被当前 BPE 词表完整编码，将部分退化为 <unk>，详情请查看守护进程日志。"
 
 #: src/daemon/runtime/session_lane.cpp:877
 msgid "No audio signal captured. Check your microphone or switch source via 'vinput device list' and 'vinput device use'."
@@ -2082,3 +2066,23 @@ msgstr "模型家族 '%s' 不支持热词"
 #: src/common/asr/hotword_utils.cpp
 msgid "the selected model does not support hotwords"
 msgstr "当前选中的模型不支持热词"
+
+#: src/common/asr/hotword_utils.cpp
+msgid "Hotword '%s' cannot be fully encoded by BPE vocabulary (unmatched: %s); hotwords will be disabled for this model"
+msgstr "热词 '%s' 无法被 BPE 词表完整编码（未匹配：%s）；当前模型将停用热词"
+
+#: src/common/asr/hotword_utils.cpp
+msgid "failed to load prompt hotwords"
+msgstr "加载提示词热词失败"
+
+#: src/common/asr/hotword_utils.cpp
+msgid "model family '%s' does not expose an ASR hotword input in sherpa-onnx; recognition will continue without them"
+msgstr "模型家族 '%s' 在 sherpa-onnx 中未提供 ASR 热词输入；识别将在不启用热词的情况下继续"
+
+#: src/common/asr/hotword_utils.cpp
+msgid "model family '%s' does not expose streaming ASR hotwords in sherpa-onnx; recognition will continue without them"
+msgstr "模型家族 '%s' 在 sherpa-onnx 中未提供流式 ASR 热词；识别将在不启用热词的情况下继续"
+
+#: src/common/asr/hotword_utils.cpp
+msgid "model family '%s' does not support hotwords; recognition will continue without them"
+msgstr "模型家族 '%s' 不支持热词；识别将在不启用热词的情况下继续"
