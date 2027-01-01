@@ -2072,6 +2072,10 @@ msgid "Hotword '%s' cannot be fully encoded by BPE vocabulary (unmatched: %s); h
 msgstr "热词 '%s' 无法被 BPE 词表完整编码（未匹配：%s）；当前模型将停用热词"
 
 #: src/common/asr/hotword_utils.cpp
+msgid "Hotword '%s' at line %zu cannot be encoded by the current model vocabulary; hotwords will be disabled for this model"
+msgstr "热词 '%s'（第 %zu 行）无法被当前模型的词表编码；当前模型将停用热词"
+
+#: src/common/asr/hotword_utils.cpp
 msgid "failed to load prompt hotwords"
 msgstr "加载提示词热词失败"
 

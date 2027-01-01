@@ -47,6 +47,8 @@ bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std:
 // in a single pass. Under modeling_unit="bpe", connected CJK words that cannot
 // be segmented without <unk> are split at ideograph boundaries. If any entry is
 // unencodable, `hotwords` stays empty and issues/warnings identify the entries.
+// cjkchar uses the model token table with sherpa-onnx's word merging rules;
+// other accepted units return an explicit inability-to-validate diagnostic.
 [[nodiscard]] vinput::Expected<TransducerHotwordsResult>
 LoadTransducerHotwordsForModel(const ModelInfo& info, const std::string& path);
 
