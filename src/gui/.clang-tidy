@@ -1,6 +1,8 @@
 # Inherit parent checks, but ignore Qt system headers for include-cleaner.
 # Qt uses forwarding alias headers (e.g. <QSignalBlocker>, <QString>) with IWYU export pragmas
 # which LLVM's misc-include-cleaner does not handle correctly (LLVM issue #73347).
+# Match Qt module directories in SDK/distro includes and macOS frameworks, not
+# arbitrary repository paths containing "qt" (e.g. qt_workspace).
 #
 # Also disable clang-analyzer-cplusplus.NewDeleteLeaks:
 # Qt's QMetaObject::invokeMethod allocates a QMetaCallEvent with new in inline template
@@ -13,4 +15,4 @@ Checks: >
   -clang-analyzer-cplusplus.NewDeleteLeaks
 
 CheckOptions:
-  misc-include-cleaner.IgnoreHeaders: '.*[Qq]t.*'
+  misc-include-cleaner.IgnoreHeaders: '(^|/)(include/([^/]+/)?(qt[56]?/)?Qt[A-Z][^/]*/|Qt[A-Z][^/]*[.]framework/(Versions/[^/]+/)?Headers/)'

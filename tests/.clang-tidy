@@ -1,6 +1,8 @@
 # Match src/gui's handling of Qt forwarding headers (LLVM issue #73347).
 # Keep all inherited checks, including include-cleaner for non-Qt headers.
+# Match Qt module directories in SDK/distro includes and macOS frameworks, not
+# arbitrary repository paths containing "qt" (e.g. qt_workspace).
 InheritParentConfig: true
 
 CheckOptions:
-  misc-include-cleaner.IgnoreHeaders: '.*[Qq]t.*'
+  misc-include-cleaner.IgnoreHeaders: '(^|/)(include/([^/]+/)?(qt[56]?/)?Qt[A-Z][^/]*/|Qt[A-Z][^/]*[.]framework/(Versions/[^/]+/)?Headers/)'
