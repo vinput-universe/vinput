@@ -182,6 +182,18 @@ int CandidateListFocusIndex(const fcitx::CandidateList* list, int page_size) {
   return (page * page_size) + std::max(list->cursorIndex(), 0);
 }
 
+void RestoreCandidateListFocus(fcitx::CommonCandidateList* candidate_list, int focused_index,
+                               int page_size) {
+  if (candidate_list == nullptr || page_size <= 0 || focused_index < 0 ||
+      focused_index >= candidate_list->totalSize()) {
+    return;
+  }
+  if (auto* pageable = candidate_list->toPageable(); pageable != nullptr) {
+    pageable->setPage(focused_index / page_size);
+  }
+  candidate_list->setGlobalCursorIndex(focused_index);
+}
+
 void SelectFirstCandidate(fcitx::CommonCandidateList* candidate_list) {
   if (candidate_list == nullptr || candidate_list->totalSize() <= 0) {
     return;
@@ -460,7 +472,8 @@ void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic, int focused_index
     return;
   }
 
-  auto candidate_list = MakeVerticalDigitCandidateList(instance_->globalConfig().defaultPageSize());
+  const int page_size = instance_->globalConfig().defaultPageSize();
+  auto candidate_list = MakeVerticalDigitCandidateList(page_size);
 
   const std::size_t count = palette_session_.VisibleCount();
   for (std::size_t i = 0; i < count; ++i) {
@@ -470,9 +483,7 @@ void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic, int focused_index
     }
   }
   SelectFirstCandidate(candidate_list.get());
-  if (focused_index >= 0 && focused_index < candidate_list->totalSize()) {
-    candidate_list->setGlobalCursorIndex(focused_index);
-  }
+  RestoreCandidateListFocus(candidate_list.get(), focused_index, page_size);
 
   requestDeviceSnapshot();
   SetMenuTitle(ic, palette_session_.MenuTitle(), candidate_list.get());
