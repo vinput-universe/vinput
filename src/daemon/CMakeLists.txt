@@ -5,7 +5,7 @@ if (VINPUT_ENABLE_LOCAL_ASR)
   get_filename_component(SHERPA_ONNX_RUNTIME_DIR "${SHERPA_ONNX_C_LIB}" DIRECTORY)
 
   set(VINPUT_LOCAL_ASR_SOURCES
-      asr/hotword_utils.cpp asr/backends/sherpa_offline_backend.cpp
+      asr/backends/sherpa_offline_backend.cpp
       asr/backends/sherpa_streaming_backend.cpp asr/vad_segmentation.cpp asr/vad_trimmer.cpp
   )
   set(VINPUT_LOCAL_ASR_LIBS ${SHERPA_ONNX_C_LIB})

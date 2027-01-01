@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/config/core_config_types.h"
 #include "common/i18n.h"
@@ -28,7 +29,6 @@
 #include "common/utils/file_utils.h"
 
 #include "daemon/asr/asr_config.h"
-#include "daemon/asr/hotword_utils.h"
 #include "daemon/asr/local_asr_model_loader.h"
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/sherpa_capi.h"
@@ -38,6 +38,12 @@
 #include "daemon/asr/vad_trimmer.h"
 
 namespace vinput::daemon::asr {
+
+using vinput::asr::IsPromptHotwordFamily;
+using vinput::asr::IsTransducerHotwordFamily;
+using vinput::asr::LoadPromptHotwordsCsv;
+using vinput::asr::LoadTransducerHotwordsForModel;
+using vinput::asr::ValidateTransducerHotwordAssets;
 
 namespace {
 

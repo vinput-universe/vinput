@@ -2070,3 +2070,15 @@ msgstr "%zu 条热词无法被当前 BPE 词表完整编码，将部分退化为
 #: src/daemon/runtime/session_lane.cpp:877
 msgid "No audio signal captured. Check your microphone or switch source via 'vinput device list' and 'vinput device use'."
 msgstr "未采集到音频信号，请检查麦克风或使用 'vinput device list' 与 'vinput device use' 切换录音源。"
+
+#: src/common/asr/hotword_utils.cpp
+msgid "cannot be encoded by the current model vocabulary"
+msgstr "无法被当前模型的词表编码"
+
+#: src/common/asr/hotword_utils.cpp
+msgid "model family '%s' does not support hotwords"
+msgstr "模型家族 '%s' 不支持热词"
+
+#: src/common/asr/hotword_utils.cpp
+msgid "the selected model does not support hotwords"
+msgstr "当前选中的模型不支持热词"

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -8,15 +9,34 @@
 
 struct ModelInfo;
 
-namespace vinput::daemon::asr {
+namespace vinput::asr {
+
+struct HotwordIssue {
+  std::size_t line = 0;
+  std::string text;
+  std::string reason;
+};
+
+struct HotwordValidationResult {
+  std::size_t entry_count = 0;
+  std::vector<HotwordIssue> issues;
+};
 
 struct TransducerHotwordsResult {
   std::string hotwords;
   std::vector<std::string> warnings;
+  std::vector<HotwordIssue> issues;
 };
 
 bool IsTransducerHotwordFamily(std::string_view family);
 bool IsPromptHotwordFamily(std::string_view family);
+
+// Check edited hotwords against a model without loading weights. Line 0 in an
+// issue denotes a model-level limitation/configuration error.
+[[nodiscard]] vinput::Expected<HotwordValidationResult>
+ValidateHotwordContent(const ModelInfo& info, std::string_view content);
+[[nodiscard]] vinput::Expected<HotwordValidationResult>
+ValidateHotwordFile(const ModelInfo& info, const std::string& path);
 
 // Loads one entry per line and serializes it for sherpa-onnx Transducer
 // contextual biasing. The user-facing per-entry score syntax is "word:3.5";
@@ -39,4 +59,4 @@ bool LoadPromptHotwordsCsv(const std::string& path, std::string* hotwords, std::
 // EncodeHotwords(). Models advertising hotword support must declare the unit.
 bool ValidateTransducerHotwordAssets(const ModelInfo& info, std::string* error);
 
-} // namespace vinput::daemon::asr
+} // namespace vinput::asr

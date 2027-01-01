@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/asr/recognition_result.h"
 #include "common/config/core_config_types.h"
@@ -25,7 +26,6 @@
 #include "common/utils/string_utils.h"
 
 #include "daemon/asr/asr_config.h"
-#include "daemon/asr/hotword_utils.h"
 #include "daemon/asr/local_asr_model_loader.h"
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/sherpa_capi.h"
@@ -33,6 +33,10 @@
 #include "daemon/asr/sherpa_tokens.h"
 
 namespace vinput::daemon::asr {
+
+using vinput::asr::IsTransducerHotwordFamily;
+using vinput::asr::LoadTransducerHotwordsForModel;
+using vinput::asr::ValidateTransducerHotwordAssets;
 
 namespace {
 

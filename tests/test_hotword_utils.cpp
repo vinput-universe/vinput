@@ -8,14 +8,16 @@
 #include <string_view>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/notify/notification_bridge.h"
 #include "common/utils/file_utils.h"
 
-#include "daemon/asr/hotword_utils.h"
 #include "daemon/asr/local_asr_model_loader.h"
 
 namespace {
+
+using namespace vinput::asr;
 
 void AssertTrue(bool condition, const char* message, const char* file, int line) {
   if (!condition) {
@@ -583,6 +585,64 @@ void TestBpeHotwordShorterTiePreservesValidWord() {
   TEST_ASSERT(res->hotwords == "\xe4\xbc\x9a\xe8\xaf\x9d\xe9\x9f\xb3 :3\n");
 }
 
+void TestHotwordValidationByLine() {
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+  const auto vocab = temp_dir->Path() / "validation.vocab";
+  TEST_ASSERT(
+      vinput::file::AtomicWriteTextFile(
+          vocab, "<unk>\t0\n\xe2\x96\x81\xe8\xaf\xad\t-4.2\n\xe2\x96\x81\xe9\x9f\xb3\t-4.3\n")
+          .has_value());
+
+  ModelInfo info;
+  info.family = "transducer";
+  info.supports_hotwords = true;
+  info.model_config["modeling_unit"] = "bpe";
+  info.files["bpe_vocab"] = vocab.string();
+
+  const std::string mixed = "\xe2\x96\x81\xe8\xaf\xad \xe2\x96\x81\xe9\x9f\xb3\n\n"
+                            "\xe2\x96\x81\xe8\xaf\xad <unk>\n";
+  auto valid_result = ValidateHotwordContent(info, mixed);
+  TEST_ASSERT(valid_result.has_value());
+  TEST_ASSERT(valid_result->entry_count == 2);
+  TEST_ASSERT(valid_result->issues.size() == 1);
+  TEST_ASSERT(valid_result->issues[0].line == 3);
+  TEST_ASSERT(valid_result->issues[0].text == "\xe2\x96\x81\xe8\xaf\xad <unk>");
+
+  const auto delta = temp_dir->Path() / "valid.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(
+                  delta, "\xe2\x96\x81\xe8\xaf\xad \xe2\x96\x81\xe9\x9f\xb3\n")
+                  .has_value());
+  auto file_result = ValidateHotwordFile(info, delta.string());
+  TEST_ASSERT(file_result.has_value());
+  TEST_ASSERT(file_result->entry_count == 1);
+  TEST_ASSERT(file_result->issues.empty());
+
+  auto malformed = ValidateHotwordContent(info, "word :3\n");
+  TEST_ASSERT(!malformed.has_value());
+  TEST_ASSERT(malformed.error().find("line 1") != std::string::npos);
+
+  info.supports_hotwords = false;
+  auto unsupported = ValidateHotwordContent(info, mixed);
+  TEST_ASSERT(unsupported.has_value());
+  TEST_ASSERT(unsupported->issues.size() == 1);
+  TEST_ASSERT(unsupported->issues[0].line == 0);
+
+  info.family = "qwen3_asr";
+  info.supports_hotwords = true;
+  auto prompt = ValidateHotwordContent(info, mixed);
+  TEST_ASSERT(prompt.has_value());
+  TEST_ASSERT(prompt->issues.empty());
+
+  info.family = "transducer";
+  info.files.clear();
+  auto missing = ValidateHotwordContent(info, mixed);
+  TEST_ASSERT(missing.has_value());
+  TEST_ASSERT(missing->issues.size() == 1);
+  TEST_ASSERT(missing->issues[0].line == 0);
+  TEST_ASSERT(missing->issues[0].reason.find("requires model.bpe_vocab") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -596,6 +656,7 @@ int main() {
   TestValidateTransducerHotwordAssets();
   TestBpeHotwordAdaptationAndWarnings();
   TestBpeHotwordShorterTiePreservesValidWord();
+  TestHotwordValidationByLine();
 
   std::printf("All test_hotword_utils tests passed!\n");
   return 0;
