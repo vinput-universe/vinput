@@ -29,6 +29,7 @@
 #include "daemon/asr/local_asr_model_loader.h"
 #include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/sherpa_capi.h"
+#include "daemon/asr/sherpa_config_helpers.h"
 #include "daemon/asr/sherpa_json_helpers.h"
 #include "daemon/asr/sherpa_tokens.h"
 
@@ -272,13 +273,10 @@ private:
 // Own metadata strings and hotword buffers; resource paths and the token
 // snapshot are borrowed from ModelInfo.
 struct StreamingRecognizerConfigContext {
-  std::string explicit_model_type;
-  std::string modeling_unit;
+  SherpaCommonConfigStrings common;
   std::string hotwords_buf;
   std::string normalized_transducer_hotwords;
   std::vector<std::string> hotword_warnings;
-  std::string p_provider;
-  std::string p_decoding_method;
   bool use_hotwords_buf = false;
 };
 
@@ -287,14 +285,9 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
                              SherpaOnnxOnlineRecognizerConfig& config) {
   const auto& recognizer_cfg = info.recognizer_config;
   const auto& model_cfg = info.model_config;
-  const auto& feat_cfg = vinput::json::Object(recognizer_cfg, "feat_config");
 
-  ctx.explicit_model_type = JsonString(model_cfg, "model_type");
-  ctx.modeling_unit = JsonString(model_cfg, "modeling_unit");
   ctx.hotwords_buf = JsonString(recognizer_cfg, "hotwords_buf");
-
-  config.feat_config.sample_rate = JsonInt(feat_cfg, "sample_rate", 16000);
-  config.feat_config.feature_dim = JsonInt(feat_cfg, "feature_dim", 80);
+  ApplyCommonSherpaConfig(info, ctx.common, config);
 
   const auto& tokens_path = info.File("tokens");
   if (!info.tokens_buf.empty()) {
@@ -305,34 +298,12 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
     config.model_config.tokens = tokens_path.c_str();
   }
   config.model_config.num_threads = ChooseNumThreads(model_cfg, asr_config.thread_num);
-  ctx.p_provider = JsonString(model_cfg, "provider", "cpu");
-  config.model_config.provider = ctx.p_provider.c_str();
-  ctx.p_decoding_method = JsonString(recognizer_cfg, "decoding_method", "greedy_search");
-  config.decoding_method = ctx.p_decoding_method.c_str();
-  config.max_active_paths = JsonInt(recognizer_cfg, "max_active_paths", 4);
-  config.blank_penalty = JsonFloat(recognizer_cfg, "blank_penalty", 0.0F);
   config.enable_endpoint = JsonBool(recognizer_cfg, "enable_endpoint", true) ? 1 : 0;
   config.rule1_min_trailing_silence = JsonFloat(recognizer_cfg, "rule1_min_trailing_silence", 2.4F);
   config.rule2_min_trailing_silence = JsonFloat(recognizer_cfg, "rule2_min_trailing_silence", 1.2F);
   config.rule3_min_utterance_length =
       JsonFloat(recognizer_cfg, "rule3_min_utterance_length", 20.0F);
-  config.hotwords_score = JsonFloat(recognizer_cfg, "hotwords_score", 1.5F);
 
-  if (!ctx.explicit_model_type.empty()) {
-    config.model_config.model_type = ctx.explicit_model_type.c_str();
-  }
-  if (!ctx.modeling_unit.empty()) {
-    config.model_config.modeling_unit = ctx.modeling_unit.c_str();
-  }
-  if (const auto& path = info.File("bpe_vocab"); !path.empty()) {
-    config.model_config.bpe_vocab = path.c_str();
-  }
-  if (const auto& path = info.File("rule_fsts"); !path.empty()) {
-    config.rule_fsts = path.c_str();
-  }
-  if (const auto& path = info.File("rule_fars"); !path.empty()) {
-    config.rule_fars = path.c_str();
-  }
   if (const auto& path = info.File("graph"); !path.empty()) {
     config.ctc_fst_decoder_config.graph = path.c_str();
     config.ctc_fst_decoder_config.max_active =
@@ -410,8 +381,7 @@ void ConfigureHotwords(const ModelInfo& info, const AsrConfig& asr_config,
                        SherpaOnnxOnlineRecognizerConfig& config) {
   ResolveHotwordsBuffer(info, asr_config, ctx);
   if (!ctx.hotword_warnings.empty()) {
-    config.model_config.modeling_unit = "cjkchar";
-    config.model_config.bpe_vocab = nullptr;
+    ResetHotwordBiasingConfig(config);
   }
   ApplyHotwordsConfig(ctx, config);
 }
