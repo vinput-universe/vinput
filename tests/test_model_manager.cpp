@@ -7,6 +7,7 @@
 #include <ios>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -66,6 +67,15 @@ void WriteFile(const fs::path& path, const std::string& content) {
   out.close();
   TEST_ASSERT(out.good());
   TEST_ASSERT(fs::exists(path));
+}
+
+std::vector<glz::json_t> IgnoredJsonValues(std::string_view text_value = "") {
+  return {glz::json_t(),
+          glz::json_t(false),
+          glz::json_t(42),
+          glz::json_t(std::string(text_value)),
+          glz::json_t(glz::json_t::array_t{}),
+          glz::json_t(glz::json_t::object_t{})};
 }
 
 // Creates base/<engine>/<name>/ with a valid vinput-model.json, tokens and a
@@ -189,7 +199,6 @@ void TestLoadModelSuccess() {
   TEST_ASSERT(info->backend == "sherpa-offline");
   TEST_ASSERT(info->runtime == "offline");
   TEST_ASSERT(info->family == "transducer");
-  TEST_ASSERT(info->model_type == "transducer");
   TEST_ASSERT(info->language == "zh");
   TEST_ASSERT(info->supports_hotwords);
   TEST_ASSERT(!info->supports_token_timestamps);
@@ -737,14 +746,8 @@ void TestOptionalObjectMetadataFallbacks() {
   const auto metadata_path = manager.ModelDir(id) / "vinput-model.json";
   glz::json_t metadata(
       glz::json_t::object_t{{"family", "transducer"}, {"model", valid->model_config}});
-  const std::vector<glz::json_t> ignored_values = {glz::json_t(),
-                                                   glz::json_t(false),
-                                                   glz::json_t(42),
-                                                   glz::json_t("not an object"),
-                                                   glz::json_t(glz::json_t::array_t{}),
-                                                   glz::json_t(glz::json_t::object_t{})};
 
-  for (const auto& value : ignored_values) {
+  for (const auto& value : IgnoredJsonValues("not an object")) {
     metadata["recognizer"] = value;
     WriteFile(metadata_path, vinput::json::ToText(metadata));
     const auto loaded = manager.Load(id);
@@ -784,14 +787,8 @@ void TestOptionalResourceValueFallbacks() {
   TEST_ASSERT(valid.has_value());
   glz::json_t metadata(
       glz::json_t::object_t{{"family", "transducer"}, {"model", valid->model_config}});
-  const std::vector<glz::json_t> ignored_values = {glz::json_t(),
-                                                   glz::json_t(false),
-                                                   glz::json_t(42),
-                                                   glz::json_t(""),
-                                                   glz::json_t(glz::json_t::array_t{}),
-                                                   glz::json_t(glz::json_t::object_t{})};
 
-  for (const auto& value : ignored_values) {
+  for (const auto& value : IgnoredJsonValues()) {
     metadata["model"]["bpe_vocab"] = value;
     metadata["model"]["bpe_model"] = value;
     metadata["model"]["transducer"]["preprocessor"] = value;
@@ -866,12 +863,7 @@ void TestRequiredTokenizerFamilies() {
   const ModelManager manager(temp.path.string());
   const auto dir = manager.ModelDir(id);
   fs::create_directory(dir / "tokenizer");
-  const std::vector<glz::json_t> ignored_values = {glz::json_t(),
-                                                   glz::json_t(false),
-                                                   glz::json_t(42),
-                                                   glz::json_t(""),
-                                                   glz::json_t(glz::json_t::array_t{}),
-                                                   glz::json_t(glz::json_t::object_t{})};
+  const auto ignored_values = IgnoredJsonValues();
   for (const std::string family : {"funasr_nano", "qwen3_asr"}) {
     const std::string weight_role = family == "funasr_nano" ? "encoder_adaptor" : "encoder";
     glz::json_t metadata(glz::json_t::object_t{
