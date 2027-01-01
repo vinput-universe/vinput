@@ -437,20 +437,48 @@ void TestValidateTransducerHotwordAssets() {
   TEST_ASSERT(ValidateTransducerHotwordAssets(info, &error));
   TEST_ASSERT(error.empty());
 
-  // BPE unit without bpe_vocab
-  info.model_config["modeling_unit"] = "bpe";
-  error.clear();
-  TEST_ASSERT(!ValidateTransducerHotwordAssets(info, &error));
-  TEST_ASSERT(error.find("requires model.bpe_vocab") != std::string::npos);
+  // BPE/BBPE/cjkchar+bpe units without bpe_vocab or with non-regular bpe_vocab
+  for (const auto* unit : {"bpe", "bbpe", "cjkchar+bpe"}) {
+    info.model_config["modeling_unit"] = unit;
+    info.files.erase("bpe_vocab");
+    error.clear();
+    TEST_ASSERT(!ValidateTransducerHotwordAssets(info, &error));
+    TEST_ASSERT(error.find("requires model.bpe_vocab") != std::string::npos);
+
+    info.files["bpe_vocab"] = temp_dir->Path().string();
+    error.clear();
+    TEST_ASSERT(!ValidateTransducerHotwordAssets(info, &error));
+    TEST_ASSERT(error.find("requires model.bpe_vocab") != std::string::npos);
+  }
 
   // BPE unit with valid bpe_vocab file
   const auto vocab_file = temp_dir->Path() / "bpe.vocab";
   TEST_ASSERT(
       vinput::file::AtomicWriteTextFile(vocab_file, "hello\t-1.0\nworld\t-2.0\n").has_value());
   info.files["bpe_vocab"] = vocab_file.string();
-  error.clear();
-  TEST_ASSERT(ValidateTransducerHotwordAssets(info, &error));
-  TEST_ASSERT(error.empty());
+  for (const auto* unit : {"bpe", "bbpe", "cjkchar+bpe"}) {
+    info.model_config["modeling_unit"] = unit;
+    error.clear();
+    TEST_ASSERT(ValidateTransducerHotwordAssets(info, &error));
+    TEST_ASSERT(error.empty());
+  }
+
+  // Malformed bpe_vocab content fails both validation and runtime preparation
+  const auto bad_vocab_file = temp_dir->Path() / "bad_bpe.vocab";
+  TEST_ASSERT(
+      vinput::file::AtomicWriteTextFile(bad_vocab_file, "broken_line_without_tab\n").has_value());
+  const auto hotwords = temp_dir->Path() / "shared.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, "hello\n").has_value());
+  info.files["bpe_vocab"] = bad_vocab_file.string();
+  for (const auto* unit : {"bpe", "bbpe", "cjkchar+bpe"}) {
+    info.model_config["modeling_unit"] = unit;
+    error.clear();
+    TEST_ASSERT(!ValidateTransducerHotwordAssets(info, &error));
+    TEST_ASSERT(!error.empty());
+    const auto loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
+    TEST_ASSERT(!loaded.has_value());
+    TEST_ASSERT(loaded.error() == error);
+  }
 }
 
 void TestBpeHotwordAdaptationAndWarnings() {

@@ -2,6 +2,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "common/asr/model_manager.h"
 #include "common/json/json_access.h"
@@ -69,5 +70,39 @@ template <typename Config> void ResetHotwordBiasingConfig(Config& config) {
   config.model_config.modeling_unit = "cjkchar";
   config.model_config.bpe_vocab = nullptr;
 }
+
+struct TransducerHotwordPreparation {
+  std::string hotwords;
+  std::vector<std::string> warnings;
+  bool use_inline_hotwords = false;
+  bool enable_modified_beam_search = false;
+  bool reset_biasing = false;
+};
+
+// Prepares transducer contextual-biasing hotwords from the configured file,
+// model-bundled hotwords_file, or (for streaming) inline recognizer_config
+// hotwords_buf. Non-transducer or non-hotword models produce an empty result.
+[[nodiscard]] TransducerHotwordPreparation
+PrepareTransducerHotwords(const ModelInfo& info, std::string_view configured_hotwords,
+                          std::string_view inline_hotwords = {});
+
+// Applies the transducer hotword preparation outcome to an offline or online
+// sherpa-onnx recognizer config. Backend-specific delivery (temporary file vs.
+// inline hotwords_buf) stays in the caller.
+template <typename Config>
+void ApplyTransducerHotwordConfig(const TransducerHotwordPreparation& prep, Config& config) {
+  if (prep.reset_biasing) {
+    ResetHotwordBiasingConfig(config);
+    return;
+  }
+  if (prep.enable_modified_beam_search) {
+    config.decoding_method = "modified_beam_search";
+  }
+}
+
+// Emits the shared unsupported-hotwords warning when a user-configured file
+// targets a model with supports_hotwords == false. Returns true when handled.
+bool WarnIfHotwordsUnsupported(const ModelInfo& info, std::string_view configured_hotwords,
+                               std::vector<std::string>& warnings);
 
 } // namespace vinput::daemon::asr

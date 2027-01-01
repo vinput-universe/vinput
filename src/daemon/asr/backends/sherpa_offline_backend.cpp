@@ -43,7 +43,6 @@ namespace vinput::daemon::asr {
 using vinput::asr::IsPromptHotwordFamily;
 using vinput::asr::IsTransducerHotwordFamily;
 using vinput::asr::LoadPromptHotwordsCsv;
-using vinput::asr::LoadTransducerHotwordsForModel;
 
 namespace {
 
@@ -76,7 +75,7 @@ bool WriteTemporaryHotwordFile(std::string_view content, std::string* path, std:
 struct RecognizerConfigContext {
   SherpaCommonConfigStrings common;
 
-  std::string normalized_transducer_hotwords;
+  TransducerHotwordPreparation transducer_hotwords;
   std::vector<std::string> hotword_warnings;
   std::string provider_prompt_hotwords;
 
@@ -109,41 +108,21 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   }
 }
 
-void ConfigureTransducerHotwords(const ModelInfo& info, std::string_view configured_hotwords,
-                                 std::string_view fallback_hotwords,
-                                 SherpaOnnxOfflineRecognizerConfig& config,
-                                 RecognizerConfigContext& ctx) {
-  if (!info.supports_hotwords || !IsTransducerHotwordFamily(info.family)) {
-    return;
-  }
-  const std::string_view selected =
-      configured_hotwords.empty() ? fallback_hotwords : configured_hotwords;
-  if (selected.empty()) {
-    return;
-  }
-  auto loaded = LoadTransducerHotwordsForModel(info, std::string(selected));
-  if (!loaded) {
-    ctx.hotword_warnings.push_back(std::move(loaded).error());
-    return;
-  }
-  ctx.normalized_transducer_hotwords = std::move(loaded->hotwords);
-  ctx.hotword_warnings = std::move(loaded->warnings);
-  if (!ctx.normalized_transducer_hotwords.empty()) {
-    config.decoding_method = "modified_beam_search";
-  }
-}
-
 void ConfigureHotwordSettings(const ModelInfo& info, const AsrConfig& asr_config,
                               RecognizerConfigContext& ctx,
                               SherpaOnnxOfflineRecognizerConfig& config) {
-  if (asr_config.hotwords_file.empty()) {
-    ConfigureTransducerHotwords(info, {}, info.File("hotwords_file"), config, ctx);
+  if (WarnIfHotwordsUnsupported(info, asr_config.hotwords_file, ctx.hotword_warnings)) {
     return;
   }
-  if (!info.supports_hotwords) {
-    ctx.hotword_warnings.push_back(fmt::sprintf(
-        _("model family '%s' does not support hotwords; recognition will continue without them"),
-        info.family));
+
+  if (IsTransducerHotwordFamily(info.family)) {
+    ctx.transducer_hotwords = PrepareTransducerHotwords(info, asr_config.hotwords_file);
+    ctx.hotword_warnings = std::move(ctx.transducer_hotwords.warnings);
+    ApplyTransducerHotwordConfig(ctx.transducer_hotwords, config);
+    return;
+  }
+
+  if (asr_config.hotwords_file.empty()) {
     return;
   }
 
@@ -155,16 +134,11 @@ void ConfigureHotwordSettings(const ModelInfo& info, const AsrConfig& asr_config
     }
     return;
   }
-  if (!IsTransducerHotwordFamily(info.family)) {
-    ctx.hotword_warnings.push_back(fmt::sprintf(
-        _("model family '%s' does not expose an ASR hotword input in sherpa-onnx; recognition will "
-          "continue without them"),
-        info.family));
-    return;
-  }
 
-  ConfigureTransducerHotwords(info, asr_config.hotwords_file, info.File("hotwords_file"), config,
-                              ctx);
+  ctx.hotword_warnings.push_back(fmt::sprintf(
+      _("model family '%s' does not expose an ASR hotword input in sherpa-onnx; recognition will "
+        "continue without them"),
+      info.family));
 }
 
 bool TryConfigureSingleModel(std::string_view family, const std::string& model_path,
@@ -392,9 +366,9 @@ std::optional<sherpa::OfflineRecognizer>
 CreateRecognizerInstance(const ModelInfo& info, const AsrConfig& asr_config,
                          RecognizerConfigContext& ctx, SherpaOnnxOfflineRecognizerConfig& config,
                          std::string* error) {
-  if (!ctx.normalized_transducer_hotwords.empty()) {
+  if (!ctx.transducer_hotwords.hotwords.empty()) {
     std::string hotword_error;
-    if (WriteTemporaryHotwordFile(ctx.normalized_transducer_hotwords, &ctx.temporary_hotwords_file,
+    if (WriteTemporaryHotwordFile(ctx.transducer_hotwords.hotwords, &ctx.temporary_hotwords_file,
                                   &hotword_error)) {
       config.hotwords_file = ctx.temporary_hotwords_file.c_str();
     } else {
@@ -433,9 +407,6 @@ CreateOfflineRecognizer(const ModelInfo& info, const AsrConfig& asr_config,
 
   ConfigureCommonSettings(info, asr_config, ctx, config);
   ConfigureHotwordSettings(info, asr_config, ctx, config);
-  if (IsTransducerHotwordFamily(info.family) && !ctx.hotword_warnings.empty()) {
-    ResetHotwordBiasingConfig(config);
-  }
   if (!ConfigureModelFamily(info, asr_config, ctx, config, error)) {
     return std::nullopt;
   }

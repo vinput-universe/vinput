@@ -446,17 +446,26 @@ bool LoadHotwordEntries(const std::string& path, std::vector<HotwordEntry>* entr
   return LoadHotwordEntriesFromContent(content, entries, error);
 }
 
-bool ValidateTransducerBpeAsset(const ModelInfo& info, std::string_view modeling_unit,
-                                std::string* error) {
+vinput::Expected<std::filesystem::path>
+ResolveTransducerBpeVocabPath(const ModelInfo& info, std::string_view modeling_unit) {
   const auto& bpe_vocab = info.File("bpe_vocab");
   std::error_code ec;
   if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab, ec)) {
-    return SetError(error,
-                    "modeling_unit '" + std::string(modeling_unit) + "' requires model.bpe_vocab");
+    return vinput::UnexpectedError("modeling_unit '" + std::string(modeling_unit) +
+                                   "' requires model.bpe_vocab");
   }
-  auto valid_res = ValidateBpeVocabulary(bpe_vocab);
+  return std::filesystem::path(bpe_vocab);
+}
+
+bool ValidateTransducerBpeAsset(const ModelInfo& info, std::string_view modeling_unit,
+                                std::string* error) {
+  auto bpe_vocab = ResolveTransducerBpeVocabPath(info, modeling_unit);
+  if (!bpe_vocab) {
+    return SetError(error, std::move(bpe_vocab).error());
+  }
+  auto valid_res = ValidateBpeVocabulary(*bpe_vocab);
   if (!valid_res) {
-    return SetError(error, valid_res.error());
+    return SetError(error, std::move(valid_res).error());
   }
   return true;
 }
@@ -650,14 +659,13 @@ vinput::Expected<void> PrepareTransducerEntries(const ModelInfo& info,
     return {};
   }
 
-  const auto& bpe_vocab = info.File("bpe_vocab");
-  std::error_code ec;
-  if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab, ec)) {
-    return vinput::UnexpectedError("modeling_unit 'bpe' requires model.bpe_vocab");
+  auto bpe_vocab = ResolveTransducerBpeVocabPath(info, modeling_unit);
+  if (!bpe_vocab) {
+    return vinput::UnexpectedError(std::move(bpe_vocab).error());
   }
-  auto vocab_res = vinput::asr::LoadBpeVocabIndex(bpe_vocab);
+  auto vocab_res = vinput::asr::LoadBpeVocabIndex(*bpe_vocab);
   if (!vocab_res) {
-    return vinput::UnexpectedError(vocab_res.error());
+    return vinput::UnexpectedError(std::move(vocab_res).error());
   }
   for (auto& entry : entries) {
     entry.text = AdaptHotwordTextForBpe(entry.text, *vocab_res, &result->warnings);
