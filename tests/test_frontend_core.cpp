@@ -10,6 +10,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/config/core_config.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 #include "common/frontend/hotkey.h"
@@ -32,6 +33,8 @@ using vinput::frontend::LimitPreviewText;
 using vinput::frontend::NormalizeHotkeySpec;
 using vinput::frontend::PaletteBackendOps;
 using vinput::frontend::PaletteContinueQuery;
+using vinput::frontend::PaletteDevice;
+using vinput::frontend::PaletteDone;
 using vinput::frontend::PaletteKind;
 using vinput::frontend::PaletteSession;
 using vinput::frontend::ParseHotkey;
@@ -237,7 +240,7 @@ void TestPaletteSession() {
   const ScopedTempXdgEnv xdg_guard;
   PaletteSession session;
   session.Reload(nullptr);
-  Expect(session.VisibleCount() == 4, "Default empty query lists 4 top-level palette commands");
+  Expect(session.VisibleCount() == 5, "Default empty query lists 5 top-level palette commands");
 
   CoreConfig cfg;
   vinput::scene::Definition s1;
@@ -257,7 +260,7 @@ void TestPaletteSession() {
   };
 
   session.ReloadFromConfig(cfg, &statuses);
-  Expect(session.VisibleCount() == 4, "ReloadFromConfig starts with 4 commands");
+  Expect(session.VisibleCount() == 5, "ReloadFromConfig starts with 5 commands");
   const auto outcome = session.ExecuteVisible(0, PaletteBackendOps{});
   Expect(std::holds_alternative<PaletteContinueQuery>(outcome),
          "Executing command entry returns PaletteContinueQuery");
@@ -283,6 +286,129 @@ void TestPaletteSession() {
   Expect(session.VisibleCount() == 0 && session.Query().empty(), "Clear resets query and items");
 }
 
+std::vector<PaletteDevice> SampleDevices() {
+  return {
+      {.id = "alsa_input.builtin", .label = "Built-in Microphone"},
+      {.id = "alsa_input.usb", .label = "USB Microphone"},
+      {.id = "alsa_output.speakers.monitor",
+       .label = "Monitor of Speakers",
+       .is_sink_monitor = true},
+  };
+}
+
+CoreConfig DefaultConfigForDeviceTest() {
+  CoreConfig config;
+  std::string error;
+  Expect(LoadBundledDefaultCoreConfig(&config, &error), "Bundled default config must load");
+  return config;
+}
+
+void TestPaletteDeviceListing() {
+  const ScopedTempXdgEnv xdg_guard;
+  int enumerate_calls = 0;
+  PaletteSession session([&enumerate_calls] {
+    ++enumerate_calls;
+    return SampleDevices();
+  });
+  CoreConfig cfg = DefaultConfigForDeviceTest();
+  cfg.global.captureDevice = "alsa_input.usb";
+  session.ReloadFromConfig(cfg, nullptr);
+  Expect(enumerate_calls == 0, "Device enumeration is deferred until /device is entered");
+  Expect(session.VisibleCount() == 5, "Top-level palette includes /device");
+
+  bool found_device_command = false;
+  for (std::size_t i = 0; i < session.VisibleCount(); ++i) {
+    const auto* item = session.VisibleItem(i);
+    if (item == nullptr || item->kind != PaletteKind::CommandEntry || item->id != "device") {
+      continue;
+    }
+    found_device_command = true;
+    Expect(item->text == "/device (/d)", "/device exposes its short alias");
+    const auto outcome = session.ExecuteVisible(i, PaletteBackendOps{});
+    Expect(std::holds_alternative<PaletteContinueQuery>(outcome),
+           "/device command entry enters device submenu");
+    Expect(std::get<PaletteContinueQuery>(outcome).next_query == "/device ",
+           "/device command entry continues with its submenu query");
+  }
+  Expect(found_device_command, "/device command is listed at top level");
+  Expect(enumerate_calls == 0, "Expanding /device command entry does not enumerate by itself");
+
+  session.SetQuery("/device ");
+  Expect(enumerate_calls == 1, "Entering /device enumerates audio sources once");
+  Expect(session.VisibleCount() == 3, "Device list includes default and physical inputs only");
+  Expect(session.FindVisibleIndex(PaletteKind::Device, "default") == 0,
+         "System default is always first");
+  Expect(session.FindVisibleIndex(PaletteKind::Device, "alsa_input.builtin") == 1,
+         "Built-in microphone is listed");
+  Expect(session.FindVisibleIndex(PaletteKind::Device, "alsa_input.usb") == 2,
+         "USB microphone is listed");
+  Expect(session.FindVisibleIndex(PaletteKind::Device, "alsa_output.speakers.monitor") == -1,
+         "Sink monitor sources are hidden");
+  Expect(session.ActiveVisibleIndex() == 2, "Configured microphone is marked active");
+
+  session.SetQuery("/d ");
+  Expect(enumerate_calls == 1, "Device enumeration is cached for the current palette session");
+  Expect(session.VisibleCount() == 3, "/d alias lists the same devices");
+
+  CoreConfig offline = cfg;
+  offline.global.captureDevice = "alsa_input.offline";
+  session.ReloadFromConfig(offline, nullptr);
+  Expect(enumerate_calls == 1, "Reloading palette config does not enumerate devices");
+  session.SetQuery("/device ");
+  Expect(enumerate_calls == 2, "Reopening /device refreshes devices");
+  Expect(session.VisibleCount() == 4, "Configured offline device is preserved in the list");
+  const int offline_index = session.FindVisibleIndex(PaletteKind::Device, "alsa_input.offline");
+  Expect(offline_index > 0, "Configured offline device has its own item");
+  const auto* offline_item = session.VisibleItem(static_cast<std::size_t>(offline_index));
+  Expect(offline_item != nullptr && offline_item->active &&
+             offline_item->id == "alsa_input.offline",
+         "Offline configured device stays active instead of falling back to default");
+  Expect(offline_item != nullptr && (offline_item->comment.find("offline") != std::string::npos ||
+                                     offline_item->comment.find("离线") != std::string::npos),
+         "Offline configured device is labeled offline");
+  Expect(session.ActiveVisibleIndex() == offline_index,
+         "Offline configured device is highlighted as current selection");
+
+  PaletteSession empty_session([] { return std::vector<PaletteDevice>{}; });
+  CoreConfig default_cfg = offline;
+  default_cfg.global.captureDevice.clear();
+  empty_session.ReloadFromConfig(default_cfg, nullptr);
+  empty_session.SetQuery("/device ");
+  Expect(empty_session.VisibleCount() == 1, "Unavailable audio service still lists system default");
+  const auto* default_item = empty_session.VisibleItem(0);
+  Expect(default_item != nullptr && default_item->id == "default" && default_item->active,
+         "System default is active when configured capture device is default");
+}
+
+void TestPaletteDeviceSelection() {
+  const ScopedTempXdgEnv xdg_guard;
+  CoreConfig cfg = DefaultConfigForDeviceTest();
+  cfg.global.captureDevice = "alsa_input.usb";
+  Expect(SaveCoreConfig(cfg), "Device test config must save");
+
+  PaletteSession session([] { return SampleDevices(); });
+  session.ReloadFromConfig(cfg, nullptr);
+  session.SetQuery("/device ");
+  const int builtin_index = session.FindVisibleIndex(PaletteKind::Device, "alsa_input.builtin");
+  Expect(builtin_index >= 0, "Built-in microphone must be selectable");
+  const auto builtin_outcome =
+      session.ExecuteVisible(static_cast<std::size_t>(builtin_index), PaletteBackendOps{});
+  Expect(std::holds_alternative<PaletteDone>(builtin_outcome),
+         "Selecting a device returns a completed palette action");
+  Expect(LoadCoreConfig().global.captureDevice == "alsa_input.builtin",
+         "Selecting a device persists capture_device");
+
+  session.SetQuery("/device ");
+  const int default_index = session.FindVisibleIndex(PaletteKind::Device, "default");
+  Expect(default_index >= 0, "System default must be selectable");
+  const auto default_outcome =
+      session.ExecuteVisible(static_cast<std::size_t>(default_index), PaletteBackendOps{});
+  Expect(std::holds_alternative<PaletteDone>(default_outcome),
+         "Selecting system default returns a completed palette action");
+  Expect(LoadCoreConfig().global.captureDevice == "default",
+         "Selecting system default persists the default capture target");
+}
+
 } // namespace
 
 int main() {
@@ -291,6 +417,8 @@ int main() {
   TestPaletteUtils();
   TestPreeditFormatting();
   TestPaletteSession();
+  TestPaletteDeviceListing();
+  TestPaletteDeviceSelection();
   std::cout << "test_frontend_core passed\n";
   return 0;
 }
