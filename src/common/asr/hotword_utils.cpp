@@ -645,20 +645,10 @@ bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std:
 
 namespace {
 
-vinput::Expected<std::unordered_set<std::string>> LoadModelTokens(const ModelInfo& info) {
-  const auto& path = info.File("tokens");
-  if (path.empty()) {
-    return vinput::UnexpectedError("cannot validate hotwords: missing model.tokens");
-  }
-  constexpr std::size_t kMaxTokenFileBytes = 256ULL * 1024ULL * 1024ULL;
-  auto content = vinput::file::ReadTextFile(path, kMaxTokenFileBytes + 1);
-  if (!content || content->size() > kMaxTokenFileBytes) {
-    return vinput::UnexpectedError("cannot validate hotwords: failed to read model.tokens: " +
-                                   path);
-  }
-
+vinput::Expected<std::unordered_set<std::string>> ParseModelTokens(std::string_view content,
+                                                                   const std::string& path) {
   std::unordered_set<std::string> tokens;
-  for (const auto line : vinput::str::SplitLines(*content)) {
+  for (const auto line : vinput::str::SplitLines(content)) {
     const auto fields = SplitWhitespaceTokens(line);
     if (fields.empty()) {
       continue;
@@ -674,9 +664,26 @@ vinput::Expected<std::unordered_set<std::string>> LoadModelTokens(const ModelInf
     tokens.emplace(fields.size() == 1 ? " " : fields.front());
   }
   if (tokens.empty()) {
-    return vinput::UnexpectedError("cannot validate hotwords: empty model.tokens: " + path);
+    return vinput::UnexpectedError("cannot validate hotwords: empty model.tokens");
   }
   return tokens;
+}
+
+vinput::Expected<std::unordered_set<std::string>> LoadModelTokens(const ModelInfo& info) {
+  const auto& path = info.File("tokens");
+  if (!info.tokens_buf.empty()) {
+    return ParseModelTokens(info.tokens_buf, path);
+  }
+  if (path.empty()) {
+    return vinput::UnexpectedError("cannot validate hotwords: missing model.tokens");
+  }
+  constexpr std::size_t kMaxTokenFileBytes = 256ULL * 1024ULL * 1024ULL;
+  auto content = vinput::file::ReadTextFile(path, kMaxTokenFileBytes + 1);
+  if (!content || content->size() > kMaxTokenFileBytes) {
+    return vinput::UnexpectedError("cannot validate hotwords: failed to read model.tokens: " +
+                                   path);
+  }
+  return ParseModelTokens(*content, path);
 }
 
 bool IsCjkcharWordCharacter(std::string_view ch) {

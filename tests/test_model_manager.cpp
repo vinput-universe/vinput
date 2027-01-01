@@ -10,6 +10,7 @@
 #include <system_error>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/asr/selection.h"
 #include "common/config/core_config_types.h"
@@ -402,6 +403,58 @@ void TestLoadRejectsMissingStructureAndResources() {
   loaded = manager.Load(id);
   TEST_ASSERT(!loaded.has_value());
   TEST_ASSERT(loaded.error().find("model directory does not exist") != std::string::npos);
+}
+
+void TestStreamingTokenSnapshot() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "snapshot");
+  const ModelManager manager(temp.path.string());
+  const auto dir = manager.ModelDir(id);
+  WriteFile(dir / "tokens.txt", "<blk> 0\nhello 1\n");
+  WriteFile(dir / "vinput-model.json", R"({
+    "backend":"sherpa-streaming","runtime":"online","family":"transducer",
+    "supports_hotwords":true,
+    "model":{"tokens":"tokens.txt","tokens_buf":"world 1\n",
+             "modeling_unit":"cjkchar","transducer":{"encoder":"encoder.onnx"}}
+  })");
+  const auto loaded = manager.Load(id);
+  TEST_ASSERT(loaded.has_value());
+  TEST_ASSERT(loaded->tokens_buf == "<blk> 0\nhello 1\n");
+  // The snapshot comes from the single model file, never the legacy inline knob.
+  WriteFile(dir / "tokens.txt", "<blk> 0\nworld 1\n");
+  auto valid = vinput::asr::ValidateHotwordContent(*loaded, "hello\n");
+  TEST_ASSERT(valid.has_value() && valid->issues.empty());
+  const auto invalid = vinput::asr::ValidateHotwordContent(*loaded, "world\n");
+  TEST_ASSERT(invalid.has_value() && invalid->issues.size() == 1);
+  const auto reloaded = manager.Load(id);
+  TEST_ASSERT(reloaded.has_value() && reloaded->tokens_buf == "<blk> 0\nworld 1\n");
+  valid = vinput::asr::ValidateHotwordContent(*reloaded, "world\n");
+  TEST_ASSERT(valid.has_value() && valid->issues.empty());
+  fs::remove(dir / "tokens.txt");
+  valid = vinput::asr::ValidateHotwordContent(*loaded, "hello\n");
+  TEST_ASSERT(valid.has_value() && valid->issues.empty());
+  const auto hotwords = dir / "shared.txt";
+  WriteFile(hotwords, "hello\n");
+  const auto batch = vinput::asr::LoadTransducerHotwordsForModel(*loaded, hotwords.string());
+  TEST_ASSERT(batch.has_value() && batch->hotwords == "hello\n");
+}
+
+void TestOfflineUsesTokenFile() {
+  const TempBaseDir temp;
+  const auto id = CreateValidModel(temp.path, "sherpa", "offline");
+  const ModelManager manager(temp.path.string());
+  const auto dir = manager.ModelDir(id);
+  WriteFile(dir / "tokens.txt", "hello 1\n");
+  WriteFile(dir / "vinput-model.json", R"({
+    "backend":"sherpa-offline","family":"transducer","supports_hotwords":true,
+    "model":{"tokens":"tokens.txt","tokens_buf":"world 1\n",
+             "modeling_unit":"cjkchar","transducer":{"encoder":"encoder.onnx"}}
+  })");
+  const auto loaded = manager.Load(id);
+  TEST_ASSERT(loaded.has_value() && loaded->tokens_buf.empty());
+  WriteFile(dir / "tokens.txt", "world 1\n");
+  const auto checked = vinput::asr::ValidateHotwordContent(*loaded, "world\n");
+  TEST_ASSERT(checked.has_value() && checked->issues.empty());
 }
 
 void TestLoadFilesystemErrors() {
@@ -967,6 +1020,8 @@ int main() {
   TestLoadById();
   TestLoadRejectsInvalidIds();
   TestLoadRejectsMissingStructureAndResources();
+  TestStreamingTokenSnapshot();
+  TestOfflineUsesTokenFile();
   TestLoadFilesystemErrors();
   TestLoadPermissionErrors();
   TestListModelsAndListDetailed();

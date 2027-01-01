@@ -20,6 +20,7 @@
 #include "common/i18n.h"
 #include "common/json/json_access.h"
 #include "common/utils/expected.h"
+#include "common/utils/file_utils.h"
 #include "common/utils/path_utils.h"
 #include "common/utils/string_utils.h"
 
@@ -266,8 +267,17 @@ vinput::Expected<fs::file_status> InspectModelPath(const fs::path& path) {
   return status;
 }
 
-// Check that at least one model/encoder file exists.
-vinput::Expected<void> CheckModelFiles(const ModelInfo& info) {
+// Load streaming tokens once and check that a model/encoder file exists.
+vinput::Expected<void> LoadModelAssets(ModelInfo& info) {
+  if (info.backend == "sherpa-streaming") {
+    const auto& path = info.File("tokens");
+    constexpr std::size_t kMaxTokenFileBytes = 256ULL * 1024ULL * 1024ULL;
+    auto snapshot = vinput::file::ReadTextFile(path, kMaxTokenFileBytes + 1);
+    if (!snapshot || snapshot->size() > kMaxTokenFileBytes) {
+      return vinput::UnexpectedError("failed to read tokens file: " + path);
+    }
+    info.tokens_buf = std::move(*snapshot);
+  }
   constexpr std::string_view kAuxiliaryFiles[] = {
       "tokens",    "tokenizer", "bpe_vocab", "bpe_model",  "hotwords_file", "lm",
       "rule_fsts", "rule_fars", "graph",     "hr_lexicon", "hr_rule_fsts"};
@@ -463,7 +473,7 @@ vinput::Expected<ModelInfo> ModelManager::Load(const std::string& model_id) cons
     return vinput::UnexpectedError(text_asset_key + " file not found: " + text_asset_path);
   }
 
-  const auto model_files = CheckModelFiles(info);
+  const auto model_files = LoadModelAssets(*info_result);
   if (!model_files) {
     return vinput::UnexpectedError(model_files.error());
   }

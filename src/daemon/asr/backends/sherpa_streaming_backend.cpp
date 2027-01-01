@@ -269,11 +269,11 @@ private:
   std::vector<RecognitionEvent> events_;
 };
 
-// Own metadata strings and hotword buffers; resource paths are borrowed from ModelInfo.
+// Own metadata strings and hotword buffers; resource paths and the token
+// snapshot are borrowed from ModelInfo.
 struct StreamingRecognizerConfigContext {
   std::string explicit_model_type;
   std::string modeling_unit;
-  std::string tokens_buf;
   std::string hotwords_buf;
   std::string normalized_transducer_hotwords;
   std::vector<std::string> hotword_warnings;
@@ -291,13 +291,19 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
 
   ctx.explicit_model_type = JsonString(model_cfg, "model_type");
   ctx.modeling_unit = JsonString(model_cfg, "modeling_unit");
-  ctx.tokens_buf = JsonString(model_cfg, "tokens_buf");
   ctx.hotwords_buf = JsonString(recognizer_cfg, "hotwords_buf");
 
   config.feat_config.sample_rate = JsonInt(feat_cfg, "sample_rate", 16000);
   config.feat_config.feature_dim = JsonInt(feat_cfg, "feature_dim", 80);
 
-  config.model_config.tokens = info.File("tokens").c_str();
+  const auto& tokens_path = info.File("tokens");
+  if (!info.tokens_buf.empty()) {
+    config.model_config.tokens_buf = info.tokens_buf.c_str();
+    config.model_config.tokens_buf_size = static_cast<int32_t>(info.tokens_buf.size());
+  } else if (!tokens_path.empty()) {
+    // Upstream rejects a token file alongside tokens_buf, so keep them exclusive.
+    config.model_config.tokens = tokens_path.c_str();
+  }
   config.model_config.num_threads = ChooseNumThreads(model_cfg, asr_config.thread_num);
   ctx.p_provider = JsonString(model_cfg, "provider", "cpu");
   config.model_config.provider = ctx.p_provider.c_str();
@@ -320,10 +326,6 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   }
   if (const auto& path = info.File("bpe_vocab"); !path.empty()) {
     config.model_config.bpe_vocab = path.c_str();
-  }
-  if (!ctx.tokens_buf.empty()) {
-    config.model_config.tokens_buf = ctx.tokens_buf.c_str();
-    config.model_config.tokens_buf_size = static_cast<int32_t>(ctx.tokens_buf.size());
   }
   if (const auto& path = info.File("rule_fsts"); !path.empty()) {
     config.rule_fsts = path.c_str();
