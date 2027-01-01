@@ -124,7 +124,7 @@ if (VINPUT_QT_VERSION_MAJOR)
   target_include_directories(test_config_manager PRIVATE ${CMAKE_SOURCE_DIR}/src/gui)
   set_target_properties(test_config_manager PROPERTIES AUTOMOC ON)
 
-  if (VINPUT_ENABLE_LOCAL_ASR)
+  if (VINPUT_ENABLE_LOCAL_ASR AND TARGET Qt${VINPUT_QT_VERSION_MAJOR}::Widgets)
     vinput_add_test(
       test_hotword_page
       SOURCES
@@ -136,6 +136,7 @@ if (VINPUT_QT_VERSION_MAJOR)
       ENV
       "QT_QPA_PLATFORM=offscreen"
     )
+    target_include_directories(test_hotword_page PRIVATE ${CMAKE_SOURCE_DIR}/src/gui)
     set_target_properties(test_hotword_page PROPERTIES AUTOMOC ON)
   endif ()
 endif ()
