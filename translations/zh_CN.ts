@@ -843,6 +843,44 @@
         <source>Failed to read hotwords file: %1</source>
         <translation>读取热词文件失败：%1</translation>
     </message>
+    <message>
+        <source>Remove unsupported hotwords</source>
+        <translation>移除不支持的热词</translation>
+    </message>
+    <message>
+        <source>No local ASR model is selected; hotwords cannot be validated.</source>
+        <translation>未选择本地 ASR 模型，无法校验热词。</translation>
+    </message>
+    <message>
+        <source>Cannot validate because the selected model failed to load: %1</source>
+        <translation>无法校验，因为所选模型加载失败：%1</translation>
+    </message>
+    <message>
+        <source>Hotwords file is invalid: %1</source>
+        <translation>热词文件无效：%1</translation>
+    </message>
+    <message>
+        <source>No unsupported hotwords found for the current model (%1).</source>
+        <translation>当前模型（%1）未发现不支持的热词。</translation>
+    </message>
+    <message>
+        <source>Current model: %1
+%2</source>
+        <translation>当前模型：%1
+%2</translation>
+    </message>
+    <message>
+        <source>Line %1: '%2' - %3</source>
+        <translation>第 %1 行：'%2' - %3</translation>
+    </message>
+    <message>
+        <source>Remove these unsupported hotword lines from the editor? This changes shared hotword content; saving will affect every local ASR provider/model using this file.
+
+Line(s): %1</source>
+        <translation>从编辑器中移除这些不支持的热词行吗？这会修改共享的热词内容；保存后将影响所有使用该文件的本地 ASR 提供方或模型。
+
+行号：%1</translation>
+    </message>
 </context>
 <context>
     <name>vinput::gui::LlmPage</name>
