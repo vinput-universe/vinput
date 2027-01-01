@@ -181,6 +181,21 @@ void TestDaemonAndCliShareValidation() {
 }
 
 void TestCliHotwordSuccessWithBrokenModel() {
+  const auto bus_dir = vinput::file::ScopedTempDir::Create();
+  Expect(bus_dir != nullptr, "Create isolated session-bus directory");
+  const char* bus = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+  const bool had_bus = bus != nullptr;
+  const std::string previous_bus = had_bus ? bus : "";
+  const auto restore_bus = vinput::MakeScopeExit([&]() {
+    if (had_bus) {
+      setenv("DBUS_SESSION_BUS_ADDRESS", previous_bus.c_str(), 1);
+    } else {
+      unsetenv("DBUS_SESSION_BUS_ADDRESS");
+    }
+  });
+  const std::string isolated_bus = "unix:path=" + (bus_dir->Path() / "absent-bus").string();
+  Expect(setenv("DBUS_SESSION_BUS_ADDRESS", isolated_bus.c_str(), 1) == 0,
+         "Prevent CLI tests from connecting to the user's daemon");
   const LocalModelFixture fixture;
   const auto metadata = fixture.dir / "vinput-model.json";
   std::filesystem::remove(metadata);
