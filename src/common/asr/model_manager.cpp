@@ -276,6 +276,9 @@ vinput::Expected<void> LoadModelAssets(ModelInfo& info) {
     if (!snapshot || snapshot->size() > kMaxTokenFileBytes) {
       return vinput::UnexpectedError("failed to read tokens file: " + path);
     }
+    if (snapshot->empty()) {
+      return vinput::UnexpectedError("tokens file is empty: " + path);
+    }
     info.tokens_buf = std::move(*snapshot);
   }
   constexpr std::string_view kAuxiliaryFiles[] = {

@@ -437,6 +437,10 @@ void TestStreamingTokenSnapshot() {
   WriteFile(hotwords, "hello\n");
   const auto batch = vinput::asr::LoadTransducerHotwordsForModel(*loaded, hotwords.string());
   TEST_ASSERT(batch.has_value() && batch->hotwords == "hello\n");
+  WriteFile(dir / "tokens.txt", "");
+  const auto empty = manager.Load(id);
+  TEST_ASSERT(!empty.has_value());
+  TEST_ASSERT(empty.error().find("tokens file is empty") != std::string::npos);
 }
 
 void TestOfflineUsesTokenFile() {
