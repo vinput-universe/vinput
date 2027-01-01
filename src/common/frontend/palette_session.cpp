@@ -341,7 +341,8 @@ void AppendDeviceItem(std::string id, std::string label, bool active, bool offli
   });
 }
 
-void AppendDeviceItems(std::string_view active_target, const std::vector<PaletteDevice>& devices,
+void AppendDeviceItems(std::string_view active_target,
+                       const std::vector<vinput::pulse::DeviceInfo>& devices, bool has_snapshot,
                        std::vector<PaletteItem>* items) {
   const bool default_active = IsDefaultCaptureTarget(active_target);
   AppendDeviceItem("default", _("System default"), default_active, false, items);
@@ -349,20 +350,20 @@ void AppendDeviceItems(std::string_view active_target, const std::vector<Palette
   const std::string active(active_target);
   bool active_found = false;
   for (const auto& device : devices) {
-    if (device.id.empty() || device.id == "default") {
+    if (device.name.empty() || device.name == "default") {
       continue;
     }
-    const bool is_active = !default_active && device.id == active;
+    const bool is_active = !default_active && device.name == active;
     if (is_active) {
       active_found = true;
     }
     if (device.is_sink_monitor && !is_active) {
       continue;
     }
-    AppendDeviceItem(device.id, device.label, is_active, false, items);
+    AppendDeviceItem(device.name, device.description, is_active, false, items);
   }
   if (!default_active && !active_found) {
-    AppendDeviceItem(active, active, true, true, items);
+    AppendDeviceItem(active, active, true, has_snapshot, items);
   }
 }
 
@@ -433,22 +434,6 @@ PaletteActionOutcome ExecuteProcess(const PaletteItem& item, const PaletteBacken
 
 } // namespace
 
-PaletteSession::PaletteSession()
-    : PaletteSession([] {
-        std::vector<PaletteDevice> devices;
-        for (const auto& source : vinput::pulse::EnumerateAudioSources()) {
-          devices.push_back(PaletteDevice{
-              .id = source.name,
-              .label = source.description.empty() ? source.name : source.description,
-              .is_sink_monitor = source.is_sink_monitor,
-          });
-        }
-        return devices;
-      }) {}
-
-PaletteSession::PaletteSession(std::function<std::vector<PaletteDevice>()> enumerate_devices)
-    : enumerate_devices_(std::move(enumerate_devices)) {}
-
 void PaletteSession::Reload(const std::vector<vinput::dbus::ClientStatus>* cached_statuses) {
   ReloadFromConfig(LoadCoreConfig(), cached_statuses);
 }
@@ -456,7 +441,6 @@ void PaletteSession::Reload(const std::vector<vinput::dbus::ClientStatus>* cache
 void PaletteSession::ReloadFromConfig(
     const CoreConfig& config, const std::vector<vinput::dbus::ClientStatus>* cached_statuses) {
   selected_device_ = config.global.captureDevice;
-  device_items_loaded_ = false;
   items_.clear();
   AppendCommandItems(&items_);
 
@@ -466,6 +450,7 @@ void PaletteSession::ReloadFromConfig(
   AppendModelItems(config, &items_);
   AppendAsrItems(config, i18n_map, &items_);
   AppendSceneItems(config, &items_);
+  AppendDeviceItems(selected_device_, devices_, has_device_snapshot_, &items_);
 
   std::unordered_map<std::string, vinput::dbus::ClientStatus> status_map;
   if (cached_statuses != nullptr) {
@@ -480,28 +465,28 @@ void PaletteSession::ReloadFromConfig(
 
 void PaletteSession::SetQuery(std::string query) {
   query_ = std::move(query);
-  const ParsedQuery parsed = ParseQuery(query_);
-  if (parsed.command != nullptr && parsed.command->target == PaletteKind::Device) {
-    EnsureDeviceItems();
-  }
   RefreshFilter();
 }
 
-void PaletteSession::EnsureDeviceItems() {
-  if (device_items_loaded_) {
-    return;
-  }
-  device_items_loaded_ = true;
-  std::vector<PaletteDevice> devices;
-  if (enumerate_devices_) {
-    devices = enumerate_devices_();
-  }
-  AppendDeviceItems(selected_device_, devices, &items_);
+bool PaletteSession::IsDeviceQuery() const {
+  const ParsedQuery parsed = ParseQuery(query_);
+  return parsed.command != nullptr && parsed.command->target == PaletteKind::Device;
+}
+
+void PaletteSession::UpdateDevices(std::vector<vinput::pulse::DeviceInfo> devices) {
+  devices_ = std::move(devices);
+  has_device_snapshot_ = true;
+  std::erase_if(items_, [](const PaletteItem& item) { return item.kind == PaletteKind::Device; });
+  AppendDeviceItems(selected_device_, devices_, has_device_snapshot_, &items_);
+  RefreshFilter();
 }
 
 void PaletteSession::Clear() {
   query_.clear();
+  items_.clear();
   filtered_indices_.clear();
+  devices_.clear();
+  has_device_snapshot_ = false;
 }
 
 void PaletteSession::RefreshFilter() {

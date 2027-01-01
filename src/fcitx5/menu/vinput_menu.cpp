@@ -2,7 +2,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
 #include <fcitx-utils/dbus/message.h>
+#include <fcitx-utils/event.h>
 #include <fcitx-utils/i18n.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysymgen.h>
@@ -224,6 +226,8 @@ public:
     if (!comment.empty()) {
 #ifdef VINPUT_FCITX5_CORE_HAVE_SET_COMMENT
       setComment(fcitx::Text(comment));
+#else
+      setText(fcitx::Text(text + "  " + comment));
 #endif
     }
   }
@@ -411,6 +415,30 @@ void VinputEngine::showPaletteMenu(fcitx::InputContext* ic, const std::string& i
   rebuildPaletteMenu(ic);
 }
 
+void VinputEngine::requestDeviceSnapshot() {
+  if (!palette_session_.IsDeviceQuery() || palette_session_.HasDeviceSnapshot() ||
+      device_query_event_ || !device_query_.Start()) {
+    return;
+  }
+  const std::weak_ptr<bool> token = lifetime_token_;
+  device_query_event_ =
+      instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 50'000, 0,
+                                          [this, token](auto* event, uint64_t) {
+                                            if (token.expired() || !palette_menu_visible_) {
+                                              return false;
+                                            }
+                                            if (auto devices = device_query_.Poll()) {
+                                              palette_session_.UpdateDevices(std::move(*devices));
+                                              rebuildPaletteMenu(palette_menu_ic_);
+                                              return false;
+                                            }
+                                            event->setNextInterval(50'000);
+                                            event->setOneShot();
+                                            return true;
+                                          });
+  device_query_event_->setOneShot();
+}
+
 void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic) {
   if (ic == nullptr) {
     return;
@@ -427,12 +455,15 @@ void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic) {
   }
   SelectFirstCandidate(candidate_list.get());
 
+  requestDeviceSnapshot();
   SetMenuTitle(ic, palette_session_.MenuTitle(), candidate_list.get());
   ic->inputPanel().setCandidateList(std::move(candidate_list));
   ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
 
 void VinputEngine::resetPaletteMenuState() {
+  device_query_event_.reset();
+  device_query_.Cancel();
   palette_menu_ic_ = nullptr;
   palette_menu_visible_ = false;
   palette_session_.Clear();

@@ -89,6 +89,8 @@ void PresentMenuHeader(IBusEngine* engine, const EngineState* state) {
   }
 }
 
+void RequestDeviceSnapshot(IBusEngine* engine, EngineState* state);
+
 void RebuildPaletteMenuWithFocus(IBusEngine* engine, EngineState* state, int fallback_focus,
                                  const FocusIdentity* target_identity) {
   IBusLookupTable* table = EnsureLookupTable(state);
@@ -124,6 +126,33 @@ void RebuildPaletteMenuWithFocus(IBusEngine* engine, EngineState* state, int fal
 
   state->menu_mode = MenuMode::Palette;
   PresentMenuHeader(engine, state);
+  RequestDeviceSnapshot(engine, state);
+}
+
+using DeviceQueryContext = std::pair<IBusEngine*, EngineState*>;
+
+gboolean OnDeviceQueryTimeout(gpointer arg) {
+  const auto [engine, state] = *static_cast<DeviceQueryContext*>(arg);
+  if (auto devices = state->device_query.Poll()) {
+    state->device_query_source = 0;
+    state->palette.UpdateDevices(std::move(*devices));
+    RebuildPaletteMenuWithFocus(engine, state, -1, nullptr);
+    return G_SOURCE_REMOVE;
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+void FreeDeviceQueryContext(gpointer arg) {
+  delete static_cast<DeviceQueryContext*>(arg);
+}
+
+void RequestDeviceSnapshot(IBusEngine* engine, EngineState* state) {
+  if (state->palette.IsDeviceQuery() && !state->palette.HasDeviceSnapshot() &&
+      state->device_query_source == 0 && state->device_query.Start()) {
+    state->device_query_source =
+        g_timeout_add_full(G_PRIORITY_DEFAULT, 50, OnDeviceQueryTimeout,
+                           new DeviceQueryContext(engine, state), FreeDeviceQueryContext);
+  }
 }
 
 void ActivateMenuIndex(IBusEngine* engine, EngineState* state, guint index) {
@@ -233,6 +262,11 @@ void CloseMenu(IBusEngine* engine, EngineState* state) {
   }
   state->menu_mode = MenuMode::None;
   state->menu_key_pending = false;
+  if (state->device_query_source != 0) {
+    g_source_remove(state->device_query_source);
+    state->device_query_source = 0;
+  }
+  state->device_query.Cancel();
   state->palette.Clear();
   state->result_candidates.clear();
   ibus_engine_hide_lookup_table(engine);

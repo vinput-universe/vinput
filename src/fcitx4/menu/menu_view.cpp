@@ -278,12 +278,41 @@ void RebuildPaletteMenuWithFocus(VinputModule* mod, int fallback_focus,
 
 } // namespace
 
+namespace {
+
+void OnDeviceQueryTimeout(void* arg) {
+  auto* mod = static_cast<VinputModule*>(arg);
+  mod->device_query_timeout_id = 0;
+  if (auto devices = mod->device_query.Poll()) {
+    mod->palette.UpdateDevices(std::move(*devices));
+    RebuildPaletteMenu(mod, true);
+  } else {
+    mod->device_query_timeout_id =
+        FcitxInstanceAddTimeout(mod->instance, 50, OnDeviceQueryTimeout, mod);
+  }
+}
+
+void RequestDeviceSnapshot(VinputModule* mod) {
+  if (mod->palette.IsDeviceQuery() && !mod->palette.HasDeviceSnapshot() &&
+      mod->device_query_timeout_id == 0 && mod->device_query.Start()) {
+    mod->device_query_timeout_id =
+        FcitxInstanceAddTimeout(mod->instance, 50, OnDeviceQueryTimeout, mod);
+  }
+}
+
+} // namespace
+
 void CloseMenu(VinputModule* mod) {
   if (!mod || mod->menu_mode == MenuMode::None) {
     return;
   }
   mod->menu_mode = MenuMode::None;
   mod->menu_key_pending = false;
+  if (mod->device_query_timeout_id != 0) {
+    FcitxInstanceRemoveTimeoutById(mod->instance, mod->device_query_timeout_id);
+    mod->device_query_timeout_id = 0;
+  }
+  mod->device_query.Cancel();
   mod->palette.Clear();
   mod->result_candidates.clear();
   FcitxInstanceCleanInputWindow(mod->instance);
@@ -296,6 +325,7 @@ void RebuildPaletteMenu(VinputModule* mod, bool preserve_focus) {
   }
   const int prev_focus = preserve_focus ? CurrentMenuFocusIndex(mod->instance) : -1;
   RebuildPaletteMenuWithFocus(mod, prev_focus, nullptr);
+  RequestDeviceSnapshot(mod);
 }
 
 void OpenPaletteMenu(VinputModule* mod) {

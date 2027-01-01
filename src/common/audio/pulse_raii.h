@@ -10,6 +10,7 @@
 #include <pulse/operation.h>
 #include <pulse/stream.h>
 #include <pulse/thread-mainloop.h>
+#include <stop_token>
 #include <utility>
 
 namespace vinput::pulse {
@@ -265,7 +266,7 @@ private:
 // Bounded-timeout synchronous PulseAudio control session for introspection and volume queries.
 class PulseSyncSession {
 public:
-  PulseSyncSession() = default;
+  explicit PulseSyncSession(std::stop_token stop = {}) : stop_(stop) {}
   ~PulseSyncSession() {
     ctx_.Reset();
     loop_.Reset();
@@ -287,7 +288,7 @@ private:
   bool StepUntil(const Predicate& done, std::chrono::steady_clock::time_point deadline) {
     while (!done()) {
       const auto now = std::chrono::steady_clock::now();
-      if (now >= deadline) {
+      if (now >= deadline || stop_.stop_requested()) {
         return false;
       }
       const auto remaining_us =
@@ -306,6 +307,7 @@ private:
     return true;
   }
 
+  std::stop_token stop_;
   ScopedMainloop loop_;
   ScopedContext ctx_;
   int last_error_{0};

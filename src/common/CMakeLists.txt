@@ -73,18 +73,24 @@ if (VINPUT_BUILD_CORE)
   target_link_libraries(
     common PUBLIC config CURL::libcurl LibArchive::LibArchive indicators::indicators
   )
-
 endif ()
 
-add_library(pulse_device STATIC audio/pulse_device.cpp)
-
-set_target_properties(
-  pulse_device PROPERTIES POSITION_INDEPENDENT_CODE ON OUTPUT_NAME "vinput-pulse-device"
+if (VINPUT_BUILD_CORE
+    OR VINPUT_BUILD_FCITX5_ADDON
+    OR VINPUT_BUILD_FCITX4_ADDON
+    OR VINPUT_BUILD_IBUS_FRONTEND
+    OR BUILD_TESTING
 )
+  add_library(pulse_device STATIC audio/pulse_device.cpp audio/device_query.cpp)
 
-target_include_directories(pulse_device PUBLIC ${CMAKE_SOURCE_DIR}/src)
+  set_target_properties(
+    pulse_device PROPERTIES POSITION_INDEPENDENT_CODE ON OUTPUT_NAME "vinput-pulse-device"
+  )
 
-target_link_libraries(pulse_device PUBLIC config PkgConfig::PULSEAUDIO)
+  target_include_directories(pulse_device PUBLIC ${CMAKE_SOURCE_DIR}/src)
+
+  target_link_libraries(pulse_device PUBLIC config PkgConfig::PULSEAUDIO)
+endif ()
 
 if (VINPUT_BUILD_FCITX5_ADDON
     OR VINPUT_BUILD_FCITX4_ADDON

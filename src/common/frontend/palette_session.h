@@ -8,6 +8,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/audio/pulse_device.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 
@@ -20,12 +21,6 @@ enum class PaletteKind : std::uint8_t {
   CommandModel,
   Process,
   Device,
-};
-
-struct PaletteDevice {
-  std::string id;
-  std::string label;
-  bool is_sink_monitor{false};
 };
 
 struct PaletteItem {
@@ -65,13 +60,13 @@ struct PaletteBackendOps {
 
 class PaletteSession {
 public:
-  PaletteSession();
-  explicit PaletteSession(std::function<std::vector<PaletteDevice>()> enumerate_devices);
-
   void Reload(const std::vector<vinput::dbus::ClientStatus>* cached_statuses = nullptr);
   void ReloadFromConfig(const CoreConfig& config,
                         const std::vector<vinput::dbus::ClientStatus>* cached_statuses = nullptr);
   void SetQuery(std::string query);
+  void UpdateDevices(std::vector<vinput::pulse::DeviceInfo> devices);
+  [[nodiscard]] bool IsDeviceQuery() const;
+  [[nodiscard]] bool HasDeviceSnapshot() const noexcept { return has_device_snapshot_; }
   void Clear();
 
   [[nodiscard]] const std::string& Query() const noexcept { return query_; }
@@ -84,12 +79,11 @@ public:
                                                     const PaletteBackendOps& ops) const;
 
 private:
-  void EnsureDeviceItems();
   void RefreshFilter();
 
-  std::function<std::vector<PaletteDevice>()> enumerate_devices_;
+  std::vector<vinput::pulse::DeviceInfo> devices_;
   std::string selected_device_;
-  bool device_items_loaded_{false};
+  bool has_device_snapshot_{false};
   std::vector<PaletteItem> items_;
   std::vector<std::size_t> filtered_indices_;
   std::string query_;

@@ -253,7 +253,9 @@ All frontends (Fcitx5, Fcitx4, and IBus) share the top-level `hotkeys` section i
 |-----|---------|----------|
 | Trigger Key | `Alt_R` | Tap (< 200ms) to toggle recording; hold (>= 200ms) to push-to-talk |
 | Command Key | `Control_R` | Hold after selecting text to rewrite with voice command |
-| Menu / Palette Key | `Shift_R` | Fcitx5: unified command palette (`/model`, `/asr`, `/scene`, `/proc`); Fcitx4 & IBus: scene selection menu |
+| Menu / Palette Key | `Shift_R` | Unified command palette (`/model`, `/asr`, `/scene`, `/proc`, `/device`) |
+
+Select `/device` in the palette (or type `/d`) to switch the recording device. Choose “System default” to follow the desktop input source. The selection is saved and applies to the next recording, without restarting the daemon.
 
 ### Non-streaming previews (local offline models)
 

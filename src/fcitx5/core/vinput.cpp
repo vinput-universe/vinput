@@ -349,6 +349,8 @@ VinputEngine::VinputEngine(fcitx::Instance* instance) : instance_(instance) {
 
 VinputEngine::~VinputEngine() {
   lifetime_token_.reset();
+  device_query_event_.reset();
+  device_query_.Cancel();
 
   flushContextBuffer();
   context_writer_.reset(); // Persist all queued entries before addon teardown.

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/asr/recognition_result.h"
+#include "common/audio/device_query.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 #include "common/frontend/palette_session.h"
@@ -29,6 +30,8 @@ struct VinputModule {
   VinputConfig config{};
   std::unique_ptr<DbusClient> dbus_client;
   vinput::frontend::PaletteSession palette;
+  vinput::pulse::DeviceQuery device_query;
+  uint64_t device_query_timeout_id = 0;
   std::vector<vinput::result::Candidate> result_candidates;
   std::string active_scene;
   int max_preview_width = CoreConfig::Preview::kDefaultMaxWidth;
@@ -45,6 +48,12 @@ struct VinputModule {
   bool menu_key_pending = false;
   std::uint32_t pending_cancel_idle = 0;
   uint64_t dbus_timeout_id = 0;
+
+  ~VinputModule() {
+    if (device_query_timeout_id != 0) {
+      FcitxInstanceRemoveTimeoutById(instance, device_query_timeout_id);
+    }
+  }
 
   void ResetHotkeyState() noexcept {
     hotkey_held = false;

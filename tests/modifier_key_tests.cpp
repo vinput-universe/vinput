@@ -266,6 +266,24 @@ void TestMultiTriggerIsolation(TestInputContext& ic, VinputEngine& engine) {
   expect(!engine.isPendingStart(), "Pending start timer is cleared after F8 interaction");
 }
 
+void TestPaletteComments(TestInputContext& ic) {
+  const auto list = ic.inputPanel().candidateList();
+  expect(list != nullptr && list->size() == 5, "Palette lists all five top-level commands");
+  vinput::frontend::PaletteSession expected;
+  expected.Reload(nullptr);
+  for (int i = 0; i < list->size(); ++i) {
+    const auto* item = expected.VisibleItem(static_cast<std::size_t>(i));
+    expect(item != nullptr, "Expected palette item exists");
+#ifdef VINPUT_FCITX5_CORE_HAVE_SET_COMMENT
+    expect(list->candidate(i).comment().toString() == item->comment,
+           "Modern Fcitx5 displays palette comments separately");
+#else
+    expect(list->candidate(i).text().toString() == item->text + "  " + item->comment,
+           "Legacy Fcitx5 includes palette comments in the candidate text");
+#endif
+  }
+}
+
 void TestMenuKeyTriggerAndCombination(TestInputContext& ic, VinputEngine& engine) {
   std::cout << "--- 5. Testing Menu Key (Shift_R) Release-Based Trigger & Combination ---\n";
   // 5a. Shift_R + A combination: Shift_R press is consumed, A interrupts and passes through,
@@ -292,6 +310,7 @@ void TestMenuKeyTriggerAndCombination(TestInputContext& ic, VinputEngine& engine
   engine.handleKeyEvent(solo_shift_r);
   expect(solo_shift_r.filtered() && solo_shift_r.accepted(),
          "Solo Shift_R release is consumed and triggers palette");
+  TestPaletteComments(ic);
 
   // 5c. Second solo Shift_R tap: press and release are consumed, toggles palette closed
   fcitx::KeyEvent close_shift_p(&ic, fcitx::Key(FcitxKey_Shift_R), false);
