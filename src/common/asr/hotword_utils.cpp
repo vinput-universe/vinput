@@ -701,23 +701,20 @@ bool CanEncodeCjkcharWord(std::string_view word, const std::unordered_set<std::s
   std::size_t offset = 0;
   while (offset < word.size()) {
     const std::size_t start = offset;
-    bool first = true;
-    while (offset < word.size()) {
+    bool merged = false;
+    do {
       std::size_t bytes = 0;
       char32_t cp = 0;
       if (!unicode::utf8::decode_codepoint(word.data() + offset, word.size() - offset, bytes, cp)) {
         return false;
       }
       const bool word_character = IsCjkcharWordCharacter(word.substr(offset, bytes));
-      if (!first && !word_character) {
+      if (offset != start && !word_character) {
         break;
       }
       offset += bytes;
-      if (!word_character) {
-        break;
-      }
-      first = false;
-    }
+      merged = word_character;
+    } while (merged && offset < word.size());
     if (!tokens.contains(std::string(word.substr(start, offset - start)))) {
       return false;
     }
