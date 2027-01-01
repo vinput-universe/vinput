@@ -21,11 +21,10 @@
 #include "common/asr/bpe_vocab_exporter.h"
 #include "common/asr/model_manager.h"
 #include "common/i18n.h"
+#include "common/json/json_access.h"
 #include "common/utils/expected.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/string_utils.h"
-
-#include "daemon/asr/sherpa_json_helpers.h"
 
 namespace vinput::asr {
 
@@ -650,7 +649,7 @@ vinput::Expected<void> CheckTransducerEntries(const ModelInfo& info,
     return {};
   }
 
-  const std::string modeling_unit = JsonString(info.model_config, "modeling_unit");
+  const std::string modeling_unit = vinput::json::String(info.model_config, "modeling_unit");
   if (modeling_unit == "bpe") {
     const std::string bpe_vocab = info.File("bpe_vocab");
     if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab)) {
@@ -766,7 +765,7 @@ bool LoadPromptHotwordsCsv(const std::string& path, std::string* hotwords, std::
 }
 
 bool ValidateTransducerHotwordAssets(const ModelInfo& info, std::string* error) {
-  const std::string modeling_unit = JsonString(info.model_config, "modeling_unit");
+  const std::string modeling_unit = vinput::json::String(info.model_config, "modeling_unit");
   if (modeling_unit.empty()) {
     return SetError(error, "hotword-capable transducer is missing model.modeling_unit; "
                            "reinstall or update the model");

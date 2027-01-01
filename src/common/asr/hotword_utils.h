@@ -45,8 +45,8 @@ bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std:
 
 // Loads transducer hotwords and validates transducer tokenizer assets for `info`
 // in a single pass. Under modeling_unit="bpe", connected CJK words that cannot
-// be segmented without <unk> are split at ideograph boundaries; any remaining
-// unencodable tokens are returned as non-fatal warnings.
+// be segmented without <unk> are split at ideograph boundaries. If any entry is
+// unencodable, `hotwords` stays empty and issues/warnings identify the entries.
 [[nodiscard]] vinput::Expected<TransducerHotwordsResult>
 LoadTransducerHotwordsForModel(const ModelInfo& info, const std::string& path);
 
