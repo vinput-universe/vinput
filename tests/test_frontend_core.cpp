@@ -385,6 +385,28 @@ void TestPaletteDeviceListing() {
          "Closing palette discards device snapshot and query");
 }
 
+void TestPaletteDeviceTargetNormalization() {
+  const ScopedTempXdgEnv xdg_guard;
+  PaletteSession session;
+  CoreConfig cfg = DefaultConfigForDeviceTest();
+  cfg.global.captureDevice = "  alsa_input.usb  ";
+  session.ReloadFromConfig(cfg, nullptr);
+  session.SetQuery("/device ");
+  session.UpdateDevices(SampleDevices());
+  Expect(session.VisibleCount() == 3 && session.ActiveVisibleIndex() == 2,
+         "Padded configured microphone matches the actual recording target");
+  Expect(session.VisibleItem(2)->id == "alsa_input.usb" && session.VisibleItem(2)->active,
+         "Audio server device identifiers remain unchanged");
+  for (const auto* target : {"  @DEFAULT_SOURCE@  ", " default ", "   "}) {
+    cfg.global.captureDevice = target;
+    session.ReloadFromConfig(cfg, nullptr);
+    Expect(session.VisibleCount() == 3 && session.ActiveVisibleIndex() == 0,
+           "Padded default aliases mark system default active without an offline duplicate");
+    Expect(session.VisibleItem(0)->id == "default" && session.VisibleItem(0)->active,
+           "Menu default marker agrees with recording target resolution");
+  }
+}
+
 void TestPaletteDeviceSelection() {
   const ScopedTempXdgEnv xdg_guard;
   CoreConfig cfg = DefaultConfigForDeviceTest();
@@ -438,6 +460,7 @@ int main() {
   TestPreeditFormatting();
   TestPaletteSession();
   TestPaletteDeviceListing();
+  TestPaletteDeviceTargetNormalization();
   TestPaletteDeviceSelection();
   std::cout << "test_frontend_core passed\n";
   return 0;

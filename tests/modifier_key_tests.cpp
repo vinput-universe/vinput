@@ -266,6 +266,15 @@ void TestMultiTriggerIsolation(TestInputContext& ic, VinputEngine& engine) {
   expect(!engine.isPendingStart(), "Pending start timer is cleared after F8 interaction");
 }
 
+std::string ExpectedPaletteText(std::string text, const std::string& comment) {
+#ifdef VINPUT_FCITX5_CORE_HAVE_SET_COMMENT
+  (void)comment;
+#else
+  text += "  " + comment;
+#endif
+  return text;
+}
+
 void TestPaletteComments(TestInputContext& ic) {
   const auto list = ic.inputPanel().candidateList();
   expect(list != nullptr && list->size() == 5, "Palette lists all five top-level commands");
@@ -277,10 +286,9 @@ void TestPaletteComments(TestInputContext& ic) {
 #ifdef VINPUT_FCITX5_CORE_HAVE_SET_COMMENT
     expect(list->candidate(i).comment().toString() == item->comment,
            "Modern Fcitx5 displays palette comments separately");
-#else
-    expect(list->candidate(i).text().toString() == item->text + "  " + item->comment,
-           "Legacy Fcitx5 includes palette comments in the candidate text");
 #endif
+    expect(list->candidate(i).text().toString() == ExpectedPaletteText(item->text, item->comment),
+           "Palette text includes comments when separate comments are unavailable");
   }
 }
 
@@ -341,12 +349,14 @@ void TestPaletteMenuPaginationAndSelection(fcitx::Instance& instance, TestInputC
   expect(candidate_list != nullptr, "Candidate list must be present after opening palette");
   auto* pageable = candidate_list->toPageable();
   expect(pageable != nullptr, "Candidate list must implement PageableCandidateList");
-  expect(pageable->totalPages() == 2, "4 command entries with pageSize 2 must form 2 pages");
+  expect(pageable->totalPages() == 3, "5 command entries with pageSize 2 must form 3 pages");
   expect(pageable->currentPage() == 0, "Initial page must be page 0");
   expect(candidate_list->size() == 2, "First page must contain 2 candidates");
-  expect(candidate_list->candidate(0).text().toString() == "/model (/m)",
+  expect(candidate_list->candidate(0).text().toString() ==
+             ExpectedPaletteText("/model (/m)", _("Switch command model")),
          "First candidate must be /model (/m)");
-  expect(candidate_list->candidate(1).text().toString() == "/asr (/a)",
+  expect(candidate_list->candidate(1).text().toString() ==
+             ExpectedPaletteText("/asr (/a)", _("Switch ASR provider or model")),
          "Second candidate must be /asr (/a)");
 
   // 6b. Page down to page 1
@@ -355,10 +365,25 @@ void TestPaletteMenuPaginationAndSelection(fcitx::Instance& instance, TestInputC
   expect(pgdn.filtered() && pgdn.accepted(), "Page_Down must be filtered and accepted");
   expect(pageable->currentPage() == 1, "Pageable current page must now be 1");
   expect(candidate_list->size() == 2, "Second page must contain remaining 2 candidates");
-  expect(candidate_list->candidate(0).text().toString() == "/scene (/s)",
+  expect(candidate_list->candidate(0).text().toString() ==
+             ExpectedPaletteText("/scene (/s)", _("Switch dictation scene")),
          "Page 1 first candidate must be /scene (/s)");
-  expect(candidate_list->candidate(1).text().toString() == "/proc (/p)",
+  expect(candidate_list->candidate(1).text().toString() ==
+             ExpectedPaletteText("/proc (/p)", _("Manage client processes")),
          "Page 1 second candidate must be /proc (/p)");
+
+  fcitx::KeyEvent pgdn_device(&ic, fcitx::Key(FcitxKey_Page_Down), false);
+  engine.handleKeyEvent(pgdn_device);
+  expect(pgdn_device.filtered() && pgdn_device.accepted(), "Third-page navigation is consumed");
+  expect(pageable->currentPage() == 2 && candidate_list->size() == 1,
+         "Third page contains the remaining device command");
+  expect(candidate_list->candidate(0).text().toString() ==
+             ExpectedPaletteText("/device (/d)", _("Switch recording device")),
+         "Third-page candidate is /device with its description");
+  fcitx::KeyEvent pgup_scene(&ic, fcitx::Key(FcitxKey_Page_Up), false);
+  engine.handleKeyEvent(pgup_scene);
+  expect(pgup_scene.filtered() && pgup_scene.accepted() && pageable->currentPage() == 1,
+         "Return to the scene/process page before testing selection");
 
   // 6c. Select first candidate on page 1 with digit key '1' (digitSelection() == 0)
   fcitx::KeyEvent digit_1_p(&ic, fcitx::Key(FcitxKey_1), false);

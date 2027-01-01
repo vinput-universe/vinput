@@ -310,10 +310,6 @@ void AppendClientGroup(const std::vector<ClientSpec>& clients, bool is_trigger,
   }
 }
 
-bool IsDefaultCaptureTarget(std::string_view target) {
-  return target.empty() || target == "default" || target == "@DEFAULT_SOURCE@";
-}
-
 void AppendDeviceItem(std::string id, std::string label, bool active, bool offline,
                       std::vector<PaletteItem>* items) {
   if (label.empty()) {
@@ -344,10 +340,9 @@ void AppendDeviceItem(std::string id, std::string label, bool active, bool offli
 void AppendDeviceItems(std::string_view active_target,
                        const std::vector<vinput::pulse::DeviceInfo>& devices, bool has_snapshot,
                        std::vector<PaletteItem>* items) {
-  const bool default_active = IsDefaultCaptureTarget(active_target);
+  const std::string active = vinput::pulse::ResolveCaptureTarget(active_target).source_name;
+  const bool default_active = active.empty();
   AppendDeviceItem("default", _("System default"), default_active, false, items);
-
-  const std::string active(active_target);
   bool active_found = false;
   for (const auto& device : devices) {
     if (device.name.empty() || device.name == "default") {
