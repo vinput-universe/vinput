@@ -642,6 +642,45 @@ void TestNonBpeEncodingBelongsToRecognizer() {
   }
 }
 
+void TestPinnedBpeRuntimeSkipsMixedUnknown() {
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+  const auto vocab = temp_dir->Path() / "bpe.vocab";
+  const auto hotwords = temp_dir->Path() / "shared.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(vocab, "<unk>\t0\n▁known\t-1\n").has_value());
+  const std::string content = "▁known:2\n▁known missing\n";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, content).has_value());
+  ModelInfo info;
+  info.model_config["modeling_unit"] = "bpe";
+  info.files["bpe_vocab"] = vocab.string();
+  const auto loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
+  TEST_ASSERT(loaded.has_value());
+  TEST_ASSERT(loaded->hotwords.empty());
+  TEST_ASSERT(loaded->warnings.size() == 1);
+  TEST_ASSERT(loaded->warnings[0].find("missing") != std::string::npos);
+  const auto unchanged = vinput::file::ReadTextFile(hotwords);
+  TEST_ASSERT(unchanged.has_value() && *unchanged == content);
+}
+
+void TestRuntimeFileBoundary() {
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+  const auto hotwords = temp_dir->Path() / "shared.txt";
+  ModelInfo info;
+  info.model_config["modeling_unit"] = "cjkchar";
+  const auto empty = LoadTransducerHotwordsForModel(info, "");
+  TEST_ASSERT(empty.has_value() && empty->hotwords.empty() && empty->warnings.empty());
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, "known\nword :2\n").has_value());
+  const auto bad_score = LoadTransducerHotwordsForModel(info, hotwords.string());
+  TEST_ASSERT(!bad_score.has_value());
+  TEST_ASSERT(bad_score.error().find("line 2") != std::string::npos);
+  const std::string embedded_nul("word\0", 5);
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, embedded_nul).has_value());
+  const auto bad_text = LoadTransducerHotwordsForModel(info, hotwords.string());
+  TEST_ASSERT(!bad_text.has_value());
+  TEST_ASSERT(bad_text.error().find("embedded NUL") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -657,6 +696,8 @@ int main() {
   TestBpeHotwordShorterTiePreservesValidWord();
   TestHotwordAssetFilesystemErrors();
   TestNonBpeEncodingBelongsToRecognizer();
+  TestPinnedBpeRuntimeSkipsMixedUnknown();
+  TestRuntimeFileBoundary();
 
   std::printf("All test_hotword_utils tests passed!\n");
   return 0;
