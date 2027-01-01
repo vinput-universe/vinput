@@ -13,6 +13,7 @@
 
 #include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
+#include "common/asr/model_manifest.h"
 #include "common/asr/selection.h"
 #include "common/config/core_config_types.h"
 #include "common/config/core_config_view.h"
@@ -688,14 +689,26 @@ void TestSharedModelMetadataBehavior() {
   RemoteModelEntry legacy;
   legacy.vinput_model = glz::json_t(glz::json_t::object_t{{"model_type", "legacy"}});
   TEST_ASSERT(legacy.model_type() == "legacy");
+  TEST_ASSERT(legacy.Manifest().family == "legacy");
   RemoteModelEntry canonical;
   canonical.vinput_model =
       glz::json_t(glz::json_t::object_t{{"family", "transducer"}, {"model_type", "legacy"}});
   TEST_ASSERT(canonical.model_type() == "transducer");
+  TEST_ASSERT(canonical.Manifest().family == "transducer");
   RemoteModelEntry empty_family;
   empty_family.vinput_model =
       glz::json_t(glz::json_t::object_t{{"family", ""}, {"model_type", "legacy"}});
   TEST_ASSERT(empty_family.model_type().empty());
+  TEST_ASSERT(empty_family.Manifest().family.empty());
+  for (const auto& non_string :
+       {glz::json_t(), glz::json_t(false), glz::json_t(42), glz::json_t(glz::json_t::array_t{}),
+        glz::json_t(glz::json_t::object_t{})}) {
+    RemoteModelEntry invalid_family;
+    invalid_family.vinput_model =
+        glz::json_t(glz::json_t::object_t{{"family", non_string}, {"model_type", "legacy"}});
+    TEST_ASSERT(invalid_family.model_type() == "legacy");
+    TEST_ASSERT(invalid_family.Manifest().family == "legacy");
+  }
 }
 
 void TestRuntimeLanguageHintCompatibility() {
@@ -943,6 +956,8 @@ void TestFetchModelRegistryFromCache() {
       "language": "zh_en",
       "vinput_model": {
         "family": "transducer",
+        "language": "en",
+        "size_bytes": 123,
         "supports_hotwords": true,
         "supports_token_timestamps": true
       },
@@ -974,6 +989,10 @@ void TestFetchModelRegistryFromCache() {
   TEST_ASSERT(entries[0].urls[0] == "https://example.invalid/demo.tar.bz2");
   TEST_ASSERT(entries[0].size_bytes == 4096);
   TEST_ASSERT(entries[0].language == "zh_en");
+  const auto manifest = entries[0].Manifest();
+  TEST_ASSERT(manifest.family == "transducer");
+  TEST_ASSERT(manifest.supports_hotwords);
+  TEST_ASSERT(manifest.supports_token_timestamps);
   TEST_ASSERT(entries[0].model_type() == "transducer");
   TEST_ASSERT(entries[0].supports_hotwords());
   TEST_ASSERT(entries[0].supports_token_timestamps());

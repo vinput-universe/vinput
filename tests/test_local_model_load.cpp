@@ -13,6 +13,7 @@
 #include "common/config/core_config.h"
 #include "common/config/core_config_types.h"
 #include "common/json/json_access.h"
+#include "common/registry/registry_cache.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/path_utils.h"
 #include "common/utils/scope_guard.h"
@@ -135,6 +136,114 @@ void TestCliModelInfoPreservesJsonAndTable() {
   Expect(errors.str().empty(), "Valid model info must not report errors");
 }
 
+void TestCliListModelsPreservesJsonAndTable() {
+  const LocalModelFixture fixture;
+  Expect(vinput::file::AtomicWriteTextFile(vinput::path::CoreConfigPath(),
+                                           R"({"registry":{"base_urls":["invalid://offline"]}})")
+             .has_value(),
+         "Configure offline registry fallback");
+  const auto cache_path = vinput::registry::cache::ModelRegistryPath();
+  std::filesystem::create_directories(cache_path.parent_path());
+  Expect(vinput::file::AtomicWriteTextFile(cache_path, R"json({
+    "items": [
+      {
+        "id": "model.sherpa.fixture",
+        "short_id": "fixture-short",
+        "urls": ["https://example.invalid/fixture.tar.zst"],
+        "size_bytes": 2048,
+        "language": "zh_en",
+        "vinput_model": {
+          "family": "transducer",
+          "language": "en",
+          "size_bytes": 99,
+          "supports_hotwords": true,
+          "supports_token_timestamps": false
+        }
+      },
+      {
+        "id": "model.sherpa.legacy",
+        "short_id": "legacy-short",
+        "urls": ["https://example.invalid/legacy.tar.zst"],
+        "size_bytes": 1024,
+        "language": "ja",
+        "vinput_model": {
+          "family": 42,
+          "model_type": "paraformer",
+          "supports_hotwords": false,
+          "supports_token_timestamps": true
+        }
+      },
+      {
+        "id": "model.sherpa.empty",
+        "short_id": "empty-short",
+        "urls": ["https://example.invalid/empty.tar.zst"],
+        "size_bytes": 512,
+        "language": "fr",
+        "vinput_model": {
+          "family": "",
+          "model_type": "paraformer"
+        }
+      }
+    ]
+  })json")
+             .has_value(),
+         "Write cached model registry");
+
+  std::ostringstream output;
+  std::ostringstream errors;
+  auto* old_output = std::cout.rdbuf(output.rdbuf());
+  auto* old_errors = std::cerr.rdbuf(errors.rdbuf());
+  const auto restore_streams = vinput::MakeScopeExit([&]() {
+    std::cout.rdbuf(old_output);
+    std::cerr.rdbuf(old_errors);
+  });
+
+  const CliContext json_context{.json_output = true};
+  const auto json_formatter = CreateFormatter(json_context);
+  Expect(RunAsrConfigListModels(/*available=*/true, *json_formatter, json_context) == 0,
+         "CLI available model list JSON must succeed");
+  glz::json_t remote_json;
+  Expect(!bool(glz::read_json(remote_json, output.str())), "Available model list must be JSON");
+  const auto* remote_arr = remote_json.get_if<glz::json_t::array_t>();
+  Expect(remote_arr != nullptr && remote_arr->size() == 3, "Preserve all remote model rows");
+  Expect((*remote_arr)[0].get<glz::json_t::object_t>().size() == 11,
+         "Preserve remote model JSON schema");
+  Expect(vinput::json::String((*remote_arr)[0], "id") == "fixture-short", "Humanize remote ID");
+  Expect(vinput::json::String((*remote_arr)[0], "machine_id") == fixture.id,
+         "Preserve remote machine_id");
+  Expect(vinput::json::String((*remote_arr)[0], "model_type") == "transducer",
+         "Preserve remote model_type");
+  Expect(vinput::json::String((*remote_arr)[0], "language") == "zh_en",
+         "Keep outer registry language");
+  Expect(vinput::json::Int64((*remote_arr)[0], "size_bytes") == 2048,
+         "Keep outer registry size_bytes");
+  Expect(vinput::json::Bool((*remote_arr)[0], "supports_hotwords"),
+         "Preserve remote supports_hotwords");
+  Expect(!vinput::json::Bool((*remote_arr)[0], "supports_token_timestamps"),
+         "Preserve remote supports_token_timestamps");
+  Expect(vinput::json::String((*remote_arr)[0], "status") == "installed",
+         "Mark locally installed remote model");
+  Expect(vinput::json::String((*remote_arr)[1], "model_type") == "paraformer",
+         "Fallback non-string family to legacy model_type");
+  Expect(vinput::json::Bool((*remote_arr)[1], "supports_token_timestamps"),
+         "Preserve second row supports_token_timestamps");
+  Expect(vinput::json::String((*remote_arr)[1], "status") == "available",
+         "Mark uninstalled remote model");
+  Expect(vinput::json::String((*remote_arr)[2], "model_type").empty(),
+         "Explicit empty family overrides legacy model_type");
+
+  output.str("");
+  const CliContext table_context;
+  const auto table_formatter = CreateFormatter(table_context);
+  Expect(RunAsrConfigListModels(/*available=*/true, *table_formatter, table_context) == 0,
+         "CLI available model list table must succeed");
+  Expect(output.str().find("fixture-short") != std::string::npos, "Table includes humanized ID");
+  Expect(output.str().find("transducer") != std::string::npos, "Table includes model_type");
+  Expect(output.str().find("zh_en") != std::string::npos, "Table includes outer language");
+  Expect(output.str().find("paraformer") != std::string::npos, "Table includes fallback type");
+  Expect(errors.str().empty(), "Available model list must not report errors");
+}
+
 void ExpectSharedRejection(const LocalModelFixture& fixture) {
   const ModelManager models;
   const auto loaded = models.Load(fixture.id);
@@ -250,6 +359,7 @@ void TestCliHotwordSuccessWithBrokenModel() {
 int main() {
   TestDaemonConsumesLoadedMetadata();
   TestCliModelInfoPreservesJsonAndTable();
+  TestCliListModelsPreservesJsonAndTable();
   TestDaemonAndCliShareValidation();
   TestCliHotwordSuccessWithBrokenModel();
   std::cout << "All local model loading tests passed.\n";
