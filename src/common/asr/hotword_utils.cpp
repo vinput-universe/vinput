@@ -746,7 +746,8 @@ vinput::Expected<void> CheckCjkcharEntries(const ModelInfo& info,
 
 vinput::Expected<void> CheckTransducerEntries(const ModelInfo& info,
                                               std::vector<HotwordEntry>& entries,
-                                              TransducerHotwordsResult* result) {
+                                              TransducerHotwordsResult* result,
+                                              bool report_unvalidated) {
   if (entries.empty()) {
     return {};
   }
@@ -760,8 +761,11 @@ vinput::Expected<void> CheckTransducerEntries(const ModelInfo& info,
     if (!ValidateTransducerHotwordAssets(info, &error)) {
       return vinput::UnexpectedError(std::move(error));
     }
-    return vinput::UnexpectedError("cannot validate hotwords for modeling_unit '" + modeling_unit +
-                                   "': encoding validation is not implemented");
+    if (report_unvalidated) {
+      return vinput::UnexpectedError("cannot validate hotwords for modeling_unit '" +
+                                     modeling_unit + "': encoding validation is not implemented");
+    }
+    return {};
   }
 
   const std::string bpe_vocab = info.File("bpe_vocab");
@@ -797,7 +801,7 @@ vinput::Expected<TransducerHotwordsResult> LoadTransducerHotwordsForModel(const 
   }
 
   TransducerHotwordsResult result;
-  auto checked = CheckTransducerEntries(info, entries, &result);
+  auto checked = CheckTransducerEntries(info, entries, &result, false);
   if (!checked) {
     return vinput::UnexpectedError(std::move(checked).error());
   }
@@ -840,7 +844,7 @@ vinput::Expected<HotwordValidationResult> ValidateHotwordContent(const ModelInfo
   }
 
   TransducerHotwordsResult checked;
-  auto check_result = CheckTransducerEntries(info, entries, &checked);
+  auto check_result = CheckTransducerEntries(info, entries, &checked, true);
   if (!check_result) {
     result.issues.push_back({.line = 0, .text = {}, .reason = std::move(check_result).error()});
     return result;

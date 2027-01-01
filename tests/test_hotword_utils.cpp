@@ -771,9 +771,13 @@ void TestUnvalidatedHotwordUnits() {
     TEST_ASSERT(checked->issues[0].line == 0);
     TEST_ASSERT(checked->issues[0].reason.find("cannot validate") != std::string::npos);
     TEST_ASSERT(checked->issues[0].reason.find("unsupported") == std::string::npos);
+    // GUI/CLI explain that entry encoding was not checked; runtime keeps the
+    // previously accepted asset-check and serialization behavior.
     const auto loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
-    TEST_ASSERT(!loaded.has_value());
-    TEST_ASSERT(loaded.error().find("cannot validate") != std::string::npos);
+    TEST_ASSERT(loaded.has_value());
+    TEST_ASSERT(loaded->issues.empty());
+    TEST_ASSERT(loaded->warnings.empty());
+    TEST_ASSERT(loaded->hotwords == "hello\n");
   }
 }
 
