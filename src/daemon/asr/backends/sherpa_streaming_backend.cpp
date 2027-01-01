@@ -286,7 +286,7 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   const auto& recognizer_cfg = info.recognizer_config;
   const auto& model_cfg = info.model_config;
 
-  ctx.hotwords_buf = JsonString(recognizer_cfg, "hotwords_buf");
+  ctx.hotwords_buf = vinput::json::String(recognizer_cfg, "hotwords_buf");
   ApplyCommonSherpaConfig(info, ctx.common, config);
 
   const auto& tokens_path = info.File("tokens");

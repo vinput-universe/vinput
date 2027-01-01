@@ -448,7 +448,7 @@ bool LoadHotwordEntries(const std::string& path, std::vector<HotwordEntry>* entr
 
 bool ValidateTransducerBpeAsset(const ModelInfo& info, std::string_view modeling_unit,
                                 std::string* error) {
-  const std::string bpe_vocab = info.File("bpe_vocab");
+  const auto& bpe_vocab = info.File("bpe_vocab");
   std::error_code ec;
   if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab, ec)) {
     return SetError(error,

@@ -26,18 +26,6 @@ inline int SafeStoi(const std::string& s, int default_val) {
   }
 }
 
-inline std::string JsonString(const glz::json_t& obj, std::string_view key,
-                              const std::string& default_val = {}) {
-  const auto* node = vinput::json::Find(obj, key);
-  if (node == nullptr) {
-    return default_val;
-  }
-  if (const auto* text = node->get_if<std::string>()) {
-    return *text;
-  }
-  return default_val;
-}
-
 // Model metadata mixes numbers, booleans and numeric strings for the same knob,
 // so every JSON kind that can carry a magnitude is accepted.
 inline int JsonInt(const glz::json_t& obj, std::string_view key, int default_val) {

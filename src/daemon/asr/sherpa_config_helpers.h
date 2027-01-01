@@ -31,16 +31,17 @@ void ApplyCommonSherpaConfig(const ModelInfo& info, SherpaCommonConfigStrings& s
   config.feat_config.sample_rate = JsonInt(feat_cfg, "sample_rate", 16000);
   config.feat_config.feature_dim = JsonInt(feat_cfg, "feature_dim", 80);
 
-  strings.decoding_method = JsonString(recognizer_cfg, "decoding_method", "greedy_search");
+  strings.decoding_method =
+      vinput::json::String(recognizer_cfg, "decoding_method", "greedy_search");
   config.decoding_method = strings.decoding_method.c_str();
   config.max_active_paths = JsonInt(recognizer_cfg, "max_active_paths", 4);
   config.hotwords_score = JsonFloat(recognizer_cfg, "hotwords_score", 1.5F);
   config.blank_penalty = JsonFloat(recognizer_cfg, "blank_penalty", 0.0F);
 
-  strings.provider = JsonString(model_cfg, "provider", "cpu");
+  strings.provider = vinput::json::String(model_cfg, "provider", "cpu");
   config.model_config.provider = strings.provider.c_str();
 
-  strings.explicit_model_type = JsonString(model_cfg, "model_type");
+  strings.explicit_model_type = vinput::json::String(model_cfg, "model_type");
   if (!strings.explicit_model_type.empty()) {
     config.model_config.model_type = strings.explicit_model_type.c_str();
   }
@@ -49,7 +50,7 @@ void ApplyCommonSherpaConfig(const ModelInfo& info, SherpaCommonConfigStrings& s
     config.model_config.bpe_vocab = path.c_str();
   }
   strings.modeling_unit =
-      JsonString(model_cfg, "modeling_unit", std::string(default_modeling_unit));
+      vinput::json::String(model_cfg, "modeling_unit", std::string(default_modeling_unit));
   if (!strings.modeling_unit.empty()) {
     config.model_config.modeling_unit = strings.modeling_unit.c_str();
   }
