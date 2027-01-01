@@ -1,6 +1,5 @@
 #include <cstdio>
 #include <cstdlib>
-#include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
 #include <sherpa-onnx/c-api/c-api.h>
 #include <string>
@@ -95,6 +94,33 @@ void TestExplicitCommonSettings() {
          "Common strings retain the C pointer contents");
 }
 
+void TestAcceptedInputFallbacks() {
+  const ModelInfo info = MakeModelInfo(R"({"provider":42,"model_type":"","modeling_unit":""})",
+                                       R"({"feat_config":{"sample_rate":"16000","feature_dim":true},
+          "decoding_method":12,"max_active_paths":"8","hotwords_score":"2.5",
+          "blank_penalty":"0"})");
+  SherpaOnnxOfflineRecognizerConfig offline = {};
+  SherpaCommonConfigStrings strings;
+  ApplyCommonSherpaConfig(info, strings, offline, "cjkchar");
+  Expect(offline.feat_config.sample_rate == 16000 && offline.feat_config.feature_dim == 1,
+         "Accept numeric strings and booleans");
+  Expect(SameString(offline.decoding_method, "greedy_search"), "Wrong-type string falls back");
+  Expect(offline.max_active_paths == 8 && offline.hotwords_score == 2.5F,
+         "Parse numeric strings for integer and float knobs");
+  Expect(offline.blank_penalty == 0.0F, "Parse numeric string for float knob");
+  Expect(SameString(offline.model_config.provider, "cpu"), "Wrong-type provider falls back");
+  Expect(offline.model_config.model_type == nullptr, "Explicit empty model type stays empty");
+  Expect(offline.model_config.modeling_unit == nullptr,
+         "Explicit empty modeling unit overrides the default");
+
+  const ModelInfo no_assets;
+  SherpaOnnxOnlineRecognizerConfig online = {};
+  ApplyCommonSherpaConfig(no_assets, strings, online);
+  Expect(online.model_config.bpe_vocab == nullptr && online.rule_fsts == nullptr &&
+             online.rule_fars == nullptr,
+         "Absent optional paths remain unset");
+}
+
 void TestHotwordReset() {
   SherpaOnnxOfflineRecognizerConfig offline = {};
   SherpaOnnxOnlineRecognizerConfig online = {};
@@ -115,6 +141,7 @@ void TestHotwordReset() {
 int main() {
   TestSharedDefaults();
   TestExplicitCommonSettings();
+  TestAcceptedInputFallbacks();
   TestHotwordReset();
   std::printf("All test_sherpa_config tests passed!\n");
   return 0;
