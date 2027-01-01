@@ -4,6 +4,10 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <memory>
+#include <spdlog/common.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <unicodelib_encodings.h>
@@ -12,7 +16,9 @@
 #include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/notify/notification_bridge.h"
+#include "common/utils/debug_log.h"
 #include "common/utils/file_utils.h"
+#include "common/utils/scope_guard.h"
 
 #include "daemon/asr/local_asr_model_loader.h"
 
@@ -543,22 +549,32 @@ void TestBpeHotwordAdaptationAndWarnings() {
   TEST_ASSERT(oov_res->warnings[0].find("BPE vocabulary") != std::string::npos);
   TEST_ASSERT(oov_res->warnings[0].find("\xe9\xbe\x98") == std::string::npos);
 
-  // NotifyLocalAsrWarnings emits a single daemon-native warning for 1 warning,
-  // and collapses multiple warnings into one summary popup so desktop notifications stay
-  // restrained.
+  // NotifyLocalAsrWarnings emits a single restrained desktop summary explaining that
+  // hotwords are disabled, recognition continues, and how to fix them without exposing
+  // raw hotword text or concatenating every warning line.
   std::vector<vinput::notify::Notification> delivered;
   auto sink = [&delivered](const vinput::notify::Notification& n) { delivered.push_back(n); };
-  NotifyLocalAsrWarnings(oov_res->warnings, sink);
+  NotifyLocalAsrWarnings(oov_res->warnings, sink, oov_res->total_warnings);
   TEST_ASSERT(delivered.size() == 1);
   TEST_ASSERT(delivered[0].level == vinput::notify::NotificationLevel::Warning);
-  TEST_ASSERT(delivered[0].body.find("line 1") != std::string::npos);
+  TEST_ASSERT(IsValidUtf8(delivered[0].body));
+  TEST_ASSERT(delivered[0].body.size() <= kMaxLocalAsrNotificationBytes);
+  TEST_ASSERT(delivered[0].body.find("1 issue found") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("disabled") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("continue without hotwords") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("vinput hotword edit") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("\xe9\xbe\x98") == std::string::npos);
 
   delivered.clear();
   const std::vector<std::string> multi_warnings = {"warning one", "warning two", "warning three"};
   NotifyLocalAsrWarnings(multi_warnings, sink);
   TEST_ASSERT(delivered.size() == 1);
   TEST_ASSERT(delivered[0].level == vinput::notify::NotificationLevel::Warning);
-  TEST_ASSERT(delivered[0].body == "warning one\nwarning two\nwarning three");
+  TEST_ASSERT(IsValidUtf8(delivered[0].body));
+  TEST_ASSERT(delivered[0].body.find("3 issues found") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("warning one") == std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("warning two") == std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("warning three") == std::string::npos);
 
   // Vocab with multi-char Chinese merge leaves connected word intact
   const auto merged_vocab = temp_dir->Path() / "merged_bpe.vocab";
@@ -737,6 +753,107 @@ void TestHotwordWarningBoundsAndStress() {
   }
 }
 
+void TestLocalAsrWarningNotificationsAndPrivacy() {
+  using namespace vinput::daemon::asr;
+
+  auto logger = vinput::log::GetLogger();
+  std::ostringstream log_stream;
+  auto capture_sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(log_stream, true);
+  capture_sink->set_pattern("%l: %v");
+  const auto previous_level = vinput::log::GetLogLevel();
+  logger->sinks().push_back(capture_sink);
+  const auto restore_logger = vinput::MakeScopeExit([&]() {
+    vinput::log::SetLogLevel(previous_level);
+    auto& sinks = logger->sinks();
+    std::erase(sinks, capture_sink);
+  });
+
+  std::vector<vinput::notify::Notification> delivered;
+  auto sink = [&delivered](const vinput::notify::Notification& n) { delivered.push_back(n); };
+
+  // Zero warnings: no logs, no desktop notifications
+  vinput::log::SetLogLevel(spdlog::level::info);
+  NotifyLocalAsrWarnings({}, sink);
+  TEST_ASSERT(delivered.empty());
+  TEST_ASSERT(log_stream.str().empty());
+
+  // Null sink: works cleanly without crashing and emits regular summary log
+  NotifyLocalAsrWarnings({"line 1: sample diagnostic"}, nullptr);
+  TEST_ASSERT(log_stream.str().find("1 warning(s)") != std::string::npos);
+
+  // Duplicate warnings & sensitive text: regular logs and desktop popup never expose raw text
+  log_stream.str("");
+  delivered.clear();
+  const std::vector<std::string> duplicate_sensitive = {"PrivatePatientName", "PrivatePatientName",
+                                                        "PrivatePatientName"};
+  NotifyLocalAsrWarnings(duplicate_sensitive, sink);
+  TEST_ASSERT(delivered.size() == 1);
+  TEST_ASSERT(delivered[0].body.find("3 issues found") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("PrivatePatientName") == std::string::npos);
+  TEST_ASSERT(log_stream.str().find("3 warning(s)") != std::string::npos);
+  TEST_ASSERT(log_stream.str().find("PrivatePatientName") == std::string::npos);
+
+  // Overlong multi-byte UTF-8 input: regular log omits it, debug log truncates UTF-8 safely
+  log_stream.str("");
+  delivered.clear();
+  std::string overlong_utf8 = "SensitivePrefix_";
+  for (int i = 0; i < 80; ++i) {
+    overlong_utf8 += "\xe4\xb8\xad\xe6\x96\x87\xf0\x9f\x98\x80"; // 中文😀 (10 bytes)
+  }
+  const std::vector<std::string> overlong_list = {overlong_utf8};
+  NotifyLocalAsrWarnings(overlong_list, sink);
+  TEST_ASSERT(delivered.size() == 1);
+  TEST_ASSERT(delivered[0].body.find("SensitivePrefix_") == std::string::npos);
+  TEST_ASSERT(log_stream.str().find("SensitivePrefix_") == std::string::npos);
+
+  log_stream.str("");
+  vinput::log::SetLogLevel(spdlog::level::debug);
+  NotifyLocalAsrWarnings(overlong_list, nullptr);
+  const std::string debug_logs = log_stream.str();
+  TEST_ASSERT(IsValidUtf8(debug_logs));
+  TEST_ASSERT(debug_logs.find("SensitivePrefix_") != std::string::npos);
+  TEST_ASSERT(debug_logs.find("...") != std::string::npos);
+  TEST_ASSERT(debug_logs.size() < overlong_utf8.size());
+
+  // End-to-end bounded BPE preparation + notification with 250 invalid entries
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+  const auto vocab = temp_dir->Path() / "bpe.vocab";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(vocab, "<unk>\t0\n\xe2\x96\x81\xe4\xbc\x9a\t-1\n")
+                  .has_value());
+  std::string file_content;
+  for (int i = 0; i < 250; ++i) {
+    file_content += "ConfidentialEntry\xe9\xbe\x98\n";
+  }
+  const auto hotwords = temp_dir->Path() / "shared.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, file_content).has_value());
+
+  ModelInfo info;
+  info.model_config["modeling_unit"] = "bpe";
+  info.files["bpe_vocab"] = vocab.string();
+  const auto loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
+  TEST_ASSERT(loaded.has_value());
+
+  log_stream.str("");
+  delivered.clear();
+  NotifyLocalAsrWarnings(loaded->warnings, sink, loaded->total_warnings);
+  TEST_ASSERT(delivered.size() == 1);
+  TEST_ASSERT(delivered[0].body.find("250 issues found") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.size() <= kMaxLocalAsrNotificationBytes);
+  TEST_ASSERT(IsValidUtf8(delivered[0].body));
+  TEST_ASSERT(delivered[0].body.find("ConfidentialEntry") == std::string::npos);
+
+  const std::string batch_logs = log_stream.str();
+  TEST_ASSERT(IsValidUtf8(batch_logs));
+  TEST_ASSERT(batch_logs.find("250 warning(s)") != std::string::npos);
+  TEST_ASSERT(batch_logs.find("line 1:") != std::string::npos);
+  TEST_ASSERT(batch_logs.find("245 additional local ASR hotword diagnostic(s) omitted") !=
+              std::string::npos);
+  TEST_ASSERT(batch_logs.find("ConfidentialEntry") == std::string::npos);
+  const auto unchanged = vinput::file::ReadTextFile(hotwords);
+  TEST_ASSERT(unchanged.has_value() && *unchanged == file_content);
+}
+
 void TestRuntimeFileBoundary() {
   auto temp_dir = vinput::file::ScopedTempDir::Create();
   TEST_ASSERT(temp_dir != nullptr);
@@ -774,6 +891,7 @@ int main() {
   TestPinnedBpeRuntimeSkipsMixedUnknown();
   TestRuntimeFileBoundary();
   TestHotwordWarningBoundsAndStress();
+  TestLocalAsrWarningNotificationsAndPrivacy();
 
   std::printf("All test_hotword_utils tests passed!\n");
   return 0;

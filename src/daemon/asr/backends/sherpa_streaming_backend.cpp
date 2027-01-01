@@ -277,6 +277,7 @@ struct StreamingRecognizerConfigContext {
   std::string hotwords_buf;
   std::string normalized_transducer_hotwords;
   std::vector<std::string> hotword_warnings;
+  std::size_t total_hotword_warnings = 0;
   bool use_hotwords_buf = false;
 };
 
@@ -349,6 +350,7 @@ void ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
     }
     ctx.normalized_transducer_hotwords = std::move(loaded->hotwords);
     ctx.hotword_warnings = std::move(loaded->warnings);
+    ctx.total_hotword_warnings = loaded->total_warnings;
     return;
   }
   if (!ctx.hotwords_buf.empty()) {
@@ -503,7 +505,7 @@ private:
     }
 
     recognizer_ = std::move(recognizer);
-    NotifyLocalAsrWarnings(ctx.hotword_warnings, notification_sink_);
+    NotifyLocalAsrWarnings(ctx.hotword_warnings, notification_sink_, ctx.total_hotword_warnings);
 
     VLOG_INFO(
         "sherpa-onnx streaming ASR initialized successfully (family: {}, lang: {}, threads: {})",

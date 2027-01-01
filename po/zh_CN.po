@@ -2123,3 +2123,11 @@ msgstr "模型家族 '%s' 在 sherpa-onnx 中未提供流式 ASR 热词；识别
 #: src/common/asr/hotword_utils.cpp
 msgid "model family '%s' does not support hotwords; recognition will continue without them"
 msgstr "模型家族 '%s' 不支持热词；识别将在不启用热词的情况下继续"
+
+#: src/daemon/asr/local_asr_model_loader.cpp
+msgid "Local ASR hotwords are disabled (1 issue found). Recognition will continue without hotwords. Check your hotwords file ('vinput hotword edit') and reload, or inspect daemon debug logs for line details."
+msgstr "本地 ASR 热词已停用（发现 1 处问题）。识别将在不启用热词的情况下继续。请检查热词文件（'vinput hotword edit'）并重载，或查看守护进程调试日志获取行号详情。"
+
+#: src/daemon/asr/local_asr_model_loader.cpp
+msgid "Local ASR hotwords are disabled (%zu issues found). Recognition will continue without hotwords. Check your hotwords file ('vinput hotword edit') and reload, or inspect daemon debug logs for line details."
+msgstr "本地 ASR 热词已停用（共发现 %zu 处问题）。识别将在不启用热词的情况下继续。请检查热词文件（'vinput hotword edit'）并重载，或查看守护进程调试日志获取行号详情。"
