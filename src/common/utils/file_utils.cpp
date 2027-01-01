@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fmt/format.h>
 #include <fstream>
@@ -24,6 +25,7 @@
 #include <utility>
 
 #include "common/utils/expected.h"
+#include "common/utils/unique_fd.h"
 
 namespace {
 
@@ -326,6 +328,21 @@ Expected<std::string> ComputeMappingSha256(const vinput::file::ReadOnlyFileMappi
   return DigestToHex(ctx.Final());
 }
 
+Expected<vinput::file::UniqueFd> OpenRegularFileForRead(const std::filesystem::path& path,
+                                                        struct stat& st) {
+  vinput::file::UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+  if (!fd.IsValid()) {
+    return UnexpectedError("Failed to open file " + path.string());
+  }
+  if (::fstat(fd.Get(), &st) != 0) {
+    return UnexpectedError("Failed to inspect file " + path.string());
+  }
+  if (!S_ISREG(st.st_mode)) {
+    return UnexpectedError("Failed to open non-regular file " + path.string());
+  }
+  return fd;
+}
+
 } // namespace
 
 namespace vinput::file {
@@ -508,38 +525,35 @@ bool EnsureParentDirectory(const std::filesystem::path& path, std::string* error
 }
 
 Expected<std::string> ReadTextFile(const std::filesystem::path& path, size_t max_bytes) {
-  std::ifstream file(path, std::ios::binary);
-  if (!file.is_open()) {
-    return UnexpectedError("Failed to open file " + path.string());
+  struct stat st{};
+  auto fd = OpenRegularFileForRead(path, st);
+  if (!fd) {
+    return UnexpectedError(std::move(fd).error());
   }
 
   std::string content;
-  if (max_bytes > 0) {
-    std::error_code ec;
-    const auto sz = std::filesystem::file_size(path, ec);
-    size_t initial_cap = 4096;
-    if (!ec && sz > 0) {
-      initial_cap = std::min(max_bytes, static_cast<size_t>(sz));
-    }
+  if (st.st_size > 0) {
+    const auto reported_size = static_cast<size_t>(st.st_size);
+    const size_t initial_cap = max_bytes > 0 ? std::min(max_bytes, reported_size)
+                                             : std::min<size_t>(reported_size, 1024ULL * 1024ULL);
     content.reserve(initial_cap);
-
-    char chunk[8192];
-    size_t total_read = 0;
-    while (total_read < max_bytes) {
-      const size_t to_read = std::min(sizeof(chunk), max_bytes - total_read);
-      file.read(chunk, static_cast<std::streamsize>(to_read));
-      const std::streamsize bytes_read = file.gcount();
-      if (bytes_read <= 0) {
-        break;
-      }
-      content.append(chunk, static_cast<size_t>(bytes_read));
-      total_read += static_cast<size_t>(bytes_read);
-    }
-  } else {
-    content.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
   }
 
-  if (!file.good() && !file.eof()) {
+  std::array<char, kStreamBufferSize> chunk{};
+  while (max_bytes == 0 || content.size() < max_bytes) {
+    const size_t to_read =
+        max_bytes == 0 ? chunk.size() : std::min(chunk.size(), max_bytes - content.size());
+    const ssize_t bytes_read = ::read(fd->Get(), chunk.data(), to_read);
+    if (bytes_read > 0) {
+      content.append(chunk.data(), static_cast<size_t>(bytes_read));
+      continue;
+    }
+    if (bytes_read == 0) {
+      break;
+    }
+    if (errno == EINTR) {
+      continue;
+    }
     return UnexpectedError("Failed to read file " + path.string());
   }
 

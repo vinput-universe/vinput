@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <glaze/json/json_t.hpp>
@@ -19,9 +20,6 @@ struct ModelInfo {
   bool supports_hotwords = false;
   bool supports_token_timestamps = false;
   uint64_t size_bytes = 0;
-  // Streaming models keep one token-file snapshot for recognizer creation;
-  // offline models retain their token-file path.
-  std::string tokens_buf;
   // All file paths (absolute), keyed by role:
   //   "model", "tokens", "encoder", "decoder", "joiner",
   //   "preprocessor", "uncached_decoder", "cached_decoder", "merged_decoder"
@@ -90,3 +88,9 @@ private:
  * @return Localized actionable diagnostic string, or verbatim raw_error if unrelated.
  */
 std::string FormatOfflineAsrError(std::string_view raw_error, double duration_sec);
+
+namespace vinput::asr {
+
+inline constexpr std::size_t kMaxStreamingTokenFileBytes = 256ULL * 1024ULL * 1024ULL;
+
+} // namespace vinput::asr

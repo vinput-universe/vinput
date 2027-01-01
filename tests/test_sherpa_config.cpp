@@ -7,13 +7,18 @@
 
 #include "common/asr/model_manager.h"
 
+#include "daemon/asr/asr_config.h"
+#include "daemon/asr/backends/sherpa_streaming_backend.h"
 #include "daemon/asr/sherpa_config_helpers.h"
 
 namespace {
 
 using vinput::daemon::asr::ApplyCommonSherpaConfig;
+using vinput::daemon::asr::AsrConfig;
+using vinput::daemon::asr::ConfigureStreamingRecognizerConfig;
 using vinput::daemon::asr::ResetHotwordBiasingConfig;
 using vinput::daemon::asr::SherpaCommonConfigStrings;
+using vinput::daemon::asr::StreamingRecognizerConfigContext;
 
 void Expect(bool condition, const char* message) {
   if (!condition) {
@@ -136,6 +141,40 @@ void TestHotwordReset() {
   Expect(online.model_config.bpe_vocab == nullptr, "Clear online BPE vocabulary");
 }
 
+void TestStreamingTokenConfig() {
+  ModelInfo info;
+  info.family = "transducer";
+  info.files = {{"tokens", "/models/tokens.txt"},
+                {"encoder", "/models/encoder.onnx"},
+                {"decoder", "/models/decoder.onnx"},
+                {"joiner", "/models/joiner.onnx"}};
+  const AsrConfig asr_config;
+
+  const std::string snapshot = "<blk> 0\nhello 1\n";
+  StreamingRecognizerConfigContext ctx;
+  SherpaOnnxOnlineRecognizerConfig online = {};
+  std::string error;
+  Expect(ConfigureStreamingRecognizerConfig(info, asr_config, snapshot, ctx, online, &error),
+         "Streaming recognizer config must accept a valid token snapshot");
+  Expect(online.model_config.tokens == nullptr,
+         "Streaming recognizer config must keep tokens path null when tokens_buf is set");
+  Expect(online.model_config.tokens_buf == snapshot.c_str(),
+         "Streaming recognizer config must borrow tokens_buf directly");
+  Expect(online.model_config.tokens_buf_size == static_cast<int32_t>(snapshot.size()),
+         "Streaming recognizer config must set exact tokens_buf_size");
+
+  const std::string empty_snapshot;
+  StreamingRecognizerConfigContext missing_ctx;
+  SherpaOnnxOnlineRecognizerConfig missing_online = {};
+  Expect(!ConfigureStreamingRecognizerConfig(info, asr_config, empty_snapshot, missing_ctx,
+                                             missing_online, &error),
+         "Streaming recognizer config must fail when token snapshot is empty");
+  Expect(missing_online.model_config.tokens == nullptr &&
+             missing_online.model_config.tokens_buf == nullptr &&
+             missing_online.model_config.tokens_buf_size == 0,
+         "Missing snapshot must not fall back to the tokens file path");
+}
+
 } // namespace
 
 int main() {
@@ -143,6 +182,7 @@ int main() {
   TestExplicitCommonSettings();
   TestAcceptedInputFallbacks();
   TestHotwordReset();
+  TestStreamingTokenConfig();
   std::printf("All test_sherpa_config tests passed!\n");
   return 0;
 }

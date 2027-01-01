@@ -11,7 +11,7 @@
 namespace vinput::daemon::asr {
 
 // Own the metadata strings whose addresses are placed in a sherpa C config.
-// Resource paths and the token snapshot are borrowed from ModelInfo.
+// Resource paths are borrowed from ModelInfo.
 struct SherpaCommonConfigStrings {
   std::string decoding_method;
   std::string provider;

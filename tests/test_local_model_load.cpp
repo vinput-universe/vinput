@@ -245,10 +245,61 @@ void TestCliHotwordSuccessWithBrokenModel() {
   Expect(unchanged.has_value() && *unchanged == "word\n", "No model-driven hotword rewrite");
 }
 
+void TestDaemonStreamingTokenSnapshot() {
+  const LocalModelFixture fixture;
+  const CoreConfig config;
+  LocalAsrProvider provider;
+  provider.id = "local.fixture";
+  provider.model = fixture.id;
+
+  // Offline models keep the token file path and leave tokens_buf empty.
+  const auto offline = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
+  Expect(offline.has_value(), "Offline model load must succeed");
+  Expect(offline->tokens_buf.empty(), "Offline model must not populate tokens_buf");
+
+  // Streaming models read tokens.txt once into tokens_buf, ignoring inline tokens_buf.
+  glz::json_t streaming_meta;
+  Expect(!bool(glz::read_json(streaming_meta, R"({
+    "backend":"sherpa-streaming","runtime":"online","family":"transducer",
+    "model":{"tokens":"tokens.txt","tokens_buf":"ignored 1\n",
+             "transducer":{"encoder":"model.onnx"}}
+  })")),
+         "Parse streaming metadata");
+  fixture.WriteMetadata(streaming_meta);
+  Expect(vinput::file::AtomicWriteTextFile(fixture.dir / "tokens.txt", "<blk> 0\nhello 1\n")
+             .has_value(),
+         "Write initial streaming tokens");
+
+  const auto loaded = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
+  Expect(loaded.has_value(), "Streaming model load must succeed");
+  Expect(loaded->tokens_buf == "<blk> 0\nhello 1\n",
+         "Daemon snapshot comes from tokens.txt, not inline tokens_buf");
+
+  // Modifying or deleting tokens.txt on disk must not alter an existing snapshot.
+  Expect(vinput::file::AtomicWriteTextFile(fixture.dir / "tokens.txt", "<blk> 0\nworld 1\n")
+             .has_value(),
+         "Overwrite streaming tokens");
+  Expect(loaded->tokens_buf == "<blk> 0\nhello 1\n",
+         "Existing snapshot must stay isolated from file updates");
+
+  const auto reloaded = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
+  Expect(reloaded.has_value() && reloaded->tokens_buf == "<blk> 0\nworld 1\n",
+         "Reloading must read updated tokens.txt");
+
+  std::filesystem::remove(fixture.dir / "tokens.txt");
+  Expect(loaded->tokens_buf == "<blk> 0\nhello 1\n",
+         "Existing snapshot must survive tokens.txt deletion");
+  const auto deleted = vinput::daemon::asr::LoadLocalAsrModelContext(config, provider);
+  Expect(!deleted.has_value(), "Reloading after tokens.txt deletion must fail");
+  Expect(deleted.error().find("Localized Local ASR") != std::string::npos,
+         "Reload failure retains localized provider context");
+}
+
 } // namespace
 
 int main() {
   TestDaemonConsumesLoadedMetadata();
+  TestDaemonStreamingTokenSnapshot();
   TestCliModelInfoPreservesJsonAndTable();
   TestDaemonAndCliShareValidation();
   TestCliHotwordSuccessWithBrokenModel();

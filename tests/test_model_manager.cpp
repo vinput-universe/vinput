@@ -405,7 +405,7 @@ void TestLoadRejectsMissingStructureAndResources() {
   TEST_ASSERT(loaded.error().find("model directory does not exist") != std::string::npos);
 }
 
-void TestStreamingTokenSnapshot() {
+void TestStreamingTokenValidation() {
   const TempBaseDir temp;
   const auto id = CreateValidModel(temp.path, "sherpa", "snapshot");
   const ModelManager manager(temp.path.string());
@@ -419,14 +419,7 @@ void TestStreamingTokenSnapshot() {
   })");
   const auto loaded = manager.Load(id);
   TEST_ASSERT(loaded.has_value());
-  TEST_ASSERT(loaded->tokens_buf == "<blk> 0\nhello 1\n");
-  // The snapshot comes from the single model file, never the legacy inline knob.
-  WriteFile(dir / "tokens.txt", "<blk> 0\nworld 1\n");
-  TEST_ASSERT(loaded->tokens_buf == "<blk> 0\nhello 1\n");
-  const auto reloaded = manager.Load(id);
-  TEST_ASSERT(reloaded.has_value() && reloaded->tokens_buf == "<blk> 0\nworld 1\n");
-  fs::remove(dir / "tokens.txt");
-  TEST_ASSERT(loaded->tokens_buf == "<blk> 0\nhello 1\n");
+  TEST_ASSERT(loaded->File("tokens") == (dir / "tokens.txt").string());
   const auto hotwords = dir / "shared.txt";
   WriteFile(hotwords, "hello\n");
   const auto batch = vinput::asr::LoadTransducerHotwordsForModel(*loaded, hotwords.string());
@@ -449,7 +442,7 @@ void TestOfflineUsesTokenFile() {
              "modeling_unit":"cjkchar","transducer":{"encoder":"encoder.onnx"}}
   })");
   const auto loaded = manager.Load(id);
-  TEST_ASSERT(loaded.has_value() && loaded->tokens_buf.empty());
+  TEST_ASSERT(loaded.has_value());
   WriteFile(dir / "tokens.txt", "world 1\n");
   const auto content = vinput::file::ReadTextFile(loaded->File("tokens"));
   TEST_ASSERT(content.has_value() && *content == "world 1\n");
@@ -1018,7 +1011,7 @@ int main() {
   TestLoadById();
   TestLoadRejectsInvalidIds();
   TestLoadRejectsMissingStructureAndResources();
-  TestStreamingTokenSnapshot();
+  TestStreamingTokenValidation();
   TestOfflineUsesTokenFile();
   TestLoadFilesystemErrors();
   TestLoadPermissionErrors();
