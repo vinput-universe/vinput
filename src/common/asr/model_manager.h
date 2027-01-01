@@ -19,8 +19,8 @@ struct ModelInfo {
   bool supports_hotwords = false;
   bool supports_token_timestamps = false;
   uint64_t size_bytes = 0;
-  // Streaming models load one token-file snapshot. Validation and the backend
-  // consume this snapshot; offline models retain their token-file path.
+  // Streaming models keep one token-file snapshot for recognizer creation;
+  // offline models retain their token-file path.
   std::string tokens_buf;
   // All file paths (absolute), keyed by role:
   //   "model", "tokens", "encoder", "decoder", "joiner",
