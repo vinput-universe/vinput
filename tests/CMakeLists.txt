@@ -39,6 +39,7 @@ if (VINPUT_ENABLE_LOCAL_ASR)
   vinput_add_test(test_sherpa_tokens LIBS daemon_core)
   vinput_add_test(test_hotword_utils LIBS daemon_core)
   vinput_add_test(test_local_model_load LIBS daemon_core cli_lib)
+  vinput_add_test(test_sherpa_config LIBS daemon_core)
 endif ()
 
 # 1. Common & Config core tests
