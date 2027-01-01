@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -5,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unicodelib_encodings.h>
 #include <utility>
 #include <vector>
 
@@ -292,6 +294,58 @@ void TestTerminalEscapesAndDisplayWidth() {
   TEST_ASSERT(DisplayWidth(link) == 5);
 }
 
+bool IsValidUtf8(std::string_view text) {
+  std::size_t offset = 0;
+  while (offset < text.size()) {
+    std::size_t bytes = 0;
+    char32_t cp = 0;
+    if (!unicode::utf8::decode_codepoint(text.data() + offset, text.size() - offset, bytes, cp) ||
+        bytes == 0) {
+      return false;
+    }
+    offset += bytes;
+  }
+  return true;
+}
+
+void TestTruncateUtf8() {
+  using vinput::str::TruncateUtf8;
+
+  // Fits within budget without truncation
+  TEST_ASSERT(TruncateUtf8("hello", 5) == "hello");
+  TEST_ASSERT(TruncateUtf8("你好", 6) == "你好");
+
+  // Zero budget and tiny budgets smaller than ellipsis
+  TEST_ASSERT(TruncateUtf8("你好", 0).empty());
+  TEST_ASSERT(TruncateUtf8("你好", 2).empty());
+  TEST_ASSERT(TruncateUtf8("abcdef", 3) == "...");
+  TEST_ASSERT(TruncateUtf8("你好世界", 5) == "...");
+
+  // 3-byte CJK code points never split mid-sequence
+  const std::string cjk = "你好世界"; // 12 bytes
+  const std::string trunc_cjk = TruncateUtf8(cjk, 10);
+  TEST_ASSERT(trunc_cjk == "你好...");
+  TEST_ASSERT(trunc_cjk.size() <= 10);
+  TEST_ASSERT(IsValidUtf8(trunc_cjk));
+
+  // 4-byte emoji code points never split mid-sequence
+  const std::string emoji = "\xf0\x9f\x98\x80\xf0\x9f\x98\x81\xf0\x9f\x98\x82"; // 3x4 = 12 bytes
+  const std::string trunc_emoji = TruncateUtf8(emoji, 9);
+  TEST_ASSERT(trunc_emoji == "\xf0\x9f\x98\x80...");
+  TEST_ASSERT(trunc_emoji.size() <= 9);
+  TEST_ASSERT(IsValidUtf8(trunc_emoji));
+
+  // Empty ellipsis truncates strictly on code point boundary
+  TEST_ASSERT(TruncateUtf8(cjk, 7, "") == "你好");
+  TEST_ASSERT(IsValidUtf8(TruncateUtf8(cjk, 7, "")));
+
+  // Invalid byte sequence stops before invalid bytes
+  const std::string invalid_tail = "abc\xff\xfe";
+  const std::string trunc_invalid = TruncateUtf8(invalid_tail, 4);
+  TEST_ASSERT(trunc_invalid == "...");
+  TEST_ASSERT(IsValidUtf8(trunc_invalid));
+}
+
 } // namespace
 
 int main() {
@@ -306,5 +360,6 @@ int main() {
   TestJoin();
   TestJoinKeyValue();
   TestTerminalEscapesAndDisplayWidth();
+  TestTruncateUtf8();
   return 0;
 }

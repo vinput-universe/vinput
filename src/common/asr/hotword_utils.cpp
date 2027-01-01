@@ -327,6 +327,7 @@ bool ReadHotwordFile(const std::string& path, std::string* content, std::string*
 struct HotwordEntry {
   std::string text;
   std::string score;
+  std::size_t line_number = 0;
 };
 
 bool IsValidScore(std::string_view value) {
@@ -365,13 +366,12 @@ bool ParseColonHotwordEntry(std::string_view raw_text, std::string_view raw_scor
       (!raw_text.empty() && IsHotwordWhitespace(raw_text.back())) || (raw_score != score);
 
   if (has_whitespace) {
-    return SetError(error,
-                    "invalid hotword score; use 'word:3.5' without spaces: " + std::string(line));
+    return SetError(error, "invalid hotword score; use 'word:3.5' without spaces");
   }
 
   if (IsValidScore(score)) {
     if (text.empty()) {
-      return SetError(error, "hotword score has no preceding word or phrase: " + std::string(line));
+      return SetError(error, "hotword score has no preceding word or phrase");
     }
     entry->text = std::string(text);
     entry->score = std::string(score);
@@ -379,8 +379,7 @@ bool ParseColonHotwordEntry(std::string_view raw_text, std::string_view raw_scor
   }
 
   if (LooksLikeScore(score)) {
-    return SetError(error,
-                    "invalid hotword score; use 'word:3.5' without spaces: " + std::string(line));
+    return SetError(error, "invalid hotword score; use 'word:3.5' without spaces");
   }
 
   entry->text = std::string(line);
@@ -397,8 +396,7 @@ bool ParseHotwordEntry(std::string_view raw_line, HotwordEntry* entry, std::stri
   }
 
   if (HasSpaceBeforeAnyColon(line)) {
-    return SetError(error,
-                    "invalid hotword score; use 'word:3.5' without spaces: " + std::string(line));
+    return SetError(error, "invalid hotword score; use 'word:3.5' without spaces");
   }
 
   const auto pair = vinput::str::RSplitOnce(line, ':');
@@ -420,6 +418,7 @@ bool LoadHotwordEntriesFromContent(std::string_view content, std::vector<Hotword
   for (const std::string_view line : lines) {
     ++line_number;
     HotwordEntry entry;
+    entry.line_number = line_number;
     std::string entry_error;
     if (!ParseHotwordEntry(line, &entry, &entry_error)) {
       if (error != nullptr) {
@@ -522,22 +521,51 @@ bool HasColonPrefixedPart(const std::vector<std::string_view>& parts) noexcept {
   return std::ranges::any_of(parts, [](std::string_view part) { return part.starts_with(':'); });
 }
 
-void AppendUnencodableWarning(std::string_view original_text,
-                              const std::vector<std::string_view>& unencodable,
-                              std::vector<std::string>* warnings) {
-  if (unencodable.empty() || warnings == nullptr) {
+enum class BpeWarningCategory {
+  kPretokenizedMissingPiece,
+  kUnsafeColonSplit,
+  kUnencodableToken,
+};
+
+struct BpeWordScanState {
+  bool has_colon_hazard = false;
+  std::size_t unencodable_count = 0;
+};
+
+std::string FormatBpeWarning(std::size_t line_number, BpeWarningCategory category,
+                             std::size_t unmatched_count) {
+  switch (category) {
+  case BpeWarningCategory::kPretokenizedMissingPiece:
+    return fmt::sprintf(
+        _("line %zu: pretokenized hotword has %zu token(s) missing from BPE vocabulary"),
+        line_number, unmatched_count);
+  case BpeWarningCategory::kUnsafeColonSplit:
+    return fmt::sprintf(
+        _("line %zu: hotword contains ':' that cannot be safely split for BPE vocabulary"),
+        line_number);
+  case BpeWarningCategory::kUnencodableToken:
+    return fmt::sprintf(
+        _("line %zu: hotword contains %zu segment(s) not covered by BPE vocabulary"), line_number,
+        unmatched_count);
+  }
+  return {};
+}
+
+void RecordBpeWarning(std::size_t line_number, BpeWarningCategory category,
+                      std::size_t unmatched_count, TransducerHotwordsResult* result) {
+  if (result == nullptr) {
     return;
   }
-  const std::string original(original_text);
-  const std::string unmatched = vinput::str::Join(unencodable, " ");
-  warnings->push_back(
-      fmt::sprintf(_("Hotword '%s' cannot be fully encoded by BPE vocabulary (unmatched: %s); "
-                     "hotwords will be disabled for this model"),
-                   original.c_str(), unmatched.c_str()));
+  ++result->total_warnings;
+  if (result->warnings.size() >= kMaxHotwordDetailedWarnings) {
+    return;
+  }
+  result->warnings.push_back(vinput::str::TruncateUtf8(
+      FormatBpeWarning(line_number, category, unmatched_count), kMaxHotwordWarningBytes));
 }
 
 void AdaptBpeWord(std::string_view word, const vinput::asr::BpeVocabIndex& vocab,
-                  std::vector<std::string_view>& out, std::vector<std::string_view>& unencodable) {
+                  std::vector<std::string_view>& out, BpeWordScanState& state) {
   if (vocab.CanSegmentWord(word)) {
     out.push_back(word);
     return;
@@ -545,33 +573,36 @@ void AdaptBpeWord(std::string_view word, const vinput::asr::BpeVocabIndex& vocab
   const auto parts = SplitWordByVocabBoundaries(word, vocab);
   if (HasColonPrefixedPart(parts)) {
     out.push_back(word);
-    unencodable.push_back(word);
+    state.has_colon_hazard = true;
     return;
   }
   for (const std::string_view part : parts) {
     out.push_back(part);
     if (!vocab.CanSegmentWord(part)) {
-      unencodable.push_back(part);
+      ++state.unencodable_count;
     }
   }
 }
 
 void ValidatePretokenizedPieces(std::string_view text, const vinput::asr::BpeVocabIndex& vocab,
-                                std::vector<std::string>* warnings) {
-  std::vector<std::string_view> missing;
+                                std::size_t line_number, TransducerHotwordsResult* result) {
+  std::size_t missing_count = 0;
   for (const std::string_view token : SplitWhitespaceTokens(text)) {
     if (!vocab.ContainsPiece(token)) {
-      missing.push_back(token);
+      ++missing_count;
     }
   }
-  AppendUnencodableWarning(text, missing, warnings);
+  if (missing_count > 0) {
+    RecordBpeWarning(line_number, BpeWarningCategory::kPretokenizedMissingPiece, missing_count,
+                     result);
+  }
 }
 
 std::string AdaptHotwordTextForBpe(std::string_view text, const vinput::asr::BpeVocabIndex& vocab,
-                                   std::vector<std::string>* warnings) {
+                                   std::size_t line_number, TransducerHotwordsResult* result) {
   static constexpr std::string_view kPretokenizedPrefix = "\xe2\x96\x81";
   if (text.starts_with(kPretokenizedPrefix)) {
-    ValidatePretokenizedPieces(text, vocab, warnings);
+    ValidatePretokenizedPieces(text, vocab, line_number, result);
     return std::string(text);
   }
 
@@ -581,13 +612,18 @@ std::string AdaptHotwordTextForBpe(std::string_view text, const vinput::asr::Bpe
   }
 
   std::vector<std::string_view> adapted;
-  std::vector<std::string_view> unencodable;
+  BpeWordScanState state;
   adapted.reserve(words.size());
   for (const std::string_view word : words) {
-    AdaptBpeWord(word, vocab, adapted, unencodable);
+    AdaptBpeWord(word, vocab, adapted, state);
   }
 
-  AppendUnencodableWarning(text, unencodable, warnings);
+  if (state.has_colon_hazard) {
+    RecordBpeWarning(line_number, BpeWarningCategory::kUnsafeColonSplit, 1, result);
+  } else if (state.unencodable_count > 0) {
+    RecordBpeWarning(line_number, BpeWarningCategory::kUnencodableToken, state.unencodable_count,
+                     result);
+  }
   return vinput::str::Join(adapted, " ");
 }
 
@@ -669,7 +705,7 @@ vinput::Expected<void> PrepareTransducerEntries(const ModelInfo& info,
     return vinput::UnexpectedError(vocab_res.error());
   }
   for (auto& entry : entries) {
-    entry.text = AdaptHotwordTextForBpe(entry.text, *vocab_res, &result->warnings);
+    entry.text = AdaptHotwordTextForBpe(entry.text, *vocab_res, entry.line_number, result);
   }
   return {};
 }
@@ -689,7 +725,7 @@ vinput::Expected<TransducerHotwordsResult> LoadTransducerHotwordsForModel(const 
   if (!checked) {
     return vinput::UnexpectedError(std::move(checked).error());
   }
-  if (result.warnings.empty()) {
+  if (result.total_warnings == 0 && result.warnings.empty()) {
     SerializeTransducerHotwords(entries, &result.hotwords);
   }
   return result;

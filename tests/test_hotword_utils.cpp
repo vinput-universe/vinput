@@ -6,6 +6,7 @@
 #include <ios>
 #include <string>
 #include <string_view>
+#include <unicodelib_encodings.h>
 #include <vector>
 
 #include "common/asr/hotword_utils.h"
@@ -27,6 +28,20 @@ void AssertTrue(bool condition, const char* message, const char* file, int line)
 }
 
 #define TEST_ASSERT(cond) AssertTrue((cond), #cond, __FILE__, __LINE__)
+
+bool IsValidUtf8(std::string_view text) {
+  std::size_t offset = 0;
+  while (offset < text.size()) {
+    std::size_t bytes = 0;
+    char32_t cp = 0;
+    if (!unicode::utf8::decode_codepoint(text.data() + offset, text.size() - offset, bytes, cp) ||
+        bytes == 0) {
+      return false;
+    }
+    offset += bytes;
+  }
+  return true;
+}
 
 void TestFamilyCheckers() {
   using namespace vinput::daemon::asr;
@@ -228,10 +243,12 @@ void TestColonHandling() {
 
   // Invalid: space before colon ("word :2.5")
   const auto space_before_file = temp_dir->Path() / "space_before.txt";
-  TEST_ASSERT(vinput::file::AtomicWriteTextFile(space_before_file, "word :2.5\n").has_value());
+  TEST_ASSERT(
+      vinput::file::AtomicWriteTextFile(space_before_file, "SecretWord :2.5\n").has_value());
   TEST_ASSERT(!LoadTransducerHotwords(space_before_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("invalid hotword score; use 'word:3.5' without spaces") !=
               std::string::npos);
+  TEST_ASSERT(error.find("SecretWord") == std::string::npos);
 
   // Invalid: space after colon ("word: 2.5")
   const auto space_after_file = temp_dir->Path() / "space_after.txt";
@@ -492,9 +509,13 @@ void TestBpeHotwordAdaptationAndWarnings() {
   auto colon_res = LoadTransducerHotwordsForModel(bpe_info, colon_hw.string());
   TEST_ASSERT(colon_res.has_value());
   TEST_ASSERT(colon_res->hotwords.empty());
+  TEST_ASSERT(colon_res->total_warnings == 1);
   TEST_ASSERT(colon_res->warnings.size() == 1);
+  TEST_ASSERT(colon_res->warnings[0].find("line 1") != std::string::npos);
+  TEST_ASSERT(colon_res->warnings[0].find("':'") != std::string::npos);
+  TEST_ASSERT(colon_res->warnings[0].find("abc") == std::string::npos);
 
-  // Pretokenized line with missing piece emits warning while preserving text
+  // Pretokenized line with missing piece emits line-and-category warning without raw hotword
   const auto bad_pretok_hw = temp_dir->Path() / "bad_pretok.txt";
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(
                   bad_pretok_hw, "\xe2\x96\x81\xe4\xbc\x9a \xe2\x96\x81\xe9\xbe\x98:3\n")
@@ -502,10 +523,13 @@ void TestBpeHotwordAdaptationAndWarnings() {
   auto bad_pretok_res = LoadTransducerHotwordsForModel(bpe_info, bad_pretok_hw.string());
   TEST_ASSERT(bad_pretok_res.has_value());
   TEST_ASSERT(bad_pretok_res->hotwords.empty());
+  TEST_ASSERT(bad_pretok_res->total_warnings == 1);
   TEST_ASSERT(bad_pretok_res->warnings.size() == 1);
-  TEST_ASSERT(bad_pretok_res->warnings[0].find("\xe2\x96\x81\xe9\xbe\x98") != std::string::npos);
+  TEST_ASSERT(bad_pretok_res->warnings[0].find("line 1") != std::string::npos);
+  TEST_ASSERT(bad_pretok_res->warnings[0].find("pretokenized") != std::string::npos);
+  TEST_ASSERT(bad_pretok_res->warnings[0].find("\xe2\x96\x81\xe9\xbe\x98") == std::string::npos);
 
-  // Unmatched token emits a non-fatal warning
+  // Unmatched token emits a non-fatal warning with line number and error category only
   const auto oov_file = temp_dir->Path() / "oov_hotwords.txt";
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(
                   oov_file, "\xe4\xbc\x9a\xe8\xaf\x9d\xe9\xbe\x98:3\n") // 会话龘:3
@@ -513,8 +537,11 @@ void TestBpeHotwordAdaptationAndWarnings() {
   auto oov_res = LoadTransducerHotwordsForModel(bpe_info, oov_file.string());
   TEST_ASSERT(oov_res.has_value());
   TEST_ASSERT(oov_res->hotwords.empty());
+  TEST_ASSERT(oov_res->total_warnings == 1);
   TEST_ASSERT(oov_res->warnings.size() == 1);
-  TEST_ASSERT(oov_res->warnings[0].find("\xe9\xbe\x98") != std::string::npos);
+  TEST_ASSERT(oov_res->warnings[0].find("line 1") != std::string::npos);
+  TEST_ASSERT(oov_res->warnings[0].find("BPE vocabulary") != std::string::npos);
+  TEST_ASSERT(oov_res->warnings[0].find("\xe9\xbe\x98") == std::string::npos);
 
   // NotifyLocalAsrWarnings emits a single daemon-native warning for 1 warning,
   // and collapses multiple warnings into one summary popup so desktop notifications stay
@@ -524,7 +551,7 @@ void TestBpeHotwordAdaptationAndWarnings() {
   NotifyLocalAsrWarnings(oov_res->warnings, sink);
   TEST_ASSERT(delivered.size() == 1);
   TEST_ASSERT(delivered[0].level == vinput::notify::NotificationLevel::Warning);
-  TEST_ASSERT(delivered[0].body.find("\xe9\xbe\x98") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("line 1") != std::string::npos);
 
   delivered.clear();
   const std::vector<std::string> multi_warnings = {"warning one", "warning two", "warning three"};
@@ -656,10 +683,58 @@ void TestPinnedBpeRuntimeSkipsMixedUnknown() {
   const auto loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
   TEST_ASSERT(loaded.has_value());
   TEST_ASSERT(loaded->hotwords.empty());
+  TEST_ASSERT(loaded->total_warnings == 1);
   TEST_ASSERT(loaded->warnings.size() == 1);
-  TEST_ASSERT(loaded->warnings[0].find("missing") != std::string::npos);
+  TEST_ASSERT(loaded->warnings[0].find("line 2") != std::string::npos);
+  TEST_ASSERT(loaded->warnings[0].find("pretokenized") != std::string::npos);
+  TEST_ASSERT(loaded->warnings[0].find("missing") == std::string::npos);
   const auto unchanged = vinput::file::ReadTextFile(hotwords);
   TEST_ASSERT(unchanged.has_value() && *unchanged == content);
+}
+
+void TestHotwordWarningBoundsAndStress() {
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+
+  const auto vocab = temp_dir->Path() / "bpe.vocab";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(vocab, "<unk>\t0\n\xe2\x96\x81\xe4\xbc\x9a\t-1\n")
+                  .has_value());
+
+  // Stress test with 500 invalid entries (including duplicates, blank lines, and a long
+  // multi-byte UTF-8 private entry).
+  std::string content = "\n";
+  std::string long_private = "PrivateProject";
+  for (int i = 0; i < 120; ++i) {
+    long_private += "\xe4\xb8\xad\xe6\x96\x87\xf0\x9f\x98\x80"; // 中文😀
+  }
+  long_private += "\xe9\xbe\x98:2\n"; // 龘:2
+  content += long_private;            // line 2
+  for (int i = 0; i < 499; ++i) {
+    content += "DuplicateSecret\xe9\xbe\x98\n";
+  }
+
+  const auto hotwords = temp_dir->Path() / "stress.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, content).has_value());
+
+  ModelInfo info;
+  info.model_config["modeling_unit"] = "bpe";
+  info.files["bpe_vocab"] = vocab.string();
+
+  const auto loaded = LoadTransducerHotwordsForModel(info, hotwords.string());
+  TEST_ASSERT(loaded.has_value());
+  TEST_ASSERT(loaded->hotwords.empty());
+  TEST_ASSERT(loaded->total_warnings == 500);
+  TEST_ASSERT(loaded->warnings.size() == kMaxHotwordDetailedWarnings);
+  TEST_ASSERT(loaded->warnings[0].find("line 2") != std::string::npos);
+
+  for (const auto& warning : loaded->warnings) {
+    TEST_ASSERT(warning.size() <= kMaxHotwordWarningBytes);
+    TEST_ASSERT(IsValidUtf8(warning));
+    TEST_ASSERT(warning.find("PrivateProject") == std::string::npos);
+    TEST_ASSERT(warning.find("DuplicateSecret") == std::string::npos);
+    TEST_ASSERT(warning.find("\xe9\xbe\x98") == std::string::npos);
+    TEST_ASSERT(warning.find("\xf0\x9f\x98\x80") == std::string::npos);
+  }
 }
 
 void TestRuntimeFileBoundary() {
@@ -698,6 +773,7 @@ int main() {
   TestNonBpeEncodingBelongsToRecognizer();
   TestPinnedBpeRuntimeSkipsMixedUnknown();
   TestRuntimeFileBoundary();
+  TestHotwordWarningBoundsAndStress();
 
   std::printf("All test_hotword_utils tests passed!\n");
   return 0;
