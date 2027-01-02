@@ -650,7 +650,8 @@ void TestDaemonStreamingTokenSnapshot() {
   Expect(!bool(glz::read_json(streaming_meta, R"({
     "backend":"sherpa-streaming","runtime":"online","family":"transducer",
     "model":{"tokens":"tokens.txt","tokens_buf":"ignored 1\n",
-             "transducer":{"encoder":"model.onnx"}}
+             "transducer":{"encoder":"model.onnx","decoder":"model.onnx",
+                           "joiner":"model.onnx"}}
   })")),
          "Parse streaming metadata");
   fixture.WriteMetadata(streaming_meta);
@@ -706,7 +707,8 @@ void TestDaemonStreamingTokenEdgeCases() {
   glz::json_t streaming_meta;
   Expect(!bool(glz::read_json(streaming_meta, R"({
     "backend":"sherpa-streaming","runtime":"online","family":"transducer",
-    "model":{"tokens":"tokens.txt","transducer":{"encoder":"model.onnx"}}
+    "model":{"tokens":"tokens.txt","transducer":{"encoder":"model.onnx",
+             "decoder":"model.onnx","joiner":"model.onnx"}}
   })")),
          "Parse streaming metadata for edge-case checks");
   fixture.WriteMetadata(streaming_meta);
