@@ -450,6 +450,7 @@ private:
     ConfigureCommonSettings(model_info_, asr_config_, ctx, config);
 
     ConfigureHotwords(model_info_, asr_config_, ctx, config);
+    ApplyHotwordWarningReset(model_info_, ctx.hotword_warnings, true, config);
 
     if (!ConfigureModelFamily(model_info_, config, error)) {
       return false;

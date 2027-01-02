@@ -1,9 +1,11 @@
 #pragma once
 
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/json/json_access.h"
 
@@ -69,6 +71,21 @@ void ApplyCommonSherpaConfig(const ModelInfo& info, SherpaCommonConfigStrings& s
 template <typename Config> void ResetHotwordBiasingConfig(Config& config) {
   config.model_config.modeling_unit = "cjkchar";
   config.model_config.bpe_vocab = nullptr;
+}
+
+// Restores the pre-refactor hotword-warning fallback behavior: offline resets
+// biasing on any warning for transducer families, while streaming resets on
+// every hotword warning. An empty warning list never resets.
+template <typename Config>
+void ApplyHotwordWarningReset(const ModelInfo& info, std::span<const std::string> warnings,
+                              bool streaming_backend, Config& config) {
+  if (warnings.empty()) {
+    return;
+  }
+  if (!streaming_backend && !vinput::asr::IsTransducerHotwordFamily(info.family)) {
+    return;
+  }
+  ResetHotwordBiasingConfig(config);
 }
 
 struct TransducerHotwordPreparation {

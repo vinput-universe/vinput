@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <glaze/json/read.hpp>
 #include <sherpa-onnx/c-api/c-api.h>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,6 +16,7 @@
 namespace {
 
 using vinput::daemon::asr::ApplyCommonSherpaConfig;
+using vinput::daemon::asr::ApplyHotwordWarningReset;
 using vinput::daemon::asr::ApplyTransducerHotwordConfig;
 using vinput::daemon::asr::PrepareTransducerHotwords;
 using vinput::daemon::asr::ResetHotwordBiasingConfig;
@@ -156,6 +158,42 @@ ModelInfo MakeTransducerInfo(std::string_view family, std::string_view unit,
     info.files["hotwords_file"] = bundled_hotwords;
   }
   return info;
+}
+
+template <typename Config> void ExpectBiasingPreserved(const Config& config, const char* message) {
+  Expect(SameString(config.model_config.modeling_unit, "bpe"), message);
+  Expect(SameString(config.model_config.bpe_vocab, "/models/shared.vocab"), message);
+}
+
+template <typename Config> void ExpectBiasingReset(const Config& config, const char* message) {
+  Expect(SameString(config.model_config.modeling_unit, "cjkchar"), message);
+  Expect(config.model_config.bpe_vocab == nullptr, message);
+}
+
+void CheckOfflineWarningReset(const ModelInfo& info, std::span<const std::string> warnings,
+                              bool should_reset, const char* message) {
+  SherpaOnnxOfflineRecognizerConfig config = {};
+  SherpaCommonConfigStrings strings;
+  ApplyCommonSherpaConfig(info, strings, config, "cjkchar");
+  ApplyHotwordWarningReset(info, warnings, false, config);
+  if (should_reset) {
+    ExpectBiasingReset(config, message);
+    return;
+  }
+  ExpectBiasingPreserved(config, message);
+}
+
+void CheckStreamingWarningReset(const ModelInfo& info, std::span<const std::string> warnings,
+                                bool should_reset, const char* message) {
+  SherpaOnnxOnlineRecognizerConfig config = {};
+  SherpaCommonConfigStrings strings;
+  ApplyCommonSherpaConfig(info, strings, config);
+  ApplyHotwordWarningReset(info, warnings, true, config);
+  if (should_reset) {
+    ExpectBiasingReset(config, message);
+    return;
+  }
+  ExpectBiasingPreserved(config, message);
 }
 
 void TestSharedHotwordPrecedence() {
@@ -350,14 +388,50 @@ void TestNonTransducerAndUnsupportedPreserveConfig() {
   Expect(!WarnIfHotwordsUnsupported(unsupported, {}, warnings),
          "No unsupported warning when no hotwords file is configured");
   Expect(warnings.empty(), "Warnings stay empty when no hotwords file is configured");
+  CheckOfflineWarningReset(unsupported, warnings, false,
+                           "Offline unconfigured unsupported model keeps biasing");
+  CheckStreamingWarningReset(unsupported, warnings, false,
+                             "Streaming unconfigured unsupported model keeps biasing");
   Expect(WarnIfHotwordsUnsupported(unsupported, "/tmp/user.txt", warnings),
          "Unsupported warning emitted when user configures hotwords for non-hotword model");
   Expect(warnings.size() == 1, "Unsupported warning adds one message");
+  CheckOfflineWarningReset(unsupported, warnings, true,
+                           "Offline unsupported transducer warning resets biasing");
+  CheckStreamingWarningReset(unsupported, warnings, true,
+                             "Streaming unsupported warning resets biasing");
 
   const auto prep = PrepareTransducerHotwords(unsupported, "/tmp/user.txt", "inline\n");
   Expect(!prep.reset_biasing, "Unsupported hotword model does not reset biasing");
   Expect(!prep.enable_modified_beam_search, "Unsupported hotword model keeps base decoding");
   Expect(prep.warnings.empty(), "Unsupported hotword model skips transducer preparation");
+}
+
+void TestHotwordWarningResetPolicy() {
+  const ModelInfo transducer = MakeTransducerInfo("transducer", "bpe", "/models/shared.vocab");
+  const ModelInfo nemo = MakeTransducerInfo("nemo_transducer", "bpe", "/models/shared.vocab");
+  const ModelInfo prompt = MakeTransducerInfo("funasr_nano", "bpe", "/models/shared.vocab");
+  const ModelInfo other = MakeTransducerInfo("paraformer", "bpe", "/models/shared.vocab");
+  const std::vector<std::string> no_warnings;
+  const std::vector<std::string> warnings = {"hotword warning"};
+
+  CheckOfflineWarningReset(transducer, no_warnings, false,
+                           "Offline without warnings keeps biasing");
+  CheckOfflineWarningReset(transducer, warnings, true, "Offline transducer warning resets biasing");
+  CheckOfflineWarningReset(nemo, warnings, true, "Offline nemo_transducer warning resets biasing");
+  CheckOfflineWarningReset(prompt, no_warnings, false,
+                           "Offline prompt without warnings keeps biasing");
+  CheckOfflineWarningReset(prompt, warnings, false, "Offline prompt warning preserves biasing");
+  CheckOfflineWarningReset(other, warnings, false,
+                           "Offline non-transducer warning preserves biasing");
+
+  CheckStreamingWarningReset(transducer, no_warnings, false,
+                             "Streaming without warnings keeps biasing");
+  CheckStreamingWarningReset(transducer, warnings, true,
+                             "Streaming transducer warning resets biasing");
+  CheckStreamingWarningReset(prompt, warnings, true,
+                             "Streaming resets biasing for every hotword warning");
+  CheckStreamingWarningReset(other, warnings, true,
+                             "Streaming non-transducer warning resets biasing");
 }
 
 } // namespace
@@ -372,6 +446,7 @@ int main() {
   TestTransducerDegradation();
   TestStreamingInlineFallback();
   TestNonTransducerAndUnsupportedPreserveConfig();
+  TestHotwordWarningResetPolicy();
   std::printf("All test_sherpa_config tests passed!\n");
   return 0;
 }

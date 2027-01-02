@@ -407,6 +407,7 @@ CreateOfflineRecognizer(const ModelInfo& info, const AsrConfig& asr_config,
 
   ConfigureCommonSettings(info, asr_config, ctx, config);
   ConfigureHotwordSettings(info, asr_config, ctx, config);
+  ApplyHotwordWarningReset(info, ctx.hotword_warnings, false, config);
   if (!ConfigureModelFamily(info, asr_config, ctx, config, error)) {
     return std::nullopt;
   }
