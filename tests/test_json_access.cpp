@@ -179,6 +179,92 @@ void TestInt64Bounds() {
   TEST_EXPECT(vinput::json::Int64(parsed, "n", -7) == std::numeric_limits<int64_t>::min());
   TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": 9223372036854774784})")));
   TEST_EXPECT(vinput::json::Int64(parsed, "n", -7) == 9223372036854774784LL);
+
+  // Glaze stores JSON numbers as double, so extreme integer literals round
+  // before the range check: INT64_MAX rounds up to the exclusive 2^63 bound,
+  // while INT64_MIN - 1 rounds to exactly -2^63 and is accepted.
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": 9223372036854775807})")));
+  TEST_EXPECT(vinput::json::Int64(parsed, "n", -7) == -7);
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": -9223372036854775809})")));
+  TEST_EXPECT(vinput::json::Int64(parsed, "n", -7) == std::numeric_limits<int64_t>::min());
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": -1e19})")));
+  TEST_EXPECT(vinput::json::Int64(parsed, "n", -7) == -7);
+
+  TEST_EXPECT(vinput::json::Int64(value(std::numeric_limits<double>::quiet_NaN()), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int64(value(std::numeric_limits<double>::infinity()), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int64(value(-std::numeric_limits<double>::infinity()), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int64(glz::json_t(glz::json_t::object_t{{"n", glz::json_t("7")}}), "n",
+                                  -7) == -7);
+  TEST_EXPECT(vinput::json::Int64(glz::json_t(glz::json_t::object_t{}), "n", -7) == -7);
+}
+
+void TestIntBounds() {
+  const auto value = [](double number) {
+    return glz::json_t(glz::json_t::object_t{{"n", glz::json_t(number)}});
+  };
+  const auto int_min = static_cast<double>(std::numeric_limits<int>::min());
+  const auto int_max = static_cast<double>(std::numeric_limits<int>::max());
+  TEST_EXPECT(vinput::json::Int(value(int_min), "n", -7) == std::numeric_limits<int>::min());
+  TEST_EXPECT(vinput::json::Int(value(int_max), "n", -7) == std::numeric_limits<int>::max());
+  TEST_EXPECT(vinput::json::Int(value(int_max + 1.0), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int(value(int_min - 1.0), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int(value(4294967296.0), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int(value(4294967297.0), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int(value(0x1p63), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int(value(12.5), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int(value(std::numeric_limits<double>::quiet_NaN()), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int(value(std::numeric_limits<double>::infinity()), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int(value(-std::numeric_limits<double>::infinity()), "n", -7) == -7);
+  TEST_EXPECT(vinput::json::Int(glz::json_t(glz::json_t::object_t{{"n", glz::json_t("1")}}), "n",
+                                -7) == -7);
+  TEST_EXPECT(vinput::json::Int(glz::json_t(glz::json_t::object_t{}), "n", -7) == -7);
+
+  glz::json_t parsed;
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": 2147483647})")));
+  TEST_EXPECT(vinput::json::Int(parsed, "n", -7) == std::numeric_limits<int>::max());
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": -2147483648})")));
+  TEST_EXPECT(vinput::json::Int(parsed, "n", -7) == std::numeric_limits<int>::min());
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": 2147483648})")));
+  TEST_EXPECT(vinput::json::Int(parsed, "n", -7) == -7);
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": -2147483649})")));
+  TEST_EXPECT(vinput::json::Int(parsed, "n", -7) == -7);
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": 4294967297})")));
+  TEST_EXPECT(vinput::json::Int(parsed, "n", -7) == -7);
+}
+
+void TestUInt64Bounds() {
+  const auto value = [](double number) {
+    return glz::json_t(glz::json_t::object_t{{"n", glz::json_t(number)}});
+  };
+  TEST_EXPECT(vinput::json::UInt64(value(0.0), "n", 7) == 0);
+  TEST_EXPECT(vinput::json::UInt64(value(-0.0), "n", 7) == 0);
+  TEST_EXPECT(vinput::json::UInt64(value(1700000000.0), "n", 7) == 1700000000);
+  TEST_EXPECT(vinput::json::UInt64(value(0x1p62), "n", 7) == (1ULL << 62));
+  TEST_EXPECT(vinput::json::UInt64(value(9223372036854774784.0), "n", 7) == 9223372036854774784ULL);
+  TEST_EXPECT(vinput::json::UInt64(value(-1.0), "n", 7) == 7);
+  TEST_EXPECT(vinput::json::UInt64(value(-0.5), "n", 7) == 7);
+  TEST_EXPECT(vinput::json::UInt64(value(static_cast<double>(std::numeric_limits<int64_t>::min())),
+                                   "n", 7) == 7);
+  TEST_EXPECT(vinput::json::UInt64(value(12.5), "n", 7) == 7);
+  // The exclusive 2^63 bound matches Int64 and must not widen to uint64.
+  TEST_EXPECT(vinput::json::UInt64(value(0x1p63), "n", 7) == 7);
+  TEST_EXPECT(vinput::json::UInt64(value(0x1p64), "n", 7) == 7);
+  TEST_EXPECT(vinput::json::UInt64(value(std::numeric_limits<double>::quiet_NaN()), "n", 7) == 7);
+  TEST_EXPECT(vinput::json::UInt64(value(std::numeric_limits<double>::infinity()), "n", 7) == 7);
+  TEST_EXPECT(vinput::json::UInt64(value(-std::numeric_limits<double>::infinity()), "n", 7) == 7);
+  TEST_EXPECT(vinput::json::UInt64(glz::json_t(glz::json_t::object_t{{"n", glz::json_t("1")}}), "n",
+                                   7) == 7);
+  TEST_EXPECT(vinput::json::UInt64(glz::json_t(glz::json_t::object_t{}), "n", 7) == 7);
+
+  glz::json_t parsed;
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": -1})")));
+  TEST_EXPECT(vinput::json::UInt64(parsed, "n", 7) == 7);
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": 9223372036854775808})")));
+  TEST_EXPECT(vinput::json::UInt64(parsed, "n", 7) == 7);
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": 18446744073709551616})")));
+  TEST_EXPECT(vinput::json::UInt64(parsed, "n", 7) == 7);
+  TEST_EXPECT(!bool(glz::read_json(parsed, R"({"n": 9223372036854774784})")));
+  TEST_EXPECT(vinput::json::UInt64(parsed, "n", 7) == 9223372036854774784ULL);
 }
 
 void TestIsSingleJsonValue() {
@@ -231,6 +317,8 @@ int main() {
   TestCoreConfigRoundTrip();
   TestLlmProviderJsonObjectRoundTrip();
   TestInt64Bounds();
+  TestIntBounds();
+  TestUInt64Bounds();
   TestIsSingleJsonValue();
   std::cout << "test_json_access: all assertions passed\n";
   return 0;

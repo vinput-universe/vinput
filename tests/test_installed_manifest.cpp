@@ -114,13 +114,23 @@ void TestManifestResilience() {
       "kind": 123,
       "version": "1.2",
       "installed_at": 12.5
+    },
+    "provider.test.negative_time": {
+      "kind": "provider",
+      "version": "1.0.0",
+      "installed_at": -1
+    },
+    "provider.test.overflow_time": {
+      "kind": "provider",
+      "version": "1.0.0",
+      "installed_at": 18446744073709551616
     }
   }
 })json")
                  .has_value());
 
   const auto loaded = vinput::registry::InstalledManifest::Load(manifest_path);
-  ExpectTrue(loaded.List().size() == 2);
+  ExpectTrue(loaded.List().size() == 4);
   const auto* valid = loaded.Get("provider.test.valid");
   ExpectTrue(valid != nullptr);
   ExpectEq(valid->kind, "provider");
@@ -134,6 +144,13 @@ void TestManifestResilience() {
   ExpectTrue(partial->kind.empty());
   ExpectEq(partial->version, "1.2");
   ExpectTrue(partial->installed_at == 0);
+  const auto* negative_time = loaded.Get("provider.test.negative_time");
+  ExpectTrue(negative_time != nullptr);
+  ExpectEq(negative_time->version, "1.0.0");
+  ExpectTrue(negative_time->installed_at == 0);
+  const auto* overflow_time = loaded.Get("provider.test.overflow_time");
+  ExpectTrue(overflow_time != nullptr);
+  ExpectTrue(overflow_time->installed_at == 0);
 
   ExpectTrue(loaded.Save(manifest_path));
   const auto saved = vinput::file::ReadTextFile(manifest_path);
@@ -144,6 +161,8 @@ void TestManifestResilience() {
   ExpectTrue(!record.contains("id"));
   ExpectTrue(record["installed_at"].get_number() == 1700000000.0);
   ExpectEq(doc["resources"]["provider.test.bad_field"]["version"].get_string(), "1.2");
+  ExpectTrue(doc["resources"]["provider.test.negative_time"]["installed_at"].get_number() == 0.0);
+  ExpectTrue(doc["resources"]["provider.test.overflow_time"]["installed_at"].get_number() == 0.0);
 
   ExpectTrue(saved->find("\"resources\"") < saved->rfind("\"version\""));
   ExpectTrue(saved->find("\"installed_at\"") < saved->find("\"kind\""));
