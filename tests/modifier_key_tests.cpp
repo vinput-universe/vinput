@@ -2,7 +2,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <ctime>
+#include <cstdio>
 #include <exception>
 #include <fcitx-config/rawconfig.h>
 #include <fcitx-utils/capabilityflags.h>
@@ -21,18 +21,17 @@
 #include <fcitx/text.h>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <future>
 #include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <time.h>
 #include <utility>
 #include <vector>
 
@@ -46,6 +45,7 @@
 #include "common/utils/path_utils.h"
 
 #include "core/vinput.h"
+#include "scoped_snapshot_probe.h"
 #include "scoped_xdg_config.h"
 
 namespace {
@@ -834,32 +834,12 @@ std::vector<vinput::pulse::DeviceInfo> LoopSampleDevices() {
   };
 }
 
-std::mutex g_snapshot_probe_mutex;
-std::function<vinput::pulse::AudioServerSnapshot(const std::stop_token&)> g_snapshot_probe;
-
-class ScopedSnapshotProbe {
-public:
-  explicit ScopedSnapshotProbe(
-      std::function<vinput::pulse::AudioServerSnapshot(const std::stop_token&)> probe) {
-    const std::scoped_lock lock(g_snapshot_probe_mutex);
-    g_snapshot_probe = std::move(probe);
-  }
-
-  ~ScopedSnapshotProbe() {
-    const std::scoped_lock lock(g_snapshot_probe_mutex);
-    g_snapshot_probe = {};
-  }
-
-  ScopedSnapshotProbe(const ScopedSnapshotProbe&) = delete;
-  ScopedSnapshotProbe& operator=(const ScopedSnapshotProbe&) = delete;
-  ScopedSnapshotProbe(ScopedSnapshotProbe&&) = delete;
-  ScopedSnapshotProbe& operator=(ScopedSnapshotProbe&&) = delete;
-};
+using vinput::test::ScopedSnapshotProbe;
 
 struct AsyncDeviceLoopContext {
   fcitx::Instance& instance;
   TestInputContext& ic;
-  VinputEngine& engine;
+  std::unique_ptr<VinputEngine> engine;
 
   enum class Phase : std::uint8_t {
     WaitCompletion,
@@ -885,34 +865,56 @@ struct AsyncDeviceLoopContext {
   std::unique_ptr<ScopedSnapshotProbe> active_probe;
   std::unique_ptr<TestInputContext> doomed_ic;
   std::string failure_message;
+  bool cleanup_failed = false;
 
-  void CloseActiveMenus() noexcept {
-    for (int i = 0; i < 2; ++i) {
-      try {
-        SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
-      } catch (...) {
-      }
-    }
+  ~AsyncDeviceLoopContext() { Shutdown(); }
+
+  void CloseActiveMenus() {
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_Escape));
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_Escape));
   }
 
   template <typename Probe> void ReplaceProbe(Probe&& probe) {
+    // If closing throws, do not replace the guard. The context's teardown will
+    // destroy the engine and join the worker before releasing callback captures.
     CloseActiveMenus();
     active_probe.reset();
     active_probe = std::make_unique<ScopedSnapshotProbe>(std::forward<Probe>(probe));
   }
 
+  void ReportCleanupFailure(const char* action, const char* detail) noexcept {
+    cleanup_failed = true;
+    std::fprintf(stderr, "Device menu cleanup failed during %s: %s\n", action, detail);
+  }
+
   void Shutdown() noexcept {
-    CloseActiveMenus();
-    active_probe.reset();
-    try {
-      engine.onInputContextFocusOut(&ic);
-    } catch (...) {
+    if (!engine) {
+      return;
     }
+    try {
+      CloseActiveMenus();
+    } catch (const std::exception& error) {
+      ReportCleanupFailure("close", error.what());
+    } catch (...) {
+      ReportCleanupFailure("close", "unknown exception");
+    }
+    try {
+      engine->onInputContextFocusOut(&ic);
+    } catch (const std::exception& error) {
+      ReportCleanupFailure("focus out", error.what());
+    } catch (...) {
+      ReportCleanupFailure("focus out", "unknown exception");
+    }
+    // Production engine teardown cancels the native source and joins DeviceQuery
+    // even if closing or presentation failed. All ctx captures are alive here.
+    engine.reset();
+    active_probe.reset();
+    doomed_ic = nullptr;
   }
 
   void StartCompletionPhase() {
-    SaveDeviceLoopConfig(engine, "alsa_input.usb");
-    std::shared_future<void> gate = completion_gate.get_future().share();
+    SaveDeviceLoopConfig(*engine, "alsa_input.usb");
+    const std::shared_future<void> gate = completion_gate.get_future().share();
     ReplaceProbe([gate](const std::stop_token& stop) {
       while (!stop.stop_requested() &&
              gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
@@ -923,7 +925,7 @@ struct AsyncDeviceLoopContext {
           .sources_complete = true,
       };
     });
-    OpenDeviceSubmenu(engine, ic);
+    OpenDeviceSubmenu(*engine, ic);
     auto list = ic.inputPanel().candidateList();
     expect(list != nullptr && list->size() == 2 && list->cursorIndex() == 1,
            "Initial device submenu highlights configured USB mic at index 1");
@@ -932,7 +934,7 @@ struct AsyncDeviceLoopContext {
   }
 
   void StartFailurePhase() {
-    SaveDeviceLoopConfig(engine, "alsa_input.usb");
+    SaveDeviceLoopConfig(*engine, "alsa_input.usb");
     calls.store(0);
     succeed.store(false);
     ReplaceProbe([this](const std::stop_token&) {
@@ -943,13 +945,13 @@ struct AsyncDeviceLoopContext {
           .sources_complete = succeed.load(),
       };
     });
-    OpenDeviceSubmenu(engine, ic);
+    OpenDeviceSubmenu(*engine, ic);
     phase = Phase::WaitFailureFinish;
   }
 
   void StartOrdinarySearchPhase() {
-    SaveDeviceLoopConfig(engine, "alsa_input.usb");
-    std::shared_future<void> gate = ordinary_gate.get_future().share();
+    SaveDeviceLoopConfig(*engine, "alsa_input.usb");
+    const std::shared_future<void> gate = ordinary_gate.get_future().share();
     ReplaceProbe([gate](const std::stop_token& stop) {
       while (!stop.stop_requested() &&
              gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
@@ -960,10 +962,10 @@ struct AsyncDeviceLoopContext {
           .sources_complete = true,
       };
     });
-    OpenDeviceSubmenu(engine, ic);
-    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
+    OpenDeviceSubmenu(*engine, ic);
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_Escape));
     for (const auto sym : {FcitxKey_a, FcitxKey_l, FcitxKey_s, FcitxKey_a}) {
-      SendKeyTap(engine, ic, fcitx::Key(sym));
+      SendKeyTap(*engine, ic, fcitx::Key(sym));
     }
     auto list = ic.inputPanel().candidateList();
     expect(list != nullptr && list->size() == 1 && list->cursorIndex() == 0,
@@ -973,7 +975,7 @@ struct AsyncDeviceLoopContext {
   }
 
   void StartPreemptionPhase() {
-    std::shared_future<void> gate = preempt_gate.get_future().share();
+    const std::shared_future<void> gate = preempt_gate.get_future().share();
     ReplaceProbe([gate](const std::stop_token& stop) {
       while (!stop.stop_requested() &&
              gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
@@ -984,7 +986,7 @@ struct AsyncDeviceLoopContext {
           .sources_complete = true,
       };
     });
-    OpenDeviceSubmenu(engine, ic);
+    OpenDeviceSubmenu(*engine, ic);
     const std::string multi = vinput::result::Serialize(vinput::result::Payload{
         .commitText = "raw choice",
         .candidates =
@@ -994,7 +996,7 @@ struct AsyncDeviceLoopContext {
             },
         .raw_tokens = {},
     });
-    engine.handleRecognitionResultPayload(multi);
+    engine->handleRecognitionResultPayload(multi);
     auto list = ic.inputPanel().candidateList();
     expect(list != nullptr && list->size() == 2, "Result menu preempts device submenu");
     expect(list->candidate(0).text().toString() == ExpectedPaletteText("raw choice", _("Original")),
@@ -1008,8 +1010,8 @@ struct AsyncDeviceLoopContext {
 
   void StartIcDestructionPhase() {
     doomed_ic = std::make_unique<TestInputContext>(instance);
-    engine.onInputContextFocusIn(doomed_ic.get());
-    std::shared_future<void> gate = destroy_gate.get_future().share();
+    engine->onInputContextFocusIn(doomed_ic.get());
+    const std::shared_future<void> gate = destroy_gate.get_future().share();
     saw_stop.store(false);
     ReplaceProbe([this, gate](const std::stop_token& stop) {
       while (!stop.stop_requested() &&
@@ -1018,8 +1020,8 @@ struct AsyncDeviceLoopContext {
       saw_stop.store(stop.stop_requested());
       return vinput::pulse::AudioServerSnapshot{};
     });
-    OpenDeviceSubmenu(engine, *doomed_ic);
-    doomed_ic.reset();
+    OpenDeviceSubmenu(*engine, *doomed_ic);
+    doomed_ic = nullptr;
     sentinel_ticks = 0;
     phase = Phase::WaitDestroySentinel;
   }
@@ -1037,9 +1039,9 @@ struct AsyncDeviceLoopContext {
                ExpectedPaletteText("USB Microphone", _("Device *")),
            "Focused candidate preserves USB microphone identity");
     fcitx::KeyEvent pgup(&ic, fcitx::Key(FcitxKey_Page_Up), false);
-    engine.handleKeyEvent(pgup);
+    engine->handleKeyEvent(pgup);
     expect(pageable->currentPage() == 0, "Page_Up returns to page 0");
-    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_2));
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_2));
     expect(LoadCoreConfig().global.captureDevice == "alsa_input.builtin",
            "Selecting device from async list persists capture_device");
     StartFailurePhase();
@@ -1053,9 +1055,9 @@ struct AsyncDeviceLoopContext {
     expect(ic.inputPanel().candidateList() != nullptr &&
                ic.inputPanel().candidateList()->size() == 2,
            "Failed probe preserves default and configured items");
-    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_u));
-    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_s));
-    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_b));
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_u));
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_s));
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_b));
     sentinel_ticks = 0;
     phase = Phase::WaitFilterSentinel;
   }
@@ -1065,9 +1067,9 @@ struct AsyncDeviceLoopContext {
       return;
     }
     expect(calls.load() == 1, "Filter edits do not retry failed probe");
-    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_Escape));
     succeed.store(true);
-    SelectDeviceSubmenuFromTop(engine, ic);
+    SelectDeviceSubmenuFromTop(*engine, ic);
     phase = Phase::WaitRetryCompletion;
   }
 
@@ -1080,8 +1082,8 @@ struct AsyncDeviceLoopContext {
     expect(calls.load() == 2, "Re-entering /device retries once");
     expect(pageable->currentPage() == 1 && list->cursorIndex() == 0,
            "Retry restores cross-page focus on page 1 index 0");
-    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
-    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_Escape));
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_Escape));
     StartOrdinarySearchPhase();
   }
 
@@ -1098,7 +1100,7 @@ struct AsyncDeviceLoopContext {
     expect(list->candidate(1).text().toString() ==
                ExpectedPaletteText("USB Microphone", _("Device *")),
            "Ordinary search index 1 keeps configured USB microphone");
-    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_1));
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_1));
     expect(LoadCoreConfig().global.captureDevice == "alsa_input.builtin",
            "Digit 1 in refreshed ordinary search persists displayed built-in microphone");
     StartPreemptionPhase();
@@ -1115,7 +1117,7 @@ struct AsyncDeviceLoopContext {
            "Result menu raw candidate stays intact after preemption");
     expect(list->candidate(1).text().toString() == "llm choice",
            "Result menu LLM candidate stays intact without ASR comment");
-    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
+    SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_Escape));
     StartIcDestructionPhase();
   }
 
@@ -1160,35 +1162,13 @@ struct AsyncDeviceLoopContext {
   }
 };
 
-struct ScopedAsyncTeardown {
-  AsyncDeviceLoopContext& ctx;
-  bool closed = false;
-
-  explicit ScopedAsyncTeardown(AsyncDeviceLoopContext& context) : ctx(context) {}
-  ~ScopedAsyncTeardown() noexcept { CloseNow(); }
-
-  ScopedAsyncTeardown(const ScopedAsyncTeardown&) = delete;
-  ScopedAsyncTeardown& operator=(const ScopedAsyncTeardown&) = delete;
-  ScopedAsyncTeardown(ScopedAsyncTeardown&&) = delete;
-  ScopedAsyncTeardown& operator=(ScopedAsyncTeardown&&) = delete;
-
-  void CloseNow() noexcept {
-    if (closed) {
-      return;
-    }
-    closed = true;
-    ctx.Shutdown();
-  }
-};
-
 void TestDeviceMenuEventLoopAndLifecycle(fcitx::Instance& instance, TestInputContext& ic,
-                                         VinputEngine& engine) {
+                                         std::unique_ptr<VinputEngine> engine) {
   std::cout << "--- 12. Testing Device Menu Async Event Loop & Lifecycle (#949) ---\n";
   expect(instance.globalConfig().defaultPageSize() == 2,
          "Device menu async loop test requires defaultPageSize 2");
-  engine.onInputContextFocusIn(&ic);
-  AsyncDeviceLoopContext ctx{.instance = instance, .ic = ic, .engine = engine};
-  ScopedAsyncTeardown teardown(ctx);
+  AsyncDeviceLoopContext ctx{.instance = instance, .ic = ic, .engine = std::move(engine)};
+  ctx.engine->onInputContextFocusIn(&ic);
   ctx.StartCompletionPhase();
 
   auto& loop = instance.eventLoop();
@@ -1212,6 +1192,10 @@ void TestDeviceMenuEventLoopAndLifecycle(fcitx::Instance& instance, TestInputCon
                                        ctx.failure_message = e.what();
                                        loop.exit();
                                        return false;
+                                     } catch (...) {
+                                       ctx.failure_message = "Unknown device menu test exception";
+                                       loop.exit();
+                                       return false;
                                      }
                                      event->setNextInterval(20'000ULL);
                                      event->setOneShot();
@@ -1220,10 +1204,11 @@ void TestDeviceMenuEventLoopAndLifecycle(fcitx::Instance& instance, TestInputCon
   stepper->setOneShot();
 
   loop.exec();
-  teardown.CloseNow();
+  ctx.Shutdown();
   if (!ctx.failure_message.empty()) {
     throw std::runtime_error(ctx.failure_message);
   }
+  expect(!ctx.cleanup_failed, "Device menu teardown must close or report errors");
   expect(ctx.phase == AsyncDeviceLoopContext::Phase::Done,
          "Fcitx5 device menu event loop test finished all phases");
 }
@@ -1237,25 +1222,25 @@ void runAllTests() {
 
   fcitx::Instance instance(2, argv);
   TestInputContext ic(instance);
-  VinputEngine engine(&instance);
+  auto engine = std::make_unique<VinputEngine>(&instance);
 
   WriteHotkeysConfig("both", {"Alt_R", "F8"}, {"Control_R"}, {"Shift_R"});
-  engine.reloadConfig();
+  engine->reloadConfig();
 
   TestEvaluateTapHoldTiming();
-  TestSingleModifierTap(ic, engine);
-  TestChordInterruption(ic, engine);
-  TestChordInterruptionTapMode(ic, engine);
-  TestNonTriggerRegularKeys(ic, engine);
-  TestMultiTriggerIsolation(ic, engine);
-  TestMenuKeyTriggerAndCombination(ic, engine);
-  TestPaletteMenuPaginationAndSelection(instance, ic, engine);
+  TestSingleModifierTap(ic, *engine);
+  TestChordInterruption(ic, *engine);
+  TestChordInterruptionTapMode(ic, *engine);
+  TestNonTriggerRegularKeys(ic, *engine);
+  TestMultiTriggerIsolation(ic, *engine);
+  TestMenuKeyTriggerAndCombination(ic, *engine);
+  TestPaletteMenuPaginationAndSelection(instance, ic, *engine);
   TestLifetimeTokenUafGuard(instance);
-  TestPaletteItemNotificationTitleAndProcMenu(ic, engine);
-  TestInjectedPartialAndFocusTracking(instance, ic, engine);
+  TestPaletteItemNotificationTitleAndProcMenu(ic, *engine);
+  TestInjectedPartialAndFocusTracking(instance, ic, *engine);
   TestContextJournalAppField(instance);
-  TestPanelOnlyPreview(instance, engine);
-  TestDeviceMenuEventLoopAndLifecycle(instance, ic, engine);
+  TestPanelOnlyPreview(instance, *engine);
+  TestDeviceMenuEventLoopAndLifecycle(instance, ic, std::move(engine));
 
   std::cout << "\n✅ ALL TRIGGER TESTS PASSED CLEANLY!\n";
 }
@@ -1275,15 +1260,7 @@ int main() {
 namespace vinput::pulse {
 
 AudioServerSnapshot QueryAudioServerSnapshot(int /*timeout_ms*/, const std::stop_token& stop) {
-  std::function<AudioServerSnapshot(const std::stop_token&)> probe;
-  {
-    const std::scoped_lock lock(g_snapshot_probe_mutex);
-    probe = g_snapshot_probe;
-  }
-  if (probe) {
-    return probe(stop);
-  }
-  return AudioServerSnapshot{};
+  return vinput::test::RunSnapshotProbe(stop);
 }
 
 } // namespace vinput::pulse

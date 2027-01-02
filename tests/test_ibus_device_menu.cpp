@@ -7,7 +7,6 @@
 #include <ibus.h>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <stop_token>
 #include <string>
 #include <utility>
@@ -20,6 +19,7 @@
 
 #include "ibus/core/engine_state.h"
 #include "ibus/menu/menu_view.h"
+#include "scoped_snapshot_probe.h"
 #include "scoped_xdg_config.h"
 
 namespace {
@@ -31,27 +31,7 @@ void Expect(bool condition, const char* message) {
   }
 }
 
-std::mutex g_snapshot_probe_mutex;
-std::function<vinput::pulse::AudioServerSnapshot(const std::stop_token&)> g_snapshot_probe;
-
-class ScopedSnapshotProbe {
-public:
-  explicit ScopedSnapshotProbe(
-      std::function<vinput::pulse::AudioServerSnapshot(const std::stop_token&)> probe) {
-    const std::scoped_lock lock(g_snapshot_probe_mutex);
-    g_snapshot_probe = std::move(probe);
-  }
-
-  ~ScopedSnapshotProbe() {
-    const std::scoped_lock lock(g_snapshot_probe_mutex);
-    g_snapshot_probe = {};
-  }
-
-  ScopedSnapshotProbe(const ScopedSnapshotProbe&) = delete;
-  ScopedSnapshotProbe& operator=(const ScopedSnapshotProbe&) = delete;
-  ScopedSnapshotProbe(ScopedSnapshotProbe&&) = delete;
-  ScopedSnapshotProbe& operator=(ScopedSnapshotProbe&&) = delete;
-};
+using vinput::test::ScopedSnapshotProbe;
 
 std::vector<vinput::pulse::DeviceInfo> SampleDevices() {
   return {
@@ -142,7 +122,7 @@ void WaitMainLoopSentinel(int wait_ms) {
 
 void TestResultMenuCancelsDeviceQuery(IBusEngine* engine) {
   std::promise<void> release;
-  std::shared_future<void> gate = release.get_future().share();
+  const std::shared_future<void> gate = release.get_future().share();
   const ScopedSnapshotProbe probe([gate](const std::stop_token& stop) {
     while (!stop.stop_requested() &&
            gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
@@ -276,7 +256,7 @@ void TestFailureRetryOnReentry(IBusEngine* engine) {
 void TestOrdinarySearchLateDeviceRefresh(IBusEngine* engine) {
   SaveSelectedDevice("alsa_input.usb");
   std::promise<void> release;
-  std::shared_future<void> gate = release.get_future().share();
+  const std::shared_future<void> gate = release.get_future().share();
   const ScopedSnapshotProbe probe([gate](const std::stop_token& stop) {
     while (!stop.stop_requested() &&
            gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
@@ -323,15 +303,7 @@ void TestOrdinarySearchLateDeviceRefresh(IBusEngine* engine) {
 namespace vinput::pulse {
 
 AudioServerSnapshot QueryAudioServerSnapshot(int /*timeout_ms*/, const std::stop_token& stop) {
-  std::function<AudioServerSnapshot(const std::stop_token&)> probe;
-  {
-    const std::scoped_lock lock(g_snapshot_probe_mutex);
-    probe = g_snapshot_probe;
-  }
-  if (probe) {
-    return probe(stop);
-  }
-  return AudioServerSnapshot{};
+  return vinput::test::RunSnapshotProbe(stop);
 }
 
 } // namespace vinput::pulse

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <pulse/context.h>
 #include <pulse/def.h>
 #include <pulse/introspect.h>
@@ -36,7 +37,7 @@ public:
       return;
     }
     try {
-      collector.snapshot_.sources.push_back(DeviceInfo{
+      collector.snapshot_.get().sources.push_back(DeviceInfo{
           .id = info->index,
           .name = info->name,
           .description = info->description != nullptr && info->description[0] != '\0'
@@ -50,19 +51,20 @@ public:
   }
 
   void Finish(bool operation_done, bool cancelled) noexcept {
-    snapshot_.sources_complete = operation_done && ended_ && !failed_ && !cancelled;
-    if (!snapshot_.sources_complete) {
-      snapshot_.sources.clear();
+    auto& snapshot = snapshot_.get();
+    snapshot.sources_complete = operation_done && ended_ && !failed_ && !cancelled;
+    if (!snapshot.sources_complete) {
+      snapshot.sources.clear();
     }
   }
 
 private:
   void Fail() noexcept {
     failed_ = true;
-    snapshot_.sources.clear();
+    snapshot_.get().sources.clear();
   }
 
-  AudioServerSnapshot& snapshot_;
+  std::reference_wrapper<AudioServerSnapshot> snapshot_;
   bool ended_{false};
   bool failed_{false};
 };

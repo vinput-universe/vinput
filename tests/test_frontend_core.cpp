@@ -2,15 +2,12 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
-#include <functional>
 #include <future>
 #include <iostream>
-#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
 #include <thread>
-#include <utility>
 #include <variant>
 #include <vector>
 
@@ -26,6 +23,7 @@
 #include "common/scene/postprocess_scene.h"
 #include "common/utils/path_utils.h"
 
+#include "scoped_snapshot_probe.h"
 #include "scoped_xdg_config.h"
 
 namespace {
@@ -440,27 +438,7 @@ DevicePollResult WaitForDevicePoll(PaletteSession& session, int focused_index = 
   return {};
 }
 
-std::mutex g_snapshot_probe_mutex;
-std::function<vinput::pulse::AudioServerSnapshot(const std::stop_token&)> g_snapshot_probe;
-
-class ScopedSnapshotProbe {
-public:
-  explicit ScopedSnapshotProbe(
-      std::function<vinput::pulse::AudioServerSnapshot(const std::stop_token&)> probe) {
-    const std::scoped_lock lock(g_snapshot_probe_mutex);
-    g_snapshot_probe = std::move(probe);
-  }
-
-  ~ScopedSnapshotProbe() {
-    const std::scoped_lock lock(g_snapshot_probe_mutex);
-    g_snapshot_probe = {};
-  }
-
-  ScopedSnapshotProbe(const ScopedSnapshotProbe&) = delete;
-  ScopedSnapshotProbe& operator=(const ScopedSnapshotProbe&) = delete;
-  ScopedSnapshotProbe(ScopedSnapshotProbe&&) = delete;
-  ScopedSnapshotProbe& operator=(ScopedSnapshotProbe&&) = delete;
-};
+using vinput::test::ScopedSnapshotProbe;
 
 void TestPaletteDeviceQueryLifecycle() {
   const vinput::test::ScopedXdgSandbox xdg_guard("vinput_test_frontend_lifecycle");
@@ -520,7 +498,7 @@ void TestPaletteDeviceQueryLifecycle() {
          "Clear resets query and cached snapshot");
 
   std::promise<void> release_probe;
-  std::shared_future<void> gate = release_probe.get_future().share();
+  const std::shared_future<void> gate = release_probe.get_future().share();
   {
     const ScopedSnapshotProbe probe([gate](const std::stop_token& stop) {
       while (!stop.stop_requested() &&
@@ -549,7 +527,7 @@ void TestPaletteDeviceQueryLifecycle() {
   }
 
   std::promise<void> never_released;
-  std::shared_future<void> cancel_gate = never_released.get_future().share();
+  const std::shared_future<void> cancel_gate = never_released.get_future().share();
   std::atomic<bool> saw_stop{false};
   {
     const ScopedSnapshotProbe probe([cancel_gate, &saw_stop](const std::stop_token& stop) {
@@ -619,7 +597,7 @@ void TestOrdinarySearchLateDeviceRefresh() {
   Expect(SaveCoreConfig(cfg), "Save config for ordinary search test");
 
   std::promise<void> release_probe;
-  std::shared_future<void> gate = release_probe.get_future().share();
+  const std::shared_future<void> gate = release_probe.get_future().share();
   PaletteSession session;
   {
     const ScopedSnapshotProbe probe([gate](const std::stop_token& stop) {
@@ -660,7 +638,7 @@ void TestOrdinarySearchLateDeviceRefresh() {
   }
 
   std::promise<void> zero_match_release;
-  std::shared_future<void> zero_gate = zero_match_release.get_future().share();
+  const std::shared_future<void> zero_gate = zero_match_release.get_future().share();
   {
     const ScopedSnapshotProbe probe([zero_gate](const std::stop_token& stop) {
       while (!stop.stop_requested() &&
@@ -694,15 +672,7 @@ void TestOrdinarySearchLateDeviceRefresh() {
 namespace vinput::pulse {
 
 AudioServerSnapshot QueryAudioServerSnapshot(int /*timeout_ms*/, const std::stop_token& stop) {
-  std::function<AudioServerSnapshot(const std::stop_token&)> probe;
-  {
-    const std::scoped_lock lock(g_snapshot_probe_mutex);
-    probe = g_snapshot_probe;
-  }
-  if (probe) {
-    return probe(stop);
-  }
-  return AudioServerSnapshot{};
+  return vinput::test::RunSnapshotProbe(stop);
 }
 
 } // namespace vinput::pulse
