@@ -1,9 +1,11 @@
 #include "daemon/asr/runtime/recognition_session_manager.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <fcntl.h>
 #include <filesystem>
 #include <functional>
 #include <glaze/json/json_t.hpp>
@@ -14,7 +16,9 @@
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <system_error>
+#include <unistd.h>
 #include <utility>
 #include <variant>
 
@@ -28,6 +32,7 @@
 #include "common/utils/debug_log.h"
 #include "common/utils/expected.h"
 #include "common/utils/file_utils.h"
+#include "common/utils/scope_guard.h"
 #include "common/utils/time_utils.h"
 
 #include "daemon/asr/runtime/async_recognition_session.h"
@@ -63,19 +68,118 @@ bool ShouldDisableAsr(const CoreConfig& config, std::string* reason) {
   return false;
 }
 
-// Hotword files are capped at 1 MiB (hotword_utils.cpp), so hashing the full
-// content of a regular file at or below the cap is cheap and cannot block.
+// Hotword files are capped at 1 MiB (hotword_utils.cpp). The fingerprint only
+// ever reads at most this many bytes from a regular file.
 constexpr std::uintmax_t kFingerprintHashableMaxBytes = 1024ULL * 1024ULL;
+constexpr int kFingerprintReadRetries = 3;
+
+bool SameFileStat(const struct ::stat& lhs, const struct ::stat& rhs) {
+  return lhs.st_dev == rhs.st_dev && lhs.st_ino == rhs.st_ino && lhs.st_size == rhs.st_size &&
+         lhs.st_mtim.tv_sec == rhs.st_mtim.tv_sec && lhs.st_mtim.tv_nsec == rhs.st_mtim.tv_nsec &&
+         lhs.st_ctim.tv_sec == rhs.st_ctim.tv_sec && lhs.st_ctim.tv_nsec == rhs.st_ctim.tv_nsec;
+}
+
+std::string FormatStatFingerprint(const struct ::stat& st) {
+  const bool regular = S_ISREG(st.st_mode) != 0;
+  std::string fingerprint = "ino:" + std::to_string(st.st_ino);
+  fingerprint +=
+      ";ctime:" + std::to_string(st.st_ctim.tv_sec) + "." + std::to_string(st.st_ctim.tv_nsec);
+  fingerprint +=
+      ";mtime:" + std::to_string(st.st_mtim.tv_sec) + "." + std::to_string(st.st_mtim.tv_nsec);
+  fingerprint += ";size:" + std::to_string(st.st_size);
+  fingerprint += ";regular:" + std::string(regular ? "1" : "0");
+  return fingerprint;
+}
+
+enum class BoundedReadStatus { kStable, kChanged, kError };
+
+// Reads at most kFingerprintHashableMaxBytes from a regular-file descriptor.
+// Never maps the file, so a concurrent truncate cannot fault (SIGBUS) and a
+// concurrent growth cannot escape the budget; overflow stops the read early.
+BoundedReadStatus ReadBoundedLoop(int fd, std::string* content, bool* overflow) {
+  char chunk[4096];
+  for (;;) {
+    const ssize_t n = ::read(fd, chunk, sizeof(chunk));
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n < 0) {
+      return BoundedReadStatus::kError;
+    }
+    if (n == 0) {
+      return BoundedReadStatus::kStable;
+    }
+    if (static_cast<std::uintmax_t>(content->size()) + static_cast<std::uintmax_t>(n) >
+        kFingerprintHashableMaxBytes) {
+      *overflow = true;
+      return BoundedReadStatus::kStable;
+    }
+    content->append(chunk, static_cast<std::size_t>(n));
+  }
+}
+
+// Reads a bounded snapshot of a regular file and confirms the file metadata
+// stayed stable across the read (before vs after fstat on the same descriptor).
+BoundedReadStatus ReadBoundedRegularContent(int fd, std::string* content, struct ::stat* stable) {
+  struct ::stat before{};
+  if (::fstat(fd, &before) != 0 || ::lseek(fd, 0, SEEK_SET) < 0) {
+    return BoundedReadStatus::kError;
+  }
+  content->clear();
+  content->reserve(static_cast<std::size_t>(before.st_size));
+  bool overflow = false;
+  if (ReadBoundedLoop(fd, content, &overflow) != BoundedReadStatus::kStable) {
+    return BoundedReadStatus::kError;
+  }
+  struct ::stat after{};
+  if (::fstat(fd, &after) != 0) {
+    return BoundedReadStatus::kError;
+  }
+  if (overflow || !SameFileStat(before, after)) {
+    return BoundedReadStatus::kChanged;
+  }
+  *stable = after;
+  return BoundedReadStatus::kStable;
+}
+
+// Computes a stable content hash for a regular file already opened and checked
+// against the 1 MiB cap. Retries a bounded number of times when the file is
+// edited mid-read, then falls back to the metadata-only fingerprint.
+std::string FingerprintRegularContent(int fd, const struct ::stat& initial) {
+  std::string content;
+  struct ::stat stable{};
+  for (int attempt = 0; attempt < kFingerprintReadRetries; ++attempt) {
+    const auto status = ReadBoundedRegularContent(fd, &content, &stable);
+    if (status == BoundedReadStatus::kError) {
+      break;
+    }
+    if (status == BoundedReadStatus::kChanged) {
+      continue;
+    }
+    std::string fingerprint = FormatStatFingerprint(stable);
+    if (const auto hash = vinput::file::ComputeSha256(content); hash) {
+      fingerprint += ";sha256:" + *hash;
+    }
+    return fingerprint;
+  }
+  return FormatStatFingerprint(initial);
+}
 
 // Generation fingerprint for the configured hotwords file, embedded in the
 // runtime signature so that editing the same file in place — including a
 // same-length rewrite that restores mtime — invalidates cached recognizers.
 // It carries stat metadata (inode, ctime/mtime in nanoseconds, size, regular
-// file status) and, for hashable regular files within the 1 MiB hotword limit,
-// a content hash. The fingerprint never carries hotword payload bytes, so
-// signatures and logs cannot leak the words themselves. ctime is included
-// because it cannot be restored by utimensat, giving a reliable generation
-// counter even for oversized or in-place same-length rewrites.
+// file status) and, for regular files within the 1 MiB hotword limit, a content
+// hash. The hash comes from a bounded read of the same file descriptor and
+// never uses mmap: the hotword file is user-editable, so a concurrent truncate
+// must not raise SIGBUS and a concurrent growth must not escape the 1 MiB
+// budget. Metadata is compared before and after each read; an unstable read
+// degrades to the metadata-only fingerprint. The fingerprint never carries
+// hotword payload bytes, so signatures and logs cannot leak the words
+// themselves. ctime is included because it cannot be restored by utimensat,
+// giving a reliable generation counter even for oversized or in-place
+// same-length rewrites. Callers build the signature outside the state lock and
+// outside realtime audio callbacks, so this IO never runs there.
 std::string BuildHotwordFileFingerprint(const std::string& hotwords_file) {
   if (hotwords_file.empty()) {
     return "unset";
@@ -86,25 +190,23 @@ std::string BuildHotwordFileFingerprint(const std::string& hotwords_file) {
   if (ec) {
     return "unresolved";
   }
+  // O_NONBLOCK guards the open against blocking on a FIFO or device path; the
+  // fstat on the same descriptor then rejects anything that is not a regular
+  // file before any bytes are read.
+  const int fd = ::open(canonical.c_str(), O_RDONLY | O_NONBLOCK);
+  if (fd < 0) {
+    return "unopenable";
+  }
+  const auto close_fd = vinput::MakeScopeExit([fd]() { ::close(fd); });
   struct ::stat st{};
-  if (::stat(canonical.c_str(), &st) != 0) {
+  if (::fstat(fd, &st) != 0) {
     return "unstatable";
   }
-  const bool regular = S_ISREG(st.st_mode) != 0;
-  std::string fingerprint = "ino:" + std::to_string(st.st_ino);
-  fingerprint +=
-      ";ctime:" + std::to_string(st.st_ctim.tv_sec) + "." + std::to_string(st.st_ctim.tv_nsec);
-  fingerprint +=
-      ";mtime:" + std::to_string(st.st_mtim.tv_sec) + "." + std::to_string(st.st_mtim.tv_nsec);
-  fingerprint += ";size:" + std::to_string(st.st_size);
-  fingerprint += ";regular:" + std::string(regular ? "1" : "0");
-  if (regular && st.st_size >= 0 &&
-      static_cast<std::uintmax_t>(st.st_size) <= kFingerprintHashableMaxBytes) {
-    if (const auto hash = vinput::file::ComputeFileSha256(canonical); hash) {
-      fingerprint += ";sha256:" + *hash;
-    }
+  if (!S_ISREG(st.st_mode) || st.st_size < 0 ||
+      static_cast<std::uintmax_t>(st.st_size) > kFingerprintHashableMaxBytes) {
+    return FormatStatFingerprint(st);
   }
-  return fingerprint;
+  return FingerprintRegularContent(fd, st);
 }
 
 std::string BuildRuntimeSignature(const CoreConfig& config, bool detailed = false) {

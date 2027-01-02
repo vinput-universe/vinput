@@ -635,6 +635,12 @@ Expected<std::string> ComputeFileSha256(const std::filesystem::path& path) {
   return ComputeFileSha256StreamFallback(path);
 }
 
+Expected<std::string> ComputeSha256(std::string_view data) {
+  Sha256Context ctx;
+  ctx.Update(data);
+  return DigestToHex(ctx.Final());
+}
+
 bool IsDirectoryWritable(const std::filesystem::path& path) {
   if (path.empty()) {
     return false;

@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -189,6 +190,58 @@ void TestHotwordFileChangeInvalidatesRuntimeSignature() {
   cleared.asr.providers = {cleared_local};
   ExpectTrue(sync_signature(cleared) != recreated,
              "Clearing the hotwords path must invalidate the signature");
+}
+
+void TestHotwordFingerprintConcurrentMutationIsBounded() {
+  using vinput::daemon::asr::RecognitionSessionManager;
+  const vinput::test::ScopedXdgConfigDir config_dir("vinput_test_hotword_concurrent");
+  const vinput::test::ScopedXdgConfigDir data_dir("vinput_test_hotword_concurrent_data",
+                                                  "XDG_DATA_HOME");
+  const auto temp = vinput::file::ScopedTempDir::Create();
+  ExpectTrue(temp != nullptr, "Create hotword temp directory");
+  const std::filesystem::path hotwords = temp->Path() / "hotwords.txt";
+  ExpectTrue(vinput::file::AtomicWriteTextFile(hotwords, "alpha\n").has_value(),
+             "Write initial hotwords");
+
+  LocalAsrProvider local;
+  local.id = "local.hotword";
+  local.model = "model.sherpa.fixture";
+  local.hotwordsFile = hotwords.string();
+  CoreConfig config;
+  config.asr.activeProvider = local.id;
+  config.asr.providers = {local};
+
+  RecognitionSessionManager manager;
+  std::string error;
+  std::atomic<bool> stop{false};
+  std::thread mutator([&]() {
+    std::error_code ec;
+    std::size_t tick = 0;
+    while (!stop.load()) {
+      // Alternate shrinking to zero and growing so the fingerprint reader races a
+      // concurrent truncate/grow. A mapped or unbounded read would SIGBUS or escape
+      // the 1 MiB budget here.
+      const std::string payload = (tick % 2 == 0) ? std::string(4, 'a') : std::string(4096, 'b');
+      {
+        std::ofstream out(hotwords, std::ios::binary | std::ios::trunc);
+        out << payload;
+      }
+      std::filesystem::resize_file(hotwords, (tick % 3 == 0) ? 0 : payload.size(), ec);
+      ++tick;
+    }
+  });
+
+  for (int i = 0; i < 200; ++i) {
+    ExpectTrue(manager.SynchronizeBackend(config, &error),
+               "Queue reload while the hotword file is being rewritten");
+    const auto snapshot = manager.GetReloadSnapshot();
+    ExpectTrue(!snapshot.target_signature.empty(),
+               "Signature stays populated under concurrent edits");
+    ExpectTrue(snapshot.target_signature.size() < 2048,
+               "Signature stays bounded under concurrent edits");
+  }
+  stop.store(true);
+  mutator.join();
 }
 
 void TestEmptyCommandRejected() {
@@ -522,6 +575,7 @@ int main() {
   std::cout << "Running command batch tests...\n";
   TestSessionBindings();
   TestHotwordFileChangeInvalidatesRuntimeSignature();
+  TestHotwordFingerprintConcurrentMutationIsBounded();
   TestEmptyCommandRejected();
   TestNormalExecution();
   TestFinalJsonWithValidTokens();
