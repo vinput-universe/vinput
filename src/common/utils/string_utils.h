@@ -434,4 +434,42 @@ inline void ForEachTerminalChunk(std::string_view text, const TextFn& on_text,
   return result;
 }
 
+// Truncates UTF-8 text to at most `max_bytes` bytes without splitting a multi-byte
+// code point. When truncated and `max_bytes >= ellipsis.size()`, appends `ellipsis`
+// within the `max_bytes` budget.
+[[nodiscard]] inline std::string TruncateUtf8(std::string_view text, std::size_t max_bytes,
+                                              std::string_view ellipsis = "...") {
+  if (text.size() <= max_bytes) {
+    return std::string(text);
+  }
+  if (max_bytes == 0) {
+    return {};
+  }
+  const bool append_ellipsis = !ellipsis.empty() && max_bytes >= ellipsis.size();
+  const std::size_t prefix_budget = append_ellipsis ? (max_bytes - ellipsis.size()) : max_bytes;
+
+  std::size_t offset = 0;
+  while (offset < prefix_budget) {
+    const std::string_view remaining = text.substr(offset);
+    std::size_t bytes = 0;
+    char32_t cp = 0;
+    if (!unicode::utf8::decode_codepoint(remaining.data(), remaining.size(), bytes, cp) ||
+        bytes == 0) {
+      break;
+    }
+    if (offset + bytes > prefix_budget) {
+      break;
+    }
+    offset += bytes;
+  }
+
+  std::string out;
+  out.reserve(offset + (append_ellipsis ? ellipsis.size() : 0));
+  out.append(text.substr(0, offset));
+  if (append_ellipsis) {
+    out.append(ellipsis);
+  }
+  return out;
+}
+
 } // namespace vinput::str

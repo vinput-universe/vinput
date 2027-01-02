@@ -1,6 +1,8 @@
 #include "daemon/asr/local_asr_model_loader.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstring>
 #include <fcntl.h>
 #include <fmt/printf.h>
@@ -18,6 +20,7 @@
 #include "common/registry/registry_i18n.h"
 #include "common/utils/debug_log.h"
 #include "common/utils/expected.h"
+#include "common/utils/string_utils.h"
 #include "common/utils/unique_fd.h"
 
 #include "daemon/notify/desktop_notification_sender.h"
@@ -119,24 +122,45 @@ vinput::Expected<LocalAsrModelContext> LoadLocalAsrModelContext(const CoreConfig
 }
 
 void NotifyLocalAsrWarnings(std::span<const std::string> warnings,
-                            const vinput::notify::NotificationSink& notification_sink) {
-  if (warnings.empty()) {
+                            const vinput::notify::NotificationSink& notification_sink,
+                            std::size_t total_warnings) {
+  if (warnings.empty() && total_warnings == 0) {
     return;
   }
-  for (const std::string& warning : warnings) {
-    VLOG_WARN("{}", warning);
+  const std::size_t total_count = std::max(total_warnings, warnings.size());
+
+  VLOG_WARN("Local ASR hotwords disabled ({} warning(s)); recognition will continue without "
+            "hotwords. Check hotwords file, model hotword support/resources, or temporary file "
+            "errors; enable debug logging for line details.",
+            total_count);
+
+  const std::size_t detail_limit = std::min(warnings.size(), kMaxLocalAsrLoggedWarnings);
+  for (std::size_t i = 0; i < detail_limit; ++i) {
+    VLOG_DEBUG("local ASR hotword diagnostic [{}/{}]: {}", i + 1, total_count,
+               vinput::str::TruncateUtf8(warnings[i], kMaxLocalAsrWarningBytes));
   }
+  if (total_count > detail_limit) {
+    VLOG_DEBUG("... {} additional local ASR hotword diagnostic(s) omitted",
+               total_count - detail_limit);
+  }
+
   if (!notification_sink) {
     return;
   }
-  std::string body;
-  for (const std::string& warning : warnings) {
-    if (!body.empty()) {
-      body += "\n";
-    }
-    body += warning;
-  }
-  notification_sink(vinput::daemon::notify::MakeDaemonWarningNotification(body));
+
+  std::string body =
+      (total_count == 1)
+          ? std::string(_("Local ASR hotwords are disabled (1 issue found). Recognition will "
+                          "continue without hotwords. Check the hotwords file, model hotword "
+                          "support/resources, or temporary file errors; inspect daemon debug logs "
+                          "for details."))
+          : fmt::sprintf(_("Local ASR hotwords are disabled (%zu issues found). Recognition will "
+                           "continue without hotwords. Check the hotwords file, model hotword "
+                           "support/resources, or temporary file errors; inspect daemon debug logs "
+                           "for details."),
+                         total_count);
+  body = vinput::str::TruncateUtf8(body, kMaxLocalAsrNotificationBytes);
+  notification_sink(vinput::daemon::notify::MakeDaemonWarningNotification(std::move(body)));
 }
 
 } // namespace vinput::daemon::asr
