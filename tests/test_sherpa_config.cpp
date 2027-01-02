@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/config/core_config_types.h"
 #include "common/utils/file_utils.h"
@@ -532,6 +533,33 @@ void TestHotwordWarningResetPolicy() {
                              "Streaming non-transducer warning resets biasing");
 }
 
+void TestPreparedHotwordWarningTotal() {
+  const auto temp_dir = vinput::file::ScopedTempDir::Create();
+  Expect(temp_dir != nullptr, "Create temp dir for warning total test");
+
+  const auto vocab = temp_dir->Path() / "bpe.vocab";
+  Expect(vinput::file::AtomicWriteTextFile(vocab, "<unk>\t0\n\xe2\x96\x81hello\t-1\n").has_value(),
+         "Write BPE vocab");
+  std::string content;
+  for (int i = 0; i < 7; ++i) {
+    content += "SecretEntry\xe9\xbe\x98\n"; // 龘
+  }
+  const auto hotwords = temp_dir->Path() / "invalid.txt";
+  Expect(vinput::file::AtomicWriteTextFile(hotwords, content).has_value(),
+         "Write invalid hotwords");
+
+  const ModelInfo info = MakeTransducerInfo("transducer", "bpe", vocab.string());
+  const auto prep = PrepareTransducerHotwords(info, hotwords.string());
+  Expect(prep.warnings.size() == vinput::asr::kMaxHotwordDetailedWarnings,
+         "Prepared hotwords cap detailed warnings");
+  Expect(prep.total_warnings == 7, "Prepared hotwords preserve true total warning count");
+  Expect(prep.hotwords.empty(), "Invalid hotwords disable prepared batch");
+  for (const auto& warning : prep.warnings) {
+    Expect(warning.find("SecretEntry") == std::string::npos,
+           "Prepared warning omits private hotword");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -547,6 +575,7 @@ int main() {
   TestStreamingInlineFallback();
   TestNonTransducerAndUnsupportedPreserveConfig();
   TestHotwordWarningResetPolicy();
+  TestPreparedHotwordWarningTotal();
   std::printf("All test_sherpa_config tests passed!\n");
   return 0;
 }
