@@ -241,8 +241,22 @@ void TestCliHotwordSuccessWithBrokenModel() {
          "A successful editor must not depend on model inspection");
   Expect(errors.str().find("failed to inspect model path") == std::string::npos,
          "CLI edit does not inspect model metadata");
+  Expect(errors.str().find("reload was skipped") != std::string::npos,
+         "CLI edit requests the existing ASR reload entry and degrades to a warning offline");
   const auto unchanged = vinput::file::ReadTextFile(hotwords);
   Expect(unchanged.has_value() && *unchanged == "word\n", "No model-driven hotword rewrite");
+
+  // An editor failure must not request a reload and must leave the file untouched.
+  setenv("VISUAL", "false", 1);
+  errors.str("");
+  Expect(RunAsrConfigEditHotword(*formatter, cli_context) != 0,
+         "An editor failure must report failure");
+  Expect(errors.str().find("Editor exited with error") != std::string::npos,
+         "Editor failure reports the editor error");
+  Expect(errors.str().find("reload") == std::string::npos,
+         "Editor failure must not request an ASR reload");
+  const auto after_failure = vinput::file::ReadTextFile(hotwords);
+  Expect(after_failure.has_value() && *after_failure == "word\n", "No rewrite on editor failure");
 }
 
 } // namespace

@@ -953,6 +953,27 @@ int RunAsrConfigClearHotword(Formatter& fmt, const CliContext& ctx) {
   return 0;
 }
 
+// Requests an ASR backend reload after a successful in-place hotword edit.
+// Local-only, so it lives inside the VINPUT_ENABLE_LOCAL_ASR guard next to its
+// only caller. The edit is already complete regardless of daemon availability:
+// an absent daemon or a failed reload request only emits a warning while
+// keeping the command successful, mirroring SaveAsrConfigAndReload.
+void ReloadAfterHotwordEdit(Formatter& fmt) {
+  vinput::cli::DbusClient dbus;
+  std::string error;
+  if (!dbus.IsDaemonRunning(&error)) {
+    if (!error.empty()) {
+      fmt.PrintWarning(::fmt::sprintf(
+          _("Hotwords file updated, but ASR backend reload was skipped: %s"), error));
+    }
+    return;
+  }
+  if (!dbus.ReloadAsrBackend(&error)) {
+    fmt.PrintWarning(
+        ::fmt::sprintf(_("Hotwords file updated, but failed to reload ASR backend: %s"), error));
+  }
+}
+
 int RunAsrConfigEditHotword(Formatter& fmt, const CliContext& ctx) {
   (void)ctx;
   const CoreConfig config = LoadCoreConfig();
@@ -968,6 +989,13 @@ int RunAsrConfigEditHotword(Formatter& fmt, const CliContext& ctx) {
     fmt.PrintError(_("Editor exited with error."));
     return result;
   }
+
+  // A successful edit must request the existing reload entry so the daemon
+  // rebuilds recognizers that cached the previous hotword snapshot. The config
+  // file is not rewritten because the hotword path already points at the
+  // edited file, and an absent or unresponsive daemon only degrades to a
+  // warning while keeping the edit itself successful.
+  ReloadAfterHotwordEdit(fmt);
   fmt.PrintSuccess(_("Hotwords file updated."));
   return 0;
 }

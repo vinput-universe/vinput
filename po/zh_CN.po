@@ -611,6 +611,16 @@ msgstr "未配置热词文件。请先使用 'hotword set <路径>'。"
 msgid "Hotwords file updated."
 msgstr "热词文件已更新。"
 
+#: src/cli/config/asr_actions.cpp:966
+#, c-format
+msgid "Hotwords file updated, but ASR backend reload was skipped: %s"
+msgstr "热词文件已更新，但 ASR 后端重载已跳过：%s"
+
+#: src/cli/config/asr_actions.cpp:973
+#, c-format
+msgid "Hotwords file updated, but failed to reload ASR backend: %s"
+msgstr "热词文件已更新，但重新加载 ASR 后端失败：%s"
+
 #: src/cli/config/llm_actions.cpp:46 src/cli/config/llm_actions.cpp:400
 #: src/cli/config/llm_actions.cpp:672
 #, c-format
