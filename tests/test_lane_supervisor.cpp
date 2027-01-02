@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -16,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <sys/types.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -28,6 +31,7 @@
 #include "common/dbus/dbus_interface.h"
 #include "common/notify/notification_bridge.h"
 #include "common/utils/expected.h"
+#include "common/utils/file_utils.h"
 #include "common/utils/time_utils.h"
 #include "common/utils/unique_fd.h"
 
@@ -40,6 +44,8 @@
 #include "daemon/runtime/lane_event_sink.h"
 #include "daemon/runtime/lane_supervisor.h"
 #include "daemon/runtime/recognition_pipeline.h"
+
+#include "scoped_xdg_config.h"
 
 namespace {
 
@@ -385,6 +391,60 @@ void TestReloadAsrBackendDelegation() {
   TEST_ASSERT(res.ok);
   const auto state = supervisor.GetAsrBackendState();
   TEST_ASSERT(!state.has_effective_backend);
+}
+
+void TestReloadAsrBackendRefreshesHotwordFingerprint() {
+  const vinput::test::ScopedXdgConfigDir config_dir("vinput_test_lane_hotword");
+  const vinput::test::ScopedXdgConfigDir data_dir("vinput_test_lane_hotword_data", "XDG_DATA_HOME");
+  const auto temp = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp != nullptr);
+  const std::filesystem::path hotwords = temp->Path() / "hotwords.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(hotwords, "alpha\n").has_value());
+
+  LocalAsrProvider local;
+  local.id = "local.hotword";
+  local.model = "model.sherpa.fixture";
+  local.hotwordsFile = hotwords.string();
+  CoreConfig config = MakeConfig(/*duck=*/false);
+  config.asr.activeProvider = local.id;
+  config.asr.providers = {local};
+
+  MockAudioInputSource primary_source(15, 16000);
+  RecognitionSessionManager manager;
+  LaneSupervisorOptions opts{
+      .load_config = [&] { return config; },
+      .create_asr_session = nullptr,
+      .run_postprocess = nullptr,
+      .create_headless_capture = nullptr,
+      .client_broadcast = nullptr,
+      .client_send_to = nullptr,
+      .volume_adapter = nullptr,
+  };
+  LaneSupervisor supervisor(&primary_source, nullptr, &manager, nullptr, std::move(opts));
+
+  TEST_ASSERT(supervisor.ReloadAsrBackend().ok);
+  const std::string before = manager.GetReloadSnapshot().target_signature;
+  TEST_ASSERT(!before.empty());
+
+  // Same-length in-place rewrite that restores the previous mtime must invalidate
+  // the runtime signature through the real reload entry point.
+  std::error_code ec;
+  const auto original_mtime = std::filesystem::last_write_time(hotwords, ec);
+  TEST_ASSERT(!ec);
+  {
+    std::ofstream out(hotwords, std::ios::binary | std::ios::trunc);
+    out << "bravo\n";
+  }
+  std::filesystem::last_write_time(hotwords, original_mtime, ec);
+  TEST_ASSERT(!ec);
+  TEST_ASSERT(supervisor.ReloadAsrBackend().ok);
+  const std::string after = manager.GetReloadSnapshot().target_signature;
+  TEST_ASSERT(after != before);
+
+  // Unrelated VAD threshold is detailed-only and must not change the normal signature.
+  config.asr.vad.threshold = 0.75;
+  TEST_ASSERT(supervisor.ReloadAsrBackend().ok);
+  TEST_ASSERT(manager.GetReloadSnapshot().target_signature == after);
 }
 
 bool ContainsBroadcast(const std::vector<std::string>& broadcasts, std::string_view needle) {
@@ -1778,6 +1838,7 @@ int main() {
   TestImeStreamHandoff();
   TestImeStreamReceiverBroadcastAndConcurrentHeadless();
   TestReloadAsrBackendDelegation();
+  TestReloadAsrBackendRefreshesHotwordFingerprint();
   TestPrimaryImeStatusAndClientBroadcastSequence();
   std::printf("All test_lane_supervisor passed!\n");
   return 0;

@@ -1,10 +1,13 @@
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -12,6 +15,7 @@
 #include "common/config/core_config_types.h"
 #include "common/notify/notification_bridge.h"
 #include "common/utils/expected.h"
+#include "common/utils/file_utils.h"
 
 #include "daemon/asr/backends/command_batch_backend.h"
 #include "daemon/asr/runtime/recognition_contract.h"
@@ -111,6 +115,80 @@ void TestSessionBindings() {
   second = vinput::UnexpectedError("");
   ExpectTrue(manager.ActiveSharedBackendCount() == 0,
              "Release shared backend immediately when last owner exits");
+}
+
+void TestHotwordFileChangeInvalidatesRuntimeSignature() {
+  using vinput::daemon::asr::RecognitionSessionManager;
+  const vinput::test::ScopedXdgConfigDir config_dir("vinput_test_hotword_signature");
+  const vinput::test::ScopedXdgConfigDir data_dir("vinput_test_hotword_signature_data",
+                                                  "XDG_DATA_HOME");
+  const auto temp = vinput::file::ScopedTempDir::Create();
+  ExpectTrue(temp != nullptr, "Create hotword temp directory");
+  const std::filesystem::path hotwords = temp->Path() / "hotwords.txt";
+  ExpectTrue(vinput::file::AtomicWriteTextFile(hotwords, "alpha\n").has_value(),
+             "Write initial hotwords");
+
+  LocalAsrProvider local;
+  local.id = "local.hotword";
+  local.model = "model.sherpa.fixture";
+  local.hotwordsFile = hotwords.string();
+  CoreConfig config;
+  config.asr.activeProvider = local.id;
+  config.asr.providers = {local};
+
+  RecognitionSessionManager manager;
+  std::string error;
+  const auto sync_signature = [&](const CoreConfig& target) {
+    ExpectTrue(manager.SynchronizeBackend(target, &error),
+               "SynchronizeBackend must queue the reload request");
+    return manager.GetReloadSnapshot().target_signature;
+  };
+
+  const std::string baseline = sync_signature(config);
+  ExpectTrue(!baseline.empty(), "Runtime signature must be populated");
+  ExpectTrue(sync_signature(config) == baseline,
+             "Unchanged hotword file must keep the signature stable");
+
+  // VAD threshold is a detailed-only field and must not change the normal signature.
+  CoreConfig vad_variant = config;
+  vad_variant.asr.vad.threshold = 0.95;
+  ExpectTrue(sync_signature(vad_variant) == baseline,
+             "Unrelated VAD threshold must not invalidate the signature");
+
+  // Strictest case: same-length in-place rewrite that restores the previous mtime. The
+  // inode, size and mtime all match, so only content/ctime fingerprinting can catch it.
+  std::error_code ec;
+  const auto original_mtime = std::filesystem::last_write_time(hotwords, ec);
+  ExpectTrue(!ec, "Read original hotword mtime");
+  {
+    std::ofstream out(hotwords, std::ios::binary | std::ios::trunc);
+    out << "bravo\n";
+  }
+  std::filesystem::last_write_time(hotwords, original_mtime, ec);
+  ExpectTrue(!ec, "Restore original hotword mtime");
+  const std::string rewritten = sync_signature(config);
+  ExpectTrue(rewritten != baseline,
+             "Same-length rewrite with restored mtime must invalidate the signature");
+  ExpectTrue(sync_signature(config) == rewritten,
+             "Re-reading unchanged rewritten hotwords must stay stable");
+
+  // Deleting and recreating the hotword file must invalidate each time.
+  std::filesystem::remove(hotwords, ec);
+  ExpectTrue(!ec, "Delete hotword file");
+  const std::string missing = sync_signature(config);
+  ExpectTrue(missing != rewritten, "Deleting the hotword file must invalidate the signature");
+  ExpectTrue(vinput::file::AtomicWriteTextFile(hotwords, "bravo\n").has_value(),
+             "Recreate hotword file");
+  const std::string recreated = sync_signature(config);
+  ExpectTrue(recreated != missing, "Recreating the hotword file must invalidate the signature");
+
+  // Clearing the configured path must invalidate as well.
+  LocalAsrProvider cleared_local = local;
+  cleared_local.hotwordsFile.clear();
+  CoreConfig cleared = config;
+  cleared.asr.providers = {cleared_local};
+  ExpectTrue(sync_signature(cleared) != recreated,
+             "Clearing the hotwords path must invalidate the signature");
 }
 
 void TestEmptyCommandRejected() {
@@ -443,6 +521,7 @@ void TestStderrLocalizedTitleFromCache() {
 int main() {
   std::cout << "Running command batch tests...\n";
   TestSessionBindings();
+  TestHotwordFileChangeInvalidatesRuntimeSignature();
   TestEmptyCommandRejected();
   TestNormalExecution();
   TestFinalJsonWithValidTokens();

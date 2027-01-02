@@ -2,7 +2,9 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <glaze/json/json_t.hpp>
 #include <map>
@@ -11,6 +13,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
+#include <system_error>
 #include <utility>
 #include <variant>
 
@@ -23,6 +27,7 @@
 #include "common/notify/notification_bridge.h"
 #include "common/utils/debug_log.h"
 #include "common/utils/expected.h"
+#include "common/utils/file_utils.h"
 #include "common/utils/time_utils.h"
 
 #include "daemon/asr/runtime/async_recognition_session.h"
@@ -58,6 +63,50 @@ bool ShouldDisableAsr(const CoreConfig& config, std::string* reason) {
   return false;
 }
 
+// Hotword files are capped at 1 MiB (hotword_utils.cpp), so hashing the full
+// content of a regular file at or below the cap is cheap and cannot block.
+constexpr std::uintmax_t kFingerprintHashableMaxBytes = 1024ULL * 1024ULL;
+
+// Generation fingerprint for the configured hotwords file, embedded in the
+// runtime signature so that editing the same file in place — including a
+// same-length rewrite that restores mtime — invalidates cached recognizers.
+// It carries stat metadata (inode, ctime/mtime in nanoseconds, size, regular
+// file status) and, for hashable regular files within the 1 MiB hotword limit,
+// a content hash. The fingerprint never carries hotword payload bytes, so
+// signatures and logs cannot leak the words themselves. ctime is included
+// because it cannot be restored by utimensat, giving a reliable generation
+// counter even for oversized or in-place same-length rewrites.
+std::string BuildHotwordFileFingerprint(const std::string& hotwords_file) {
+  if (hotwords_file.empty()) {
+    return "unset";
+  }
+  const std::filesystem::path configured(hotwords_file);
+  std::error_code ec;
+  const std::filesystem::path canonical = std::filesystem::canonical(configured, ec);
+  if (ec) {
+    return "unresolved";
+  }
+  struct ::stat st{};
+  if (::stat(canonical.c_str(), &st) != 0) {
+    return "unstatable";
+  }
+  const bool regular = S_ISREG(st.st_mode) != 0;
+  std::string fingerprint = "ino:" + std::to_string(st.st_ino);
+  fingerprint +=
+      ";ctime:" + std::to_string(st.st_ctim.tv_sec) + "." + std::to_string(st.st_ctim.tv_nsec);
+  fingerprint +=
+      ";mtime:" + std::to_string(st.st_mtim.tv_sec) + "." + std::to_string(st.st_mtim.tv_nsec);
+  fingerprint += ";size:" + std::to_string(st.st_size);
+  fingerprint += ";regular:" + std::string(regular ? "1" : "0");
+  if (regular && st.st_size >= 0 &&
+      static_cast<std::uintmax_t>(st.st_size) <= kFingerprintHashableMaxBytes) {
+    if (const auto hash = vinput::file::ComputeFileSha256(canonical); hash) {
+      fingerprint += ";sha256:" + *hash;
+    }
+  }
+  return fingerprint;
+}
+
 std::string BuildRuntimeSignature(const CoreConfig& config, bool detailed = false) {
   glz::json_t j = glz::json_t(glz::json_t::object_t{});
   j["active_provider"] = config.asr.activeProvider;
@@ -75,6 +124,7 @@ std::string BuildRuntimeSignature(const CoreConfig& config, bool detailed = fals
   if (const auto* local = std::get_if<LocalAsrProvider>(provider)) {
     provider_json["model"] = local->model;
     provider_json["hotwords_file"] = local->hotwordsFile;
+    provider_json["hotwords_fingerprint"] = BuildHotwordFileFingerprint(local->hotwordsFile);
     provider_json["vad_enabled"] = config.asr.vad.enabled;
     if (detailed) {
       provider_json["vad_threshold"] = config.asr.vad.threshold;
