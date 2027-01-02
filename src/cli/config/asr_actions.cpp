@@ -24,6 +24,7 @@
 #include "config.h"
 #if VINPUT_ENABLE_LOCAL_ASR
 #include "common/asr/model_manager.h"
+#include "common/asr/model_manifest.h"
 #include "common/registry/registry_models.h"
 #include "common/utils/download_progress.h"
 #endif
@@ -597,15 +598,16 @@ void RenderAvailableModelsJson(const std::vector<RemoteModelEntry>& remoteModels
   glz::json_t::array_t arr;
   arr.reserve(remoteModels.size());
   for (const auto& model : remoteModels) {
+    const auto manifest = model.Manifest();
     glz::json_t json_entry = {
         {"id", vinput::cli::HumanizeResourceId(model.id, model.short_id)},
         {"machine_id", model.id},
         {"title", display_map.at(model.id).title},
         {"description", display_map.at(model.id).description},
-        {"model_type", model.model_type()},
+        {"model_type", manifest.family},
         {"language", model.language},
-        {"supports_hotwords", model.supports_hotwords()},
-        {"supports_token_timestamps", model.supports_token_timestamps()},
+        {"supports_hotwords", manifest.supports_hotwords},
+        {"supports_token_timestamps", manifest.supports_token_timestamps},
         {"size_bytes", model.size_bytes},
         {"size", vinput::file::FormatFileSize(model.size_bytes)},
         {"status", isInstalled(model.id) ? "installed" : "available"},
@@ -627,11 +629,12 @@ void RenderAvailableModelsTable(const std::vector<RemoteModelEntry>& remoteModel
   std::vector<std::vector<std::string>> rows;
   rows.reserve(remoteModels.size());
   for (const auto& model : remoteModels) {
+    const auto manifest = model.Manifest();
     rows.push_back({vinput::cli::HumanizeResourceId(model.id, model.short_id),
-                    display_map.at(model.id).title, model.model_type(), model.language,
+                    display_map.at(model.id).title, manifest.family, model.language,
                     vinput::file::FormatFileSize(model.size_bytes),
-                    model.supports_hotwords() ? _("yes") : _("no"),
-                    model.supports_token_timestamps() ? _("yes") : _("no"),
+                    manifest.supports_hotwords ? _("yes") : _("no"),
+                    manifest.supports_token_timestamps ? _("yes") : _("no"),
                     isInstalled(model.id) ? _("installed") : _("available")});
   }
   fmt.PrintTable(ModelTableHeaders(), rows);

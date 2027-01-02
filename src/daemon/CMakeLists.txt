@@ -6,7 +6,8 @@ if (VINPUT_ENABLE_LOCAL_ASR)
 
   set(VINPUT_LOCAL_ASR_SOURCES
       asr/backends/sherpa_offline_backend.cpp
-      asr/backends/sherpa_streaming_backend.cpp asr/vad_segmentation.cpp asr/vad_trimmer.cpp
+      asr/backends/sherpa_streaming_backend.cpp asr/sherpa_config_helpers.cpp
+      asr/vad_segmentation.cpp asr/vad_trimmer.cpp
   )
   set(VINPUT_LOCAL_ASR_LIBS ${SHERPA_ONNX_C_LIB})
   set(VINPUT_LOCAL_ASR_INCLUDES ${SHERPA_ONNX_INCLUDE_DIR})

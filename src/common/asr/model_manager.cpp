@@ -237,7 +237,6 @@ vinput::Expected<ModelInfo> ParseModelJson(const fs::path& dir, const fs::path& 
   info.backend = manifest.backend;
   info.runtime = manifest.runtime;
   info.family = manifest.family;
-  info.model_type = manifest.family;
   info.language = manifest.language;
   info.supports_hotwords = manifest.supports_hotwords;
   info.supports_token_timestamps = manifest.supports_token_timestamps;
