@@ -1,5 +1,6 @@
 #include <cctype>
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,7 +13,6 @@
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
-#include <sys/types.h>
 #include <system_error>
 #include <unistd.h>
 #include <vector>
@@ -455,7 +455,7 @@ bool DrainInotifyAccess(int inotify_fd) {
   alignas(struct inotify_event) char buffer[4096];
   bool saw_access = false;
   for (;;) {
-    const ssize_t n = ::read(inotify_fd, buffer, sizeof(buffer));
+    const std::ptrdiff_t n = ::read(inotify_fd, buffer, sizeof(buffer));
     if (n <= 0) {
       if (n < 0 && errno == EINTR) {
         continue;
@@ -463,11 +463,11 @@ bool DrainInotifyAccess(int inotify_fd) {
       TEST_ASSERT(n == 0 || errno == EAGAIN || errno == EWOULDBLOCK);
       return saw_access;
     }
-    for (ssize_t offset = 0; offset < n;) {
+    for (std::ptrdiff_t offset = 0; offset < n;) {
       struct inotify_event event{};
       std::memcpy(&event, buffer + offset, sizeof(event));
       saw_access = saw_access || (event.mask & IN_ACCESS) != 0;
-      offset += static_cast<ssize_t>(sizeof(event) + event.len);
+      offset += static_cast<std::ptrdiff_t>(sizeof(event) + event.len);
     }
   }
 }

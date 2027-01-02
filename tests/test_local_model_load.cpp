@@ -1,4 +1,5 @@
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,7 +11,6 @@
 #include <stdlib.h>
 #include <string>
 #include <sys/stat.h>
-#include <sys/types.h>
 #include <unistd.h>
 #include <vector>
 #if defined(__linux__)
@@ -369,13 +369,14 @@ struct InotifyOpenCloseCounts {
   int closes = 0;
 };
 
-void AccumulateInotifyOpenClose(const char* buffer, ssize_t size, InotifyOpenCloseCounts& counts) {
-  for (ssize_t offset = 0; offset < size;) {
+void AccumulateInotifyOpenClose(const char* buffer, std::ptrdiff_t size,
+                                InotifyOpenCloseCounts& counts) {
+  for (std::ptrdiff_t offset = 0; offset < size;) {
     struct inotify_event event{};
     std::memcpy(&event, buffer + offset, sizeof(event));
     counts.opens += (event.mask & IN_OPEN) != 0 ? 1 : 0;
     counts.closes += (event.mask & IN_CLOSE_NOWRITE) != 0 ? 1 : 0;
-    offset += static_cast<ssize_t>(sizeof(event) + event.len);
+    offset += static_cast<std::ptrdiff_t>(sizeof(event) + event.len);
   }
 }
 
@@ -383,7 +384,7 @@ InotifyOpenCloseCounts CountInotifyOpenCloseEvents(int inotify_fd) {
   alignas(struct inotify_event) char buffer[4096];
   InotifyOpenCloseCounts counts;
   for (;;) {
-    const ssize_t n = ::read(inotify_fd, buffer, sizeof(buffer));
+    const std::ptrdiff_t n = ::read(inotify_fd, buffer, sizeof(buffer));
     if (n <= 0) {
       if (n < 0 && errno == EINTR) {
         continue;
