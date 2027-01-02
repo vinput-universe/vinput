@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <fcntl.h>
 #include <filesystem>
@@ -83,7 +84,7 @@ bool SameFileStat(const struct ::stat& lhs, const struct ::stat& rhs) {
 
 bool StatWithinHotwordBudget(const struct ::stat& st) {
   return S_ISREG(st.st_mode) != 0 && st.st_size >= 0 &&
-         static_cast<std::uintmax_t>(st.st_size) <= kFingerprintHashableMaxBytes;
+         std::cmp_less_equal(st.st_size, kFingerprintHashableMaxBytes);
 }
 
 std::string FormatStatFingerprint(const struct ::stat& st) {
@@ -98,7 +99,7 @@ std::string FormatStatFingerprint(const struct ::stat& st) {
   return fingerprint;
 }
 
-enum class SnapshotStatus { kStable, kChanged, kError, kOversized };
+enum class SnapshotStatus : std::uint8_t { kStable, kChanged, kError, kOversized };
 
 // Reads at most the remaining hotword budget, so a fixed chunk can never push
 // the total past the cap even if the file grows concurrently. Never maps the

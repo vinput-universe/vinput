@@ -350,7 +350,7 @@ void TestHotwordFingerprintSparseOversizedFileIsMetadataOnly() {
   ExpectTrue(vinput::file::AtomicWriteTextFile(hotwords, "a").has_value(),
              "Create sparse hotword base");
   std::error_code ec;
-  std::filesystem::resize_file(hotwords, 2 * 1024 * 1024, ec);
+  std::filesystem::resize_file(hotwords, 2ULL * 1024 * 1024, ec);
   ExpectTrue(!ec, "Create sparse oversized hotword file");
 
   LocalAsrProvider local;
@@ -401,7 +401,7 @@ void TestHotwordFingerprintConcurrentGrowthBeyondLimitIsBounded() {
       // Grow past the 1 MiB cap and reset so the bounded reader races a file
       // that exceeds the hotword limit; a huge reserve or unbounded read would
       // over-allocate or exceed the cap here.
-      size = (size >= 2 * 1024 * 1024) ? 4096 : size + 65536;
+      size = (size >= 2ULL * 1024 * 1024) ? 4096 : size + 65536;
       std::filesystem::resize_file(hotwords, size, ec);
     }
   });
@@ -419,7 +419,7 @@ void TestHotwordFingerprintConcurrentGrowthBeyondLimitIsBounded() {
   grower.join();
 
   std::error_code ec;
-  std::filesystem::resize_file(hotwords, 2 * 1024 * 1024, ec);
+  std::filesystem::resize_file(hotwords, 2ULL * 1024 * 1024, ec);
   ExpectTrue(!ec, "Leave the hotword file stably oversized");
   ExpectTrue(manager.SynchronizeBackend(config, &error), "Queue reload for oversized hotword file");
   const std::string signature = manager.GetReloadSnapshot().target_signature;

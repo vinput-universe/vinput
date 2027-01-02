@@ -961,7 +961,7 @@ int RunAsrConfigClearHotword(Formatter& fmt, const CliContext& ctx) {
 // only caller. The edit is already complete regardless of daemon availability:
 // an absent daemon or a failed reload request only emits a warning while
 // keeping the command successful, mirroring SaveAsrConfigAndReload.
-void ReloadAfterHotwordEdit(Formatter& fmt) {
+static void ReloadAfterHotwordEdit(Formatter& fmt) {
   vinput::cli::DbusClient dbus;
   std::string error;
   if (!dbus.IsDaemonRunning(&error)) {
