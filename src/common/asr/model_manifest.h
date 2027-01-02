@@ -30,7 +30,7 @@ namespace vinput::asr {
   manifest.language = vinput::json::String(object, "language", "auto");
   manifest.supports_hotwords = vinput::json::Bool(object, "supports_hotwords");
   manifest.supports_token_timestamps = vinput::json::Bool(object, "supports_token_timestamps");
-  manifest.size_bytes = static_cast<uint64_t>(vinput::json::Int64(object, "size_bytes", 0));
+  manifest.size_bytes = vinput::json::UInt64(object, "size_bytes", 0);
   return manifest;
 }
 
