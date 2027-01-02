@@ -65,7 +65,7 @@ void RunControlPageDevicePreservationTests() {
   const vinput::test::ScopedSnapshotProbe probe(
       [&snapshot](const std::stop_token&) { return snapshot; });
 
-  vinput::gui::ControlPage page;
+  const vinput::gui::ControlPage page;
   auto* combo = page.findChild<QComboBox*>();
   Assert(combo != nullptr, "ControlPage contains device combo box");
 
