@@ -118,6 +118,9 @@ Expected<void> AtomicWriteTextFile(const std::filesystem::path& target, std::str
 // Uses zero-copy memory mapping for performance, falling back to streaming when mmap is
 // unavailable or for pseudo-files. Expects the target file to remain immutable during hashing.
 Expected<std::string> ComputeFileSha256(const std::filesystem::path& path);
+// Computes the SHA-256 hash of an in-memory buffer (hex digest), reusing the shared digest
+// implementation. Buffer bounds are the caller's responsibility.
+std::string ComputeSha256(std::string_view data);
 
 // Check if a directory (or its immediate parent if target does not yet exist)
 // exists, is a valid directory, and has write and search permissions (W_OK | X_OK).

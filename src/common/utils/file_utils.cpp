@@ -319,12 +319,7 @@ std::string MakeMkdtempTemplate(const std::filesystem::path& dir, std::string_vi
 }
 
 Expected<std::string> ComputeMappingSha256(const vinput::file::ReadOnlyFileMapping& mapping) {
-  Sha256Context ctx;
-  const auto sv = mapping.StringView();
-  if (!sv.empty()) {
-    ctx.Update(sv);
-  }
-  return DigestToHex(ctx.Final());
+  return vinput::file::ComputeSha256(mapping.StringView());
 }
 
 std::string RegularFileErrorMessage(const std::filesystem::path& path,
@@ -663,6 +658,12 @@ Expected<std::string> ComputeFileSha256(const std::filesystem::path& path) {
   }
 
   return ComputeFileSha256StreamFallback(path);
+}
+
+std::string ComputeSha256(std::string_view data) {
+  Sha256Context ctx;
+  ctx.Update(data);
+  return DigestToHex(ctx.Final());
 }
 
 bool IsDirectoryWritable(const std::filesystem::path& path) {
