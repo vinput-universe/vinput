@@ -1,4 +1,5 @@
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -242,6 +243,99 @@ void TestHotwordFingerprintConcurrentMutationIsBounded() {
   }
   stop.store(true);
   mutator.join();
+}
+
+std::string FinishBatchSessionText(vinput::daemon::asr::OpenedRecognitionSession& opened) {
+  std::string error;
+  ExpectTrue(opened.session->Finish(&error), "Batch session must finish: " + error);
+  const auto events = opened.session->PollEvents();
+  for (const auto& event : events) {
+    if (event.kind == vinput::daemon::asr::RecognitionEventKind::FinalText) {
+      return event.text;
+    }
+  }
+  return {};
+}
+
+// Exercises the real shared-backend cache and command backend factory (no local
+// model weights needed) to show that a signature change — the same cache key a
+// hotword fingerprint edit drives — invalidates pinned and normal versions while
+// retaining an in-flight active slot until its owner exits.
+void TestVersionedRuntimeCacheBoundary() {
+  using vinput::daemon::asr::RecognitionSessionManager;
+  RecognitionSessionManager manager;
+  const ModelManager models;
+
+  CommandAsrProvider primary;
+  primary.id = "primary";
+  primary.command = "/bin/sh";
+  primary.args = {"-c", "echo primary-v1"};
+  primary.timeoutMs = 5000;
+  CommandAsrProvider pinned = primary;
+  pinned.id = "pinned";
+  pinned.args = {"-c", "echo pinned-v1"};
+
+  CoreConfig config;
+  config.asr.providers = {primary, pinned};
+  config.asr.activeProvider = primary.id;
+  std::string error;
+  ExpectTrue(manager.Initialize(config, &error), "Initialize primary v1 backend");
+
+  // Old active pinned slot stays alive and functional after a new version is selected.
+  auto old_sel = manager.SelectSession(config, pinned.id, models);
+  ExpectTrue(old_sel.has_value(), "Select pinned v1 session");
+  auto old_opened = old_sel->create_session({});
+  ExpectTrue(old_opened.has_value() && old_opened->session != nullptr &&
+                 old_opened->descriptor.provider_id == pinned.id,
+             "Pinned v1 opens a real backend");
+  ExpectTrue(manager.ActiveSharedBackendCount() == 1, "Pinned v1 slot created");
+
+  CommandAsrProvider pinned_v2 = pinned;
+  pinned_v2.args = {"-c", "echo pinned-v2"};
+  CoreConfig config_v2 = config;
+  config_v2.asr.providers = {primary, pinned_v2};
+  auto new_sel = manager.SelectSession(config_v2, pinned.id, models);
+  ExpectTrue(new_sel.has_value(), "Select pinned v2 session");
+  auto new_opened = new_sel->create_session({});
+  ExpectTrue(new_opened.has_value() && new_opened->session != nullptr,
+             "Pinned v2 opens its own backend");
+  ExpectTrue(manager.ActiveSharedBackendCount() == 2,
+             "Old pinned slot stays retained while the new version slot exists");
+  ExpectTrue(FinishBatchSessionText(*old_opened) == "pinned-v1",
+             "Retained in-flight pinned session keeps its old backend");
+  ExpectTrue(FinishBatchSessionText(*new_opened) == "pinned-v2",
+             "New pinned version uses its new backend");
+
+  old_sel = vinput::UnexpectedError("");
+  ExpectTrue(manager.ActiveSharedBackendCount() == 1,
+             "Releasing the old pinned owner drops only the old slot");
+  new_sel = vinput::UnexpectedError("");
+  ExpectTrue(manager.ActiveSharedBackendCount() == 0,
+             "Releasing the new pinned owner empties the cache");
+
+  // Normal (non-pinned) version invalidation through the async reload worker.
+  CommandAsrProvider primary_v2 = primary;
+  primary_v2.args = {"-c", "echo primary-v2"};
+  CoreConfig normal_v2 = config;
+  normal_v2.asr.providers = {primary_v2, pinned};
+  normal_v2.asr.activeProvider = primary_v2.id;
+  ExpectTrue(manager.SynchronizeBackend(normal_v2, &error), "Queue normal backend version reload");
+  bool applied = false;
+  for (int i = 0; i < 1000 && !applied; ++i) {
+    const auto snapshot = manager.GetReloadSnapshot();
+    applied = !snapshot.reload_in_progress &&
+              snapshot.effective_signature == snapshot.target_signature &&
+              !snapshot.effective_signature.empty();
+    if (!applied) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
+  ExpectTrue(applied, "Normal version reload applies asynchronously");
+  auto normal_opened = manager.OpenSession({});
+  ExpectTrue(normal_opened.has_value() && normal_opened->session != nullptr,
+             "Open normal session after reload");
+  ExpectTrue(FinishBatchSessionText(*normal_opened) == "primary-v2",
+             "Normal OpenSession uses the reloaded backend version");
 }
 
 void TestEmptyCommandRejected() {
@@ -576,6 +670,7 @@ int main() {
   TestSessionBindings();
   TestHotwordFileChangeInvalidatesRuntimeSignature();
   TestHotwordFingerprintConcurrentMutationIsBounded();
+  TestVersionedRuntimeCacheBoundary();
   TestEmptyCommandRejected();
   TestNormalExecution();
   TestFinalJsonWithValidTokens();
