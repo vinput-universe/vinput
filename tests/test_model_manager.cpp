@@ -676,6 +676,19 @@ void TestSharedModelMetadataBehavior() {
   TEST_ASSERT(!lenient->supports_hotwords);
   TEST_ASSERT(lenient->size_bytes == 0);
 
+  WriteFile(dir / "vinput-model.json", R"json({
+  "family": "transducer",
+  "size_bytes": -1,
+  "model": {"tokens": "tokens.txt", "transducer": {"encoder": "encoder.onnx"}}
+})json");
+  const auto negative = manager.Load("model.sherpa.metadata");
+  TEST_ASSERT(negative.has_value());
+  TEST_ASSERT(negative->size_bytes == 0);
+  const auto negative_summaries = manager.ListDetailed("model.sherpa.metadata");
+  TEST_ASSERT(negative_summaries.size() == 1);
+  TEST_ASSERT(negative_summaries[0].state == ModelState::Active);
+  TEST_ASSERT(negative_summaries[0].size_bytes == 0);
+
   RemoteModelEntry legacy;
   legacy.vinput_model = glz::json_t(glz::json_t::object_t{{"model_type", "legacy"}});
   TEST_ASSERT(legacy.model_type() == "legacy");
@@ -966,6 +979,11 @@ void TestFetchModelRegistryFromCache() {
       "size_bytes": 12.5,
       "language": 123
     },
+    {
+      "id": "model.sherpa.negative_size",
+      "urls": ["https://example.invalid/negative.tar.bz2"],
+      "size_bytes": -1
+    },
     42
   ]
 })json");
@@ -974,7 +992,7 @@ void TestFetchModelRegistryFromCache() {
   std::string error;
   const auto entries = ModelRepository::FetchRegistry(config, {"invalid://offline"}, &error);
   TEST_ASSERT(error.empty());
-  TEST_ASSERT(entries.size() == 2);
+  TEST_ASSERT(entries.size() == 3);
   TEST_ASSERT(entries[0].id == "model.sherpa.demo");
   TEST_ASSERT(entries[0].short_id == "demo");
   TEST_ASSERT(entries[0].urls.size() == 2);
@@ -988,6 +1006,8 @@ void TestFetchModelRegistryFromCache() {
   TEST_ASSERT(entries[1].id == "model.sherpa.partial");
   TEST_ASSERT(entries[1].language.empty());
   TEST_ASSERT(entries[1].size_bytes == 0);
+  TEST_ASSERT(entries[2].id == "model.sherpa.negative_size");
+  TEST_ASSERT(entries[2].size_bytes == 0);
 
   WriteFile(cache_path, "{}");
   TEST_ASSERT(ModelRepository::FetchRegistry(config, {"invalid://offline"}, &error).empty());
