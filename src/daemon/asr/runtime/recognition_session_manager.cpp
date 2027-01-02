@@ -1,5 +1,6 @@
 #include "daemon/asr/runtime/recognition_session_manager.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -71,12 +72,18 @@ bool ShouldDisableAsr(const CoreConfig& config, std::string* reason) {
 // Hotword files are capped at 1 MiB (hotword_utils.cpp). The fingerprint only
 // ever reads at most this many bytes from a regular file.
 constexpr std::uintmax_t kFingerprintHashableMaxBytes = 1024ULL * 1024ULL;
+constexpr std::size_t kFingerprintReadChunk = 4096;
 constexpr int kFingerprintReadRetries = 3;
 
 bool SameFileStat(const struct ::stat& lhs, const struct ::stat& rhs) {
   return lhs.st_dev == rhs.st_dev && lhs.st_ino == rhs.st_ino && lhs.st_size == rhs.st_size &&
          lhs.st_mtim.tv_sec == rhs.st_mtim.tv_sec && lhs.st_mtim.tv_nsec == rhs.st_mtim.tv_nsec &&
          lhs.st_ctim.tv_sec == rhs.st_ctim.tv_sec && lhs.st_ctim.tv_nsec == rhs.st_ctim.tv_nsec;
+}
+
+bool StatWithinHotwordBudget(const struct ::stat& st) {
+  return S_ISREG(st.st_mode) != 0 && st.st_size >= 0 &&
+         static_cast<std::uintmax_t>(st.st_size) <= kFingerprintHashableMaxBytes;
 }
 
 std::string FormatStatFingerprint(const struct ::stat& st) {
@@ -91,55 +98,62 @@ std::string FormatStatFingerprint(const struct ::stat& st) {
   return fingerprint;
 }
 
-enum class BoundedReadStatus { kStable, kChanged, kError };
+enum class SnapshotStatus { kStable, kChanged, kError, kOversized };
 
-// Reads at most kFingerprintHashableMaxBytes from a regular-file descriptor.
-// Never maps the file, so a concurrent truncate cannot fault (SIGBUS) and a
-// concurrent growth cannot escape the budget; overflow stops the read early.
-BoundedReadStatus ReadBoundedLoop(int fd, std::string* content, bool* overflow) {
-  char chunk[4096];
-  for (;;) {
-    const ssize_t n = ::read(fd, chunk, sizeof(chunk));
+// Reads at most the remaining hotword budget, so a fixed chunk can never push
+// the total past the cap even if the file grows concurrently. Never maps the
+// file (no SIGBUS on truncate).
+bool ReadBoundedContent(int fd, std::string* content) {
+  while (content->size() < kFingerprintHashableMaxBytes) {
+    const std::size_t remaining =
+        static_cast<std::size_t>(kFingerprintHashableMaxBytes) - content->size();
+    const std::size_t want = std::min(remaining, kFingerprintReadChunk);
+    char chunk[kFingerprintReadChunk];
+    const ssize_t n = ::read(fd, chunk, want);
     if (n < 0 && errno == EINTR) {
       continue;
     }
     if (n < 0) {
-      return BoundedReadStatus::kError;
+      return false;
     }
     if (n == 0) {
-      return BoundedReadStatus::kStable;
-    }
-    if (static_cast<std::uintmax_t>(content->size()) + static_cast<std::uintmax_t>(n) >
-        kFingerprintHashableMaxBytes) {
-      *overflow = true;
-      return BoundedReadStatus::kStable;
+      return true;
     }
     content->append(chunk, static_cast<std::size_t>(n));
   }
+  return true;
 }
 
-// Reads a bounded snapshot of a regular file and confirms the file metadata
-// stayed stable across the read (before vs after fstat on the same descriptor).
-BoundedReadStatus ReadBoundedRegularContent(int fd, std::string* content, struct ::stat* stable) {
+// Reads a bounded snapshot of a regular file and confirms the metadata stayed
+// stable across the read. Every attempt re-validates the regular-file state and
+// the 1 MiB cap after its own fstat, before any reserve, so concurrent growth
+// cannot trigger a huge allocation.
+SnapshotStatus ReadSnapshot(int fd, std::string* content, struct ::stat* observed) {
   struct ::stat before{};
-  if (::fstat(fd, &before) != 0 || ::lseek(fd, 0, SEEK_SET) < 0) {
-    return BoundedReadStatus::kError;
+  if (::fstat(fd, &before) != 0) {
+    return SnapshotStatus::kError;
+  }
+  *observed = before;
+  if (!StatWithinHotwordBudget(before)) {
+    return SnapshotStatus::kOversized;
+  }
+  if (::lseek(fd, 0, SEEK_SET) < 0) {
+    return SnapshotStatus::kError;
   }
   content->clear();
   content->reserve(static_cast<std::size_t>(before.st_size));
-  bool overflow = false;
-  if (ReadBoundedLoop(fd, content, &overflow) != BoundedReadStatus::kStable) {
-    return BoundedReadStatus::kError;
+  if (!ReadBoundedContent(fd, content)) {
+    return SnapshotStatus::kError;
   }
   struct ::stat after{};
   if (::fstat(fd, &after) != 0) {
-    return BoundedReadStatus::kError;
+    return SnapshotStatus::kError;
   }
-  if (overflow || !SameFileStat(before, after)) {
-    return BoundedReadStatus::kChanged;
+  if (!SameFileStat(before, after)) {
+    return SnapshotStatus::kChanged;
   }
-  *stable = after;
-  return BoundedReadStatus::kStable;
+  *observed = after;
+  return SnapshotStatus::kStable;
 }
 
 // Computes a stable content hash for a regular file already opened and checked
@@ -147,22 +161,20 @@ BoundedReadStatus ReadBoundedRegularContent(int fd, std::string* content, struct
 // edited mid-read, then falls back to the metadata-only fingerprint.
 std::string FingerprintRegularContent(int fd, const struct ::stat& initial) {
   std::string content;
-  struct ::stat stable{};
+  struct ::stat observed = initial;
   for (int attempt = 0; attempt < kFingerprintReadRetries; ++attempt) {
-    const auto status = ReadBoundedRegularContent(fd, &content, &stable);
-    if (status == BoundedReadStatus::kError) {
+    const auto status = ReadSnapshot(fd, &content, &observed);
+    if (status == SnapshotStatus::kStable) {
+      return FormatStatFingerprint(observed) + ";sha256:" + vinput::file::ComputeSha256(content);
+    }
+    if (status == SnapshotStatus::kOversized) {
+      return FormatStatFingerprint(observed);
+    }
+    if (status == SnapshotStatus::kError) {
       break;
     }
-    if (status == BoundedReadStatus::kChanged) {
-      continue;
-    }
-    std::string fingerprint = FormatStatFingerprint(stable);
-    if (const auto hash = vinput::file::ComputeSha256(content); hash) {
-      fingerprint += ";sha256:" + *hash;
-    }
-    return fingerprint;
   }
-  return FormatStatFingerprint(initial);
+  return FormatStatFingerprint(observed);
 }
 
 // Generation fingerprint for the configured hotwords file, embedded in the
@@ -190,10 +202,11 @@ std::string BuildHotwordFileFingerprint(const std::string& hotwords_file) {
   if (ec) {
     return "unresolved";
   }
-  // O_NONBLOCK guards the open against blocking on a FIFO or device path; the
-  // fstat on the same descriptor then rejects anything that is not a regular
-  // file before any bytes are read.
-  const int fd = ::open(canonical.c_str(), O_RDONLY | O_NONBLOCK);
+  // O_NONBLOCK guards the open against blocking on a FIFO or device path and
+  // O_CLOEXEC keeps the descriptor out of child processes; the fstat on the
+  // same descriptor then rejects anything that is not a regular file before
+  // any bytes are read.
+  const int fd = ::open(canonical.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) {
     return "unopenable";
   }
@@ -202,8 +215,7 @@ std::string BuildHotwordFileFingerprint(const std::string& hotwords_file) {
   if (::fstat(fd, &st) != 0) {
     return "unstatable";
   }
-  if (!S_ISREG(st.st_mode) || st.st_size < 0 ||
-      static_cast<std::uintmax_t>(st.st_size) > kFingerprintHashableMaxBytes) {
+  if (!StatWithinHotwordBudget(st)) {
     return FormatStatFingerprint(st);
   }
   return FingerprintRegularContent(fd, st);

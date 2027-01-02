@@ -338,6 +338,95 @@ void TestVersionedRuntimeCacheBoundary() {
              "Normal OpenSession uses the reloaded backend version");
 }
 
+void TestHotwordFingerprintSparseOversizedFileIsMetadataOnly() {
+  using vinput::daemon::asr::RecognitionSessionManager;
+  const vinput::test::ScopedXdgConfigDir config_dir("vinput_test_hotword_sparse");
+  const vinput::test::ScopedXdgConfigDir data_dir("vinput_test_hotword_sparse_data",
+                                                  "XDG_DATA_HOME");
+  const auto temp = vinput::file::ScopedTempDir::Create();
+  ExpectTrue(temp != nullptr, "Create hotword temp directory");
+  const std::filesystem::path hotwords = temp->Path() / "sparse.txt";
+  ExpectTrue(vinput::file::AtomicWriteTextFile(hotwords, "a").has_value(),
+             "Create sparse hotword base");
+  std::error_code ec;
+  std::filesystem::resize_file(hotwords, 2 * 1024 * 1024, ec);
+  ExpectTrue(!ec, "Create sparse oversized hotword file");
+
+  LocalAsrProvider local;
+  local.id = "local.hotword";
+  local.model = "model.sherpa.fixture";
+  local.hotwordsFile = hotwords.string();
+  CoreConfig config;
+  config.asr.activeProvider = local.id;
+  config.asr.providers = {local};
+
+  RecognitionSessionManager manager;
+  std::string error;
+  ExpectTrue(manager.SynchronizeBackend(config, &error),
+             "Queue reload for sparse oversized hotword file");
+  const std::string signature = manager.GetReloadSnapshot().target_signature;
+  ExpectTrue(!signature.empty() && signature.size() < 2048,
+             "Sparse oversized fingerprint stays bounded");
+  ExpectTrue(signature.find(";sha256:") == std::string::npos,
+             "Sparse oversized file must not be hashed beyond the 1 MiB cap");
+}
+
+void TestHotwordFingerprintConcurrentGrowthBeyondLimitIsBounded() {
+  using vinput::daemon::asr::RecognitionSessionManager;
+  const vinput::test::ScopedXdgConfigDir config_dir("vinput_test_hotword_growth");
+  const vinput::test::ScopedXdgConfigDir data_dir("vinput_test_hotword_growth_data",
+                                                  "XDG_DATA_HOME");
+  const auto temp = vinput::file::ScopedTempDir::Create();
+  ExpectTrue(temp != nullptr, "Create hotword temp directory");
+  const std::filesystem::path hotwords = temp->Path() / "growing.txt";
+  ExpectTrue(vinput::file::AtomicWriteTextFile(hotwords, "alpha\n").has_value(),
+             "Write initial hotwords");
+
+  LocalAsrProvider local;
+  local.id = "local.hotword";
+  local.model = "model.sherpa.fixture";
+  local.hotwordsFile = hotwords.string();
+  CoreConfig config;
+  config.asr.activeProvider = local.id;
+  config.asr.providers = {local};
+
+  RecognitionSessionManager manager;
+  std::string error;
+  std::atomic<bool> stop{false};
+  std::thread grower([&]() {
+    std::error_code ec;
+    std::size_t size = 4096;
+    while (!stop.load()) {
+      // Grow past the 1 MiB cap and reset so the bounded reader races a file
+      // that exceeds the hotword limit; a huge reserve or unbounded read would
+      // over-allocate or exceed the cap here.
+      size = (size >= 2 * 1024 * 1024) ? 4096 : size + 65536;
+      std::filesystem::resize_file(hotwords, size, ec);
+    }
+  });
+
+  for (int i = 0; i < 150; ++i) {
+    ExpectTrue(manager.SynchronizeBackend(config, &error),
+               "Queue reload while the hotword file grows past the cap");
+    const auto snapshot = manager.GetReloadSnapshot();
+    ExpectTrue(!snapshot.target_signature.empty(),
+               "Signature stays populated under concurrent growth");
+    ExpectTrue(snapshot.target_signature.size() < 2048,
+               "Signature stays bounded when growth exceeds the cap");
+  }
+  stop.store(true);
+  grower.join();
+
+  std::error_code ec;
+  std::filesystem::resize_file(hotwords, 2 * 1024 * 1024, ec);
+  ExpectTrue(!ec, "Leave the hotword file stably oversized");
+  ExpectTrue(manager.SynchronizeBackend(config, &error), "Queue reload for oversized hotword file");
+  const std::string signature = manager.GetReloadSnapshot().target_signature;
+  ExpectTrue(signature.size() < 2048, "Oversized fingerprint stays bounded");
+  ExpectTrue(signature.find(";sha256:") == std::string::npos,
+             "Oversized hotword file must not be hashed");
+}
+
 void TestEmptyCommandRejected() {
   CommandAsrProvider provider;
   provider.id = "test-empty";
@@ -670,6 +759,8 @@ int main() {
   TestSessionBindings();
   TestHotwordFileChangeInvalidatesRuntimeSignature();
   TestHotwordFingerprintConcurrentMutationIsBounded();
+  TestHotwordFingerprintSparseOversizedFileIsMetadataOnly();
+  TestHotwordFingerprintConcurrentGrowthBeyondLimitIsBounded();
   TestVersionedRuntimeCacheBoundary();
   TestEmptyCommandRejected();
   TestNormalExecution();

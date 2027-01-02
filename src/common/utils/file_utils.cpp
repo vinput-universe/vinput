@@ -318,12 +318,7 @@ std::string MakeMkdtempTemplate(const std::filesystem::path& dir, std::string_vi
 }
 
 Expected<std::string> ComputeMappingSha256(const vinput::file::ReadOnlyFileMapping& mapping) {
-  Sha256Context ctx;
-  const auto sv = mapping.StringView();
-  if (!sv.empty()) {
-    ctx.Update(sv);
-  }
-  return DigestToHex(ctx.Final());
+  return vinput::file::ComputeSha256(mapping.StringView());
 }
 
 } // namespace
@@ -635,7 +630,7 @@ Expected<std::string> ComputeFileSha256(const std::filesystem::path& path) {
   return ComputeFileSha256StreamFallback(path);
 }
 
-Expected<std::string> ComputeSha256(std::string_view data) {
+std::string ComputeSha256(std::string_view data) {
   Sha256Context ctx;
   ctx.Update(data);
   return DigestToHex(ctx.Final());
