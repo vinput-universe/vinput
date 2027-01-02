@@ -53,6 +53,9 @@
 #include "gui/utils/i18n_cache.h"
 
 #include "config.h"
+#if VINPUT_ENABLE_LOCAL_ASR
+#include "common/asr/model_manifest.h"
+#endif
 #include "utils/gui_helpers.h"
 
 namespace vinput::gui {
@@ -833,6 +836,7 @@ void ResourcePage::populateRemoteModels(const std::vector<RemoteModelEntry>& mod
   auto i18n_map = I18nCache::Get().GetMap();
 
   for (const auto& model : models) {
+    const auto manifest = model.Manifest();
     const QString id = QString::fromStdString(model.id);
     const QString title = ResolveLocalizedTitle(i18n_map, model.id);
     const QString desc = QString::fromStdString(
@@ -842,7 +846,7 @@ void ResourcePage::populateRemoteModels(const std::vector<RemoteModelEntry>& mod
     tableAvailableModels_->insertRow(row);
     tableAvailableModels_->setItem(row, 0, MakeCell(title, id));
     tableAvailableModels_->setItem(row, 1, MakeCell(desc));
-    tableAvailableModels_->setItem(row, 2, MakeCell(QString::fromStdString(model.model_type())));
+    tableAvailableModels_->setItem(row, 2, MakeCell(QString::fromStdString(manifest.family)));
     tableAvailableModels_->setItem(row, 3, MakeCell(QString::fromStdString(model.language)));
     auto* sizeCell =
         MakeCell(QString::fromStdString(vinput::file::FormatFileSize(model.size_bytes)));
@@ -850,9 +854,9 @@ void ResourcePage::populateRemoteModels(const std::vector<RemoteModelEntry>& mod
     tableAvailableModels_->setItem(row, 4, sizeCell);
 
     tableAvailableModels_->setItem(row, 5,
-                                   MakeCell(model.supports_hotwords() ? tr("yes") : tr("no")));
+                                   MakeCell(manifest.supports_hotwords ? tr("yes") : tr("no")));
     tableAvailableModels_->setItem(
-        row, 6, MakeCell(model.supports_token_timestamps() ? tr("yes") : tr("no")));
+        row, 6, MakeCell(manifest.supports_token_timestamps ? tr("yes") : tr("no")));
 
     const bool installed =
         std::ranges::any_of(localModels, [&](const ModelSummary& m) { return m.id == model.id; });

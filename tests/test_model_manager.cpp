@@ -7,11 +7,13 @@
 #include <ios>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
 #include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
+#include "common/asr/model_manifest.h"
 #include "common/asr/selection.h"
 #include "common/config/core_config_types.h"
 #include "common/config/core_config_view.h"
@@ -66,6 +68,15 @@ void WriteFile(const fs::path& path, const std::string& content) {
   out.close();
   TEST_ASSERT(out.good());
   TEST_ASSERT(fs::exists(path));
+}
+
+std::vector<glz::json_t> IgnoredJsonValues(std::string_view text_value = "") {
+  return {glz::json_t(),
+          glz::json_t(false),
+          glz::json_t(42),
+          glz::json_t(std::string(text_value)),
+          glz::json_t(glz::json_t::array_t{}),
+          glz::json_t(glz::json_t::object_t{})};
 }
 
 // Creates base/<engine>/<name>/ with a valid vinput-model.json, tokens and a
@@ -189,7 +200,6 @@ void TestLoadModelSuccess() {
   TEST_ASSERT(info->backend == "sherpa-offline");
   TEST_ASSERT(info->runtime == "offline");
   TEST_ASSERT(info->family == "transducer");
-  TEST_ASSERT(info->model_type == "transducer");
   TEST_ASSERT(info->language == "zh");
   TEST_ASSERT(info->supports_hotwords);
   TEST_ASSERT(!info->supports_token_timestamps);
@@ -679,14 +689,26 @@ void TestSharedModelMetadataBehavior() {
   RemoteModelEntry legacy;
   legacy.vinput_model = glz::json_t(glz::json_t::object_t{{"model_type", "legacy"}});
   TEST_ASSERT(legacy.model_type() == "legacy");
+  TEST_ASSERT(legacy.Manifest().family == "legacy");
   RemoteModelEntry canonical;
   canonical.vinput_model =
       glz::json_t(glz::json_t::object_t{{"family", "transducer"}, {"model_type", "legacy"}});
   TEST_ASSERT(canonical.model_type() == "transducer");
+  TEST_ASSERT(canonical.Manifest().family == "transducer");
   RemoteModelEntry empty_family;
   empty_family.vinput_model =
       glz::json_t(glz::json_t::object_t{{"family", ""}, {"model_type", "legacy"}});
   TEST_ASSERT(empty_family.model_type().empty());
+  TEST_ASSERT(empty_family.Manifest().family.empty());
+  for (const auto& non_string :
+       {glz::json_t(), glz::json_t(false), glz::json_t(42), glz::json_t(glz::json_t::array_t{}),
+        glz::json_t(glz::json_t::object_t{})}) {
+    RemoteModelEntry invalid_family;
+    invalid_family.vinput_model =
+        glz::json_t(glz::json_t::object_t{{"family", non_string}, {"model_type", "legacy"}});
+    TEST_ASSERT(invalid_family.model_type() == "legacy");
+    TEST_ASSERT(invalid_family.Manifest().family == "legacy");
+  }
 }
 
 void TestRuntimeLanguageHintCompatibility() {
@@ -737,14 +759,8 @@ void TestOptionalObjectMetadataFallbacks() {
   const auto metadata_path = manager.ModelDir(id) / "vinput-model.json";
   glz::json_t metadata(
       glz::json_t::object_t{{"family", "transducer"}, {"model", valid->model_config}});
-  const std::vector<glz::json_t> ignored_values = {glz::json_t(),
-                                                   glz::json_t(false),
-                                                   glz::json_t(42),
-                                                   glz::json_t("not an object"),
-                                                   glz::json_t(glz::json_t::array_t{}),
-                                                   glz::json_t(glz::json_t::object_t{})};
 
-  for (const auto& value : ignored_values) {
+  for (const auto& value : IgnoredJsonValues("not an object")) {
     metadata["recognizer"] = value;
     WriteFile(metadata_path, vinput::json::ToText(metadata));
     const auto loaded = manager.Load(id);
@@ -784,14 +800,8 @@ void TestOptionalResourceValueFallbacks() {
   TEST_ASSERT(valid.has_value());
   glz::json_t metadata(
       glz::json_t::object_t{{"family", "transducer"}, {"model", valid->model_config}});
-  const std::vector<glz::json_t> ignored_values = {glz::json_t(),
-                                                   glz::json_t(false),
-                                                   glz::json_t(42),
-                                                   glz::json_t(""),
-                                                   glz::json_t(glz::json_t::array_t{}),
-                                                   glz::json_t(glz::json_t::object_t{})};
 
-  for (const auto& value : ignored_values) {
+  for (const auto& value : IgnoredJsonValues()) {
     metadata["model"]["bpe_vocab"] = value;
     metadata["model"]["bpe_model"] = value;
     metadata["model"]["transducer"]["preprocessor"] = value;
@@ -866,12 +876,7 @@ void TestRequiredTokenizerFamilies() {
   const ModelManager manager(temp.path.string());
   const auto dir = manager.ModelDir(id);
   fs::create_directory(dir / "tokenizer");
-  const std::vector<glz::json_t> ignored_values = {glz::json_t(),
-                                                   glz::json_t(false),
-                                                   glz::json_t(42),
-                                                   glz::json_t(""),
-                                                   glz::json_t(glz::json_t::array_t{}),
-                                                   glz::json_t(glz::json_t::object_t{})};
+  const auto ignored_values = IgnoredJsonValues();
   for (const std::string family : {"funasr_nano", "qwen3_asr"}) {
     const std::string weight_role = family == "funasr_nano" ? "encoder_adaptor" : "encoder";
     glz::json_t metadata(glz::json_t::object_t{
@@ -951,6 +956,8 @@ void TestFetchModelRegistryFromCache() {
       "language": "zh_en",
       "vinput_model": {
         "family": "transducer",
+        "language": "en",
+        "size_bytes": 123,
         "supports_hotwords": true,
         "supports_token_timestamps": true
       },
@@ -982,6 +989,10 @@ void TestFetchModelRegistryFromCache() {
   TEST_ASSERT(entries[0].urls[0] == "https://example.invalid/demo.tar.bz2");
   TEST_ASSERT(entries[0].size_bytes == 4096);
   TEST_ASSERT(entries[0].language == "zh_en");
+  const auto manifest = entries[0].Manifest();
+  TEST_ASSERT(manifest.family == "transducer");
+  TEST_ASSERT(manifest.supports_hotwords);
+  TEST_ASSERT(manifest.supports_token_timestamps);
   TEST_ASSERT(entries[0].model_type() == "transducer");
   TEST_ASSERT(entries[0].supports_hotwords());
   TEST_ASSERT(entries[0].supports_token_timestamps());

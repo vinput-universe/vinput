@@ -20,19 +20,22 @@ struct RemoteModelEntry {
   std::string language;
   glz::json_t vinput_model; // pre-built vinput-model.json content
 
-  // Convenience accessors reading from the shared model metadata definition.
-  [[nodiscard]] std::string model_type() const {
-    const auto* family = vinput::json::Find(vinput_model, "family");
-    if (family != nullptr && family->is_string()) {
-      return family->get<std::string>();
+  // Reads the embedded model metadata once, falling back to legacy model_type
+  // only when family is absent or not a string while letting explicit "" win.
+  [[nodiscard]] ModelManifest Manifest() const {
+    ModelManifest manifest = vinput::asr::ReadModelManifest(vinput_model);
+    if (const auto* family = vinput::json::Find(vinput_model, "family");
+        family == nullptr || !family->is_string()) {
+      manifest.family = vinput::json::String(vinput_model, "model_type");
     }
-    return vinput::json::String(vinput_model, "model_type");
+    return manifest;
   }
-  [[nodiscard]] bool supports_hotwords() const {
-    return vinput::asr::ReadModelManifest(vinput_model).supports_hotwords;
-  }
+
+  // Convenience accessors reading from the shared model metadata definition.
+  [[nodiscard]] std::string model_type() const { return Manifest().family; }
+  [[nodiscard]] bool supports_hotwords() const { return Manifest().supports_hotwords; }
   [[nodiscard]] bool supports_token_timestamps() const {
-    return vinput::asr::ReadModelManifest(vinput_model).supports_token_timestamps;
+    return Manifest().supports_token_timestamps;
   }
 };
 
