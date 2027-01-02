@@ -1,15 +1,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
 #include <iostream>
 #include <sstream>
 #include <stdlib.h>
 #include <string>
+#include <sys/stat.h>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "common/asr/model_manager.h"
+#include "common/asr/selection.h"
 #include "common/config/core_config.h"
 #include "common/config/core_config_types.h"
 #include "common/json/json_access.h"
@@ -180,6 +185,208 @@ void TestDaemonAndCliShareValidation() {
   }
 }
 
+glz::json_t TransducerMetadata(const std::string& backend, const std::string& family) {
+  auto metadata = LocalModelFixture::Metadata();
+  metadata["backend"] = backend;
+  metadata["family"] = family;
+  const glz::json_t roles(glz::json_t::object_t{
+      {"encoder", "encoder.onnx"}, {"decoder", "decoder.onnx"}, {"joiner", "joiner.onnx"}});
+  metadata["model"] = glz::json_t(glz::json_t::object_t{{"tokens", "tokens.txt"}, {family, roles}});
+  return metadata;
+}
+
+LocalAsrProvider FixtureProvider(const LocalModelFixture& fixture) {
+  LocalAsrProvider provider;
+  provider.id = "local.fixture";
+  provider.model = fixture.id;
+  return provider;
+}
+
+void ExpectRuntimeRejection(const LocalModelFixture& fixture, const std::string& diagnostic) {
+  const auto before = vinput::file::ReadTextFile(vinput::path::CoreConfigPath());
+  Expect(before.has_value(), "Read configuration before runtime validation");
+  const CoreConfig config;
+  const auto context =
+      vinput::daemon::asr::LoadLocalAsrModelContext(config, FixtureProvider(fixture));
+  Expect(!context.has_value(), "Reject incomplete transducer before inference");
+  Expect(context.error().find(diagnostic) != std::string::npos, "Report the rejected role");
+  Expect(context.error().find("Localized Local ASR") != std::string::npos,
+         "Retain localized provider context for runtime diagnostics");
+  const auto after = vinput::file::ReadTextFile(vinput::path::CoreConfigPath());
+  Expect(after.has_value() && *after == *before, "Runtime failure must not change configuration");
+}
+
+void ExpectPublicInspection(const LocalModelFixture& fixture) {
+  const ModelManager models;
+  Expect(models.Load(fixture.id).has_value(), "Public loading retains the permissive contract");
+  const auto ids = models.ListModels();
+  Expect(ids.size() == 1 && ids.front() == fixture.id, "Preserve model listing");
+  const auto summaries = models.ListDetailed("");
+  Expect(summaries.size() == 1 && summaries.front().state == ModelState::Installed,
+         "Runtime requirements do not mark public metadata broken");
+
+  CoreConfig config;
+  config.asr.providers = {FixtureProvider(fixture)};
+  Expect(vinput::asr::ApplySelection(config, fixture.id, models).has_value(),
+         "Public selection must not require all runtime roles");
+  Expect(std::get<LocalAsrProvider>(config.asr.providers.front()).model == fixture.id,
+         "Keep selected model");
+
+  std::ostringstream output;
+  std::ostringstream errors;
+  auto* old_output = std::cout.rdbuf(output.rdbuf());
+  auto* old_errors = std::cerr.rdbuf(errors.rdbuf());
+  const auto restore_streams = vinput::MakeScopeExit([&]() {
+    std::cout.rdbuf(old_output);
+    std::cerr.rdbuf(old_errors);
+  });
+  const CliContext json_context{.json_output = true};
+  const auto json_formatter = CreateFormatter(json_context);
+  Expect(RunAsrConfigModelInfo(fixture.id, *json_formatter, json_context) == 0,
+         "CLI metadata inspection remains permissive");
+  glz::json_t info;
+  Expect(!bool(glz::read_json(info, output.str())), "CLI metadata remains valid JSON");
+  Expect(vinput::json::String(info, "machine_id") == fixture.id, "Preserve CLI model identity");
+  output.str("");
+  const CliContext table_context;
+  const auto table_formatter = CreateFormatter(table_context);
+  Expect(RunAsrConfigModelInfo(fixture.id, *table_formatter, table_context) == 0,
+         "CLI table metadata inspection remains permissive");
+  Expect(errors.str().empty(), "Public inspection must not emit runtime errors");
+}
+
+void TestTransducerRuntimeRoles() {
+  const LocalModelFixture fixture;
+  for (const auto* role : {"encoder", "decoder", "joiner"}) {
+    Expect(vinput::file::AtomicWriteTextFile(fixture.dir / (std::string(role) + ".onnx"), "")
+               .has_value(),
+           "Create an empty regular weight fixture; no inference is performed");
+  }
+  std::filesystem::create_directory(fixture.dir / "role-dir");
+  Expect(::mkfifo((fixture.dir / "role-fifo").c_str(), 0600) == 0, "Create a non-regular fixture");
+  const std::vector<std::pair<std::string, std::string>> backends = {
+      {"sherpa-offline", "transducer"},
+      {"sherpa-offline", "nemo_transducer"},
+      {"sherpa-streaming", "transducer"},
+      {"", "transducer"},
+      {"", "nemo_transducer"}};
+  const std::vector<glz::json_t> wrong_types = {glz::json_t(),
+                                                glz::json_t(false),
+                                                glz::json_t(42),
+                                                glz::json_t(""),
+                                                glz::json_t(glz::json_t::array_t{}),
+                                                glz::json_t(glz::json_t::object_t{})};
+  for (const auto& [backend, family] : backends) {
+    const auto metadata = TransducerMetadata(backend, family);
+    fixture.WriteMetadata(metadata);
+    const CoreConfig config;
+    Expect(
+        vinput::daemon::asr::LoadLocalAsrModelContext(config, FixtureProvider(fixture)).has_value(),
+        "A complete trio passes without loading ONNX weights");
+    for (const std::string role : {"encoder", "decoder", "joiner"}) {
+      auto missing = metadata;
+      missing["model"][family].get<glz::json_t::object_t>().erase(role);
+      fixture.WriteMetadata(missing);
+      ExpectRuntimeRejection(fixture, "missing required role: " + family + "." + role);
+      ExpectPublicInspection(fixture);
+      for (const auto& value : wrong_types) {
+        auto wrong = metadata;
+        wrong["model"][family][role] = value;
+        fixture.WriteMetadata(wrong);
+        ExpectRuntimeRejection(fixture, "missing required role: " + family + "." + role);
+      }
+      for (const auto& [path, diagnostic] : {std::pair{"missing.onnx", " file not found"},
+                                             std::pair{"role-dir", " file is not a regular file"},
+                                             std::pair{"role-fifo", " file is not a regular file"},
+                                             std::pair{"../../outside.onnx", "out-of-bounds"}}) {
+        auto invalid_path = metadata;
+        invalid_path["model"][family][role] = path;
+        fixture.WriteMetadata(invalid_path);
+        const std::string error = std::string(diagnostic) == "out-of-bounds"
+                                      ? "out-of-bounds file path for '" + role + "'"
+                                      : role + diagnostic;
+        ExpectRuntimeRejection(fixture, error);
+      }
+    }
+    // A different family's weight cannot replace the required family object.
+    auto borrowed = metadata;
+    borrowed["model"][family] = 42;
+    borrowed["model"]["sense_voice"] = glz::json_t(glz::json_t::object_t{{"model", "model.onnx"}});
+    borrowed["model"]["telespeech_ctc"] = "model.onnx";
+    fixture.WriteMetadata(borrowed);
+    ExpectPublicInspection(fixture);
+    ExpectRuntimeRejection(fixture, "missing required role: " + family + ".encoder");
+  }
+}
+
+void TestTransducerUnreadableRoles() {
+  const LocalModelFixture fixture;
+  const auto denied = fixture.dir / "denied.onnx";
+  Expect(vinput::file::AtomicWriteTextFile(denied, "").has_value(), "Create unreadable fixture");
+  const auto permissions = std::filesystem::status(denied).permissions();
+  const auto restore_permissions =
+      vinput::MakeScopeExit([&]() { std::filesystem::permissions(denied, permissions); });
+  std::filesystem::permissions(denied, std::filesystem::perms::none);
+  if (std::ifstream(denied).is_open()) {
+    std::printf("Skipping unreadable-role test: process bypasses file permissions.\n");
+    return;
+  }
+  for (const auto& [backend, family] :
+       {std::pair{"sherpa-offline", "transducer"}, std::pair{"sherpa-offline", "nemo_transducer"},
+        std::pair{"sherpa-streaming", "transducer"}}) {
+    for (const std::string role : {"encoder", "decoder", "joiner"}) {
+      auto metadata = TransducerMetadata(backend, family);
+      for (const auto* member : {"encoder", "decoder", "joiner"}) {
+        metadata["model"][family][member] = "model.onnx";
+      }
+      metadata["model"][family][role] = "denied.onnx";
+      fixture.WriteMetadata(metadata);
+      ExpectRuntimeRejection(fixture, role + " file is not readable");
+      ExpectPublicInspection(fixture);
+    }
+  }
+}
+
+void TestOtherRuntimeFamiliesKeepCompatibility() {
+  const LocalModelFixture fixture;
+  std::filesystem::create_directory(fixture.dir / "tokenizer");
+  for (const auto& [backend, family] :
+       {std::pair{"sherpa-offline", "funasr_nano"}, std::pair{"sherpa-offline", "qwen3_asr"},
+        std::pair{"sherpa-offline", "moonshine"}, std::pair{"sherpa-offline", "paraformer"},
+        std::pair{"sherpa-streaming", "paraformer"}, std::pair{"", "telespeech_ctc"}}) {
+    auto metadata = LocalModelFixture::Metadata();
+    metadata["backend"] = backend;
+    metadata["family"] = family;
+    glz::json_t assets(glz::json_t::object_t{});
+    const std::string family_name = family;
+    if (family_name == "funasr_nano" || family_name == "qwen3_asr") {
+      assets["tokenizer"] = "tokenizer";
+      assets[family_name == "funasr_nano" ? "encoder_adaptor" : "encoder"] = "model.onnx";
+    } else if (family_name == "moonshine") {
+      for (const auto* role : {"preprocessor", "encoder", "uncached_decoder", "cached_decoder"}) {
+        assets[role] = "model.onnx";
+      }
+      assets["merged_decoder"] = "missing-optional.onnx";
+    } else if (std::string(backend) == "sherpa-streaming") {
+      assets["encoder"] = "model.onnx";
+      assets["decoder"] = "model.onnx";
+    } else {
+      assets["model"] = "model.onnx";
+    }
+    metadata["model"] =
+        glz::json_t(glz::json_t::object_t{{"tokens", "tokens.txt"}, {family, assets}});
+    if (family_name == "telespeech_ctc") {
+      metadata["model"]["telespeech_ctc"] = "model.onnx";
+    }
+    fixture.WriteMetadata(metadata);
+    const CoreConfig config;
+    Expect(
+        vinput::daemon::asr::LoadLocalAsrModelContext(config, FixtureProvider(fixture)).has_value(),
+        "Non-target family combinations retain runtime loading behavior");
+    ExpectPublicInspection(fixture);
+  }
+}
+
 void TestCliHotwordSuccessWithBrokenModel() {
   const auto bus_dir = vinput::file::ScopedTempDir::Create();
   Expect(bus_dir != nullptr, "Create isolated session-bus directory");
@@ -251,6 +458,9 @@ int main() {
   TestDaemonConsumesLoadedMetadata();
   TestCliModelInfoPreservesJsonAndTable();
   TestDaemonAndCliShareValidation();
+  TestTransducerRuntimeRoles();
+  TestTransducerUnreadableRoles();
+  TestOtherRuntimeFamiliesKeepCompatibility();
   TestCliHotwordSuccessWithBrokenModel();
   std::cout << "All local model loading tests passed.\n";
   return 0;
