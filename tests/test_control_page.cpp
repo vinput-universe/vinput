@@ -33,6 +33,14 @@ void WriteCaptureDeviceConfig(const std::string& capture_device) {
   Assert(vinput::gui::ConfigManager::Get().Save(cfg), "ConfigManager saves capture device");
 }
 
+// Trigger the same audioChanged connection used when another setting is saved.
+void ToggleNormalization() {
+  auto& manager = vinput::gui::ConfigManager::Get();
+  CoreConfig next = manager.Load();
+  next.asr.normalizeAudio = !next.asr.normalizeAudio;
+  Assert(manager.Save(next), "ConfigManager saves normalization change");
+}
+
 void SaveCurrentControlPageDevice(const vinput::gui::ControlPage& page) {
   CoreConfig next = vinput::gui::ConfigManager::Get().Load();
   const QString device = page.currentDevice();
@@ -57,14 +65,12 @@ void RunControlPageDevicePreservationTests() {
   const vinput::test::ScopedSnapshotProbe probe(
       [&snapshot](const std::stop_token&) { return snapshot; });
 
-  WriteCaptureDeviceConfig("alsa_input.usb");
-
   vinput::gui::ControlPage page;
   auto* combo = page.findChild<QComboBox*>();
   Assert(combo != nullptr, "ControlPage contains device combo box");
 
-  // 1. Incomplete enumeration keeps the configured non-default device selected and unsullied.
-  page.reloadAudio();
+  // Incomplete enumeration keeps the configured non-default device selected.
+  WriteCaptureDeviceConfig("alsa_input.usb");
   Assert(page.currentDevice() == QStringLiteral("alsa_input.usb"),
          "Incomplete audio snapshot preserves configured capture device");
   Assert(combo->count() == 2, "Incomplete snapshot shows default and preserved device");
@@ -92,7 +98,7 @@ void RunControlPageDevicePreservationTests() {
       .connected = true,
       .sources_complete = true,
   };
-  page.reloadAudio();
+  ToggleNormalization();
   Assert(page.currentDevice() == QStringLiteral("alsa_input.usb"),
          "Complete snapshot preserves missing configured device as currentDevice");
   Assert(combo->count() == 3, "Complete snapshot appends missing configured device");
@@ -111,7 +117,7 @@ void RunControlPageDevicePreservationTests() {
       .description = "USB Microphone",
       .is_sink_monitor = false,
   });
-  page.reloadAudio();
+  ToggleNormalization();
   Assert(page.currentDevice() == QStringLiteral("alsa_input.usb"),
          "Present configured device remains selected");
   Assert(combo->count() == 3, "Present device is not duplicated");
@@ -120,7 +126,6 @@ void RunControlPageDevicePreservationTests() {
 
   // 4. Default device selection stays on default and clears captureDevice on save.
   WriteCaptureDeviceConfig("default");
-  page.reloadAudio();
   Assert(page.currentDevice() == QStringLiteral("default"),
          "Default captureDevice selects default entry");
   Assert(combo->currentIndex() == 0, "Default entry stays at index 0");

@@ -26,7 +26,6 @@ public:
   explicit ControlPage(QWidget* parent = nullptr);
 
   void reload();
-  void reloadAudio();
 
   // Current device value for saving.
   [[nodiscard]] QString currentDevice() const;
@@ -51,6 +50,7 @@ public:
 
 private:
   void executeDaemonAction(bool restart);
+  void reloadAudio();
   void reloadPreview();
   void reloadHotkeys();
   QWidget* buildAudioSection();
