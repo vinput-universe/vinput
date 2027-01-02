@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <span>
 #include <string>
 #include <string_view>
@@ -91,6 +92,7 @@ void ApplyHotwordWarningReset(const ModelInfo& info, std::span<const std::string
 struct TransducerHotwordPreparation {
   std::string hotwords;
   std::vector<std::string> warnings;
+  std::size_t total_warnings = 0;
   bool use_inline_hotwords = false;
   bool enable_modified_beam_search = false;
   bool reset_biasing = false;

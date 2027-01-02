@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -10,9 +11,13 @@ struct ModelInfo;
 
 namespace vinput::asr {
 
+inline constexpr std::size_t kMaxHotwordDetailedWarnings = 5;
+inline constexpr std::size_t kMaxHotwordWarningBytes = 256;
+
 struct TransducerHotwordsResult {
   std::string hotwords;
   std::vector<std::string> warnings;
+  std::size_t total_warnings = 0;
 };
 
 bool IsTransducerHotwordFamily(std::string_view family);

@@ -10,7 +10,11 @@
 
 #include "common/utils/string_utils.h"
 
+#include "utf8_test_utils.h"
+
 namespace {
+
+using vinput::test::IsValidUtf8;
 
 void AssertTrue(bool condition, const char* message, const char* file, int line) {
   if (!condition) {
@@ -292,6 +296,44 @@ void TestTerminalEscapesAndDisplayWidth() {
   TEST_ASSERT(DisplayWidth(link) == 5);
 }
 
+void TestTruncateUtf8() {
+  using vinput::str::TruncateUtf8;
+
+  // Fits within budget without truncation
+  TEST_ASSERT(TruncateUtf8("hello", 5) == "hello");
+  TEST_ASSERT(TruncateUtf8("你好", 6) == "你好");
+
+  // Zero budget and tiny budgets smaller than ellipsis
+  TEST_ASSERT(TruncateUtf8("你好", 0).empty());
+  TEST_ASSERT(TruncateUtf8("你好", 2).empty());
+  TEST_ASSERT(TruncateUtf8("abcdef", 3) == "...");
+  TEST_ASSERT(TruncateUtf8("你好世界", 5) == "...");
+
+  // 3-byte CJK code points never split mid-sequence
+  const std::string cjk = "你好世界"; // 12 bytes
+  const std::string trunc_cjk = TruncateUtf8(cjk, 10);
+  TEST_ASSERT(trunc_cjk == "你好...");
+  TEST_ASSERT(trunc_cjk.size() <= 10);
+  TEST_ASSERT(IsValidUtf8(trunc_cjk));
+
+  // 4-byte emoji code points never split mid-sequence
+  const std::string emoji = "\xf0\x9f\x98\x80\xf0\x9f\x98\x81\xf0\x9f\x98\x82"; // 3x4 = 12 bytes
+  const std::string trunc_emoji = TruncateUtf8(emoji, 9);
+  TEST_ASSERT(trunc_emoji == "\xf0\x9f\x98\x80...");
+  TEST_ASSERT(trunc_emoji.size() <= 9);
+  TEST_ASSERT(IsValidUtf8(trunc_emoji));
+
+  // Empty ellipsis truncates strictly on code point boundary
+  TEST_ASSERT(TruncateUtf8(cjk, 7, "") == "你好");
+  TEST_ASSERT(IsValidUtf8(TruncateUtf8(cjk, 7, "")));
+
+  // Invalid byte sequence stops before invalid bytes
+  const std::string invalid_tail = "abc\xff\xfe";
+  const std::string trunc_invalid = TruncateUtf8(invalid_tail, 4);
+  TEST_ASSERT(trunc_invalid == "a...");
+  TEST_ASSERT(IsValidUtf8(trunc_invalid));
+}
+
 } // namespace
 
 int main() {
@@ -306,5 +348,6 @@ int main() {
   TestJoin();
   TestJoinKeyValue();
   TestTerminalEscapesAndDisplayWidth();
+  TestTruncateUtf8();
   return 0;
 }
