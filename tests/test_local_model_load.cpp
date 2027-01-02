@@ -190,7 +190,7 @@ void TestCliListModelsPreservesJsonAndTable() {
          "Write cached model registry");
 
   std::ostringstream output;
-  std::ostringstream errors;
+  const std::ostringstream errors;
   auto* old_output = std::cout.rdbuf(output.rdbuf());
   auto* old_errors = std::cerr.rdbuf(errors.rdbuf());
   const auto restore_streams = vinput::MakeScopeExit([&]() {
