@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/config/core_config_types.h"
 #include "common/notify/notification_bridge.h"
@@ -427,6 +428,83 @@ void TestHotwordFingerprintConcurrentGrowthBeyondLimitIsBounded() {
              "Oversized hotword file must not be hashed");
 }
 
+void TestHotwordFixInvalidationAndProductionReload() {
+  using vinput::daemon::asr::RecognitionSessionManager;
+  const vinput::test::ScopedXdgConfigDir config_dir("vinput_test_hotword_fix");
+  const vinput::test::ScopedXdgConfigDir data_dir("vinput_test_hotword_fix_data", "XDG_DATA_HOME");
+  const auto temp = vinput::file::ScopedTempDir::Create();
+  ExpectTrue(temp != nullptr, "Create hotword temp directory");
+
+  // BPE vocabulary with word-boundary-prefixed pieces only.
+  const auto vocab_file = temp->Path() / "xasr_bpe.vocab";
+  ExpectTrue(vinput::file::AtomicWriteTextFile(vocab_file,
+                                               "<unk>\t0\n"
+                                               "\xe2\x96\x81\xe4\xbc\x9a\t-4.0\n"  // ▁会
+                                               "\xe2\x96\x81\xe8\xaf\x9d\t-4.1\n") // ▁话
+                 .has_value(),
+             "Write BPE vocabulary fixture");
+
+  ModelInfo model;
+  model.family = "transducer";
+  model.supports_hotwords = true;
+  model.model_config["modeling_unit"] = "bpe";
+  model.files["bpe_vocab"] = vocab_file.string();
+
+  const auto hotwords = temp->Path() / "hotwords.txt";
+  // Invalid mixed BPE: ▁会 is encodable while ▁龘 is not, so production loading
+  // disables hotwords and reports a warning.
+  const std::string invalid_content = "\xe2\x96\x81\xe4\xbc\x9a \xe2\x96\x81\xe9\xbe\x98:3\n";
+  ExpectTrue(vinput::file::AtomicWriteTextFile(hotwords, invalid_content).has_value(),
+             "Write invalid mixed BPE hotwords");
+  const auto before = vinput::asr::LoadTransducerHotwordsForModel(model, hotwords.string());
+  ExpectTrue(before.has_value(), "Production load accepts an invalid hotword file");
+  ExpectTrue(before->hotwords.empty(), "Invalid mixed BPE yields no hotwords");
+  ExpectTrue(!before->warnings.empty(), "Invalid mixed BPE yields warnings");
+
+  LocalAsrProvider local;
+  local.id = "local.hotword";
+  local.model = "model.sherpa.fixture";
+  local.hotwordsFile = hotwords.string();
+  CoreConfig config;
+  config.asr.activeProvider = local.id;
+  config.asr.providers = {local};
+
+  RecognitionSessionManager manager;
+  std::string error;
+  ExpectTrue(manager.SynchronizeBackend(config, &error), "Queue initial hotword reload");
+  const std::string invalid_signature = manager.GetReloadSnapshot().target_signature;
+  ExpectTrue(!invalid_signature.empty(), "Initial signature must be populated");
+
+  // In-place same-length fix that restores the previous mtime: only content and
+  // ctime fingerprinting can detect it.
+  std::error_code ec;
+  const auto original_mtime = std::filesystem::last_write_time(hotwords, ec);
+  ExpectTrue(!ec, "Read original hotword mtime");
+  const std::string fixed_content = "\xe2\x96\x81\xe4\xbc\x9a \xe2\x96\x81\xe4\xbc\x9a:3\n";
+  ExpectTrue(fixed_content.size() == invalid_content.size(), "Fix must keep the same byte length");
+  {
+    std::ofstream out(hotwords, std::ios::binary | std::ios::trunc);
+    out << fixed_content;
+  }
+  std::filesystem::last_write_time(hotwords, original_mtime, ec);
+  ExpectTrue(!ec, "Restore original hotword mtime");
+
+  // Re-setting the same path and reloading must still change the signature.
+  CoreConfig reset_config;
+  reset_config.asr.activeProvider = local.id;
+  reset_config.asr.providers = {local};
+  ExpectTrue(manager.SynchronizeBackend(reset_config, &error),
+             "Queue reload after re-setting the same hotword path");
+  const std::string fixed_signature = manager.GetReloadSnapshot().target_signature;
+  ExpectTrue(fixed_signature != invalid_signature,
+             "Same-path hotword fix must change the runtime signature");
+
+  const auto after = vinput::asr::LoadTransducerHotwordsForModel(model, hotwords.string());
+  ExpectTrue(after.has_value(), "Production load accepts the fixed hotword file");
+  ExpectTrue(!after->hotwords.empty(), "Fixed BPE hotwords load non-empty");
+  ExpectTrue(after->warnings.empty(), "Fixed BPE hotwords load without warnings");
+}
+
 void TestEmptyCommandRejected() {
   CommandAsrProvider provider;
   provider.id = "test-empty";
@@ -762,6 +840,7 @@ int main() {
   TestHotwordFingerprintSparseOversizedFileIsMetadataOnly();
   TestHotwordFingerprintConcurrentGrowthBeyondLimitIsBounded();
   TestVersionedRuntimeCacheBoundary();
+  TestHotwordFixInvalidationAndProductionReload();
   TestEmptyCommandRejected();
   TestNormalExecution();
   TestFinalJsonWithValidTokens();
