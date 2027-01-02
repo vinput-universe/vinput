@@ -552,15 +552,12 @@ std::string FormatBpeWarning(std::size_t line_number, BpeWarningCategory categor
 }
 
 void RecordBpeWarning(std::size_t line_number, BpeWarningCategory category,
-                      std::size_t unmatched_count, TransducerHotwordsResult* result) {
-  if (result == nullptr) {
+                      std::size_t unmatched_count, TransducerHotwordsResult& result) {
+  ++result.total_warnings;
+  if (result.warnings.size() >= kMaxHotwordDetailedWarnings) {
     return;
   }
-  ++result->total_warnings;
-  if (result->warnings.size() >= kMaxHotwordDetailedWarnings) {
-    return;
-  }
-  result->warnings.push_back(vinput::str::TruncateUtf8(
+  result.warnings.push_back(vinput::str::TruncateUtf8(
       FormatBpeWarning(line_number, category, unmatched_count), kMaxHotwordWarningBytes));
 }
 
@@ -585,7 +582,7 @@ void AdaptBpeWord(std::string_view word, const vinput::asr::BpeVocabIndex& vocab
 }
 
 void ValidatePretokenizedPieces(std::string_view text, const vinput::asr::BpeVocabIndex& vocab,
-                                std::size_t line_number, TransducerHotwordsResult* result) {
+                                std::size_t line_number, TransducerHotwordsResult& result) {
   std::size_t missing_count = 0;
   for (const std::string_view token : SplitWhitespaceTokens(text)) {
     if (!vocab.ContainsPiece(token)) {
@@ -599,7 +596,7 @@ void ValidatePretokenizedPieces(std::string_view text, const vinput::asr::BpeVoc
 }
 
 std::string AdaptHotwordTextForBpe(std::string_view text, const vinput::asr::BpeVocabIndex& vocab,
-                                   std::size_t line_number, TransducerHotwordsResult* result) {
+                                   std::size_t line_number, TransducerHotwordsResult& result) {
   static constexpr std::string_view kPretokenizedPrefix = "\xe2\x96\x81";
   if (text.starts_with(kPretokenizedPrefix)) {
     ValidatePretokenizedPieces(text, vocab, line_number, result);
@@ -682,7 +679,7 @@ namespace {
 // This is runtime preparation, not an editor/model-compatibility checker.
 vinput::Expected<void> PrepareTransducerEntries(const ModelInfo& info,
                                                 std::vector<HotwordEntry>& entries,
-                                                TransducerHotwordsResult* result) {
+                                                TransducerHotwordsResult& result) {
   if (entries.empty()) {
     return {};
   }
@@ -721,7 +718,7 @@ vinput::Expected<TransducerHotwordsResult> LoadTransducerHotwordsForModel(const 
   }
 
   TransducerHotwordsResult result;
-  auto checked = PrepareTransducerEntries(info, entries, &result);
+  auto checked = PrepareTransducerEntries(info, entries, result);
   if (!checked) {
     return vinput::UnexpectedError(std::move(checked).error());
   }

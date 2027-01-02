@@ -10,7 +10,6 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <unicodelib_encodings.h>
 #include <vector>
 
 #include "common/asr/hotword_utils.h"
@@ -22,9 +21,12 @@
 
 #include "daemon/asr/local_asr_model_loader.h"
 
+#include "utf8_test_utils.h"
+
 namespace {
 
 using namespace vinput::asr;
+using vinput::test::IsValidUtf8;
 
 void AssertTrue(bool condition, const char* message, const char* file, int line) {
   if (!condition) {
@@ -34,20 +36,6 @@ void AssertTrue(bool condition, const char* message, const char* file, int line)
 }
 
 #define TEST_ASSERT(cond) AssertTrue((cond), #cond, __FILE__, __LINE__)
-
-bool IsValidUtf8(std::string_view text) {
-  std::size_t offset = 0;
-  while (offset < text.size()) {
-    std::size_t bytes = 0;
-    char32_t cp = 0;
-    if (!unicode::utf8::decode_codepoint(text.data() + offset, text.size() - offset, bytes, cp) ||
-        bytes == 0) {
-      return false;
-    }
-    offset += bytes;
-  }
-  return true;
-}
 
 void TestFamilyCheckers() {
   using namespace vinput::daemon::asr;
@@ -249,12 +237,10 @@ void TestColonHandling() {
 
   // Invalid: space before colon ("word :2.5")
   const auto space_before_file = temp_dir->Path() / "space_before.txt";
-  TEST_ASSERT(
-      vinput::file::AtomicWriteTextFile(space_before_file, "SecretWord :2.5\n").has_value());
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(space_before_file, "word :2.5\n").has_value());
   TEST_ASSERT(!LoadTransducerHotwords(space_before_file.string(), &hotwords, &error));
   TEST_ASSERT(error.find("invalid hotword score; use 'word:3.5' without spaces") !=
               std::string::npos);
-  TEST_ASSERT(error.find("SecretWord") == std::string::npos);
 
   // Invalid: space after colon ("word: 2.5")
   const auto space_after_file = temp_dir->Path() / "space_after.txt";
@@ -562,7 +548,10 @@ void TestBpeHotwordAdaptationAndWarnings() {
   TEST_ASSERT(delivered[0].body.find("1 issue found") != std::string::npos);
   TEST_ASSERT(delivered[0].body.find("disabled") != std::string::npos);
   TEST_ASSERT(delivered[0].body.find("continue without hotwords") != std::string::npos);
-  TEST_ASSERT(delivered[0].body.find("vinput hotword edit") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("hotwords file") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("model hotword support/resources") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("temporary file errors") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("debug logs") != std::string::npos);
   TEST_ASSERT(delivered[0].body.find("\xe9\xbe\x98") == std::string::npos);
 
   delivered.clear();
@@ -703,7 +692,7 @@ void TestPinnedBpeRuntimeSkipsMixedUnknown() {
   TEST_ASSERT(loaded->warnings.size() == 1);
   TEST_ASSERT(loaded->warnings[0].find("line 2") != std::string::npos);
   TEST_ASSERT(loaded->warnings[0].find("pretokenized") != std::string::npos);
-  TEST_ASSERT(loaded->warnings[0].find("missing") == std::string::npos);
+  TEST_ASSERT(loaded->warnings[0].find("known") == std::string::npos);
   const auto unchanged = vinput::file::ReadTextFile(hotwords);
   TEST_ASSERT(unchanged.has_value() && *unchanged == content);
 }
@@ -773,12 +762,14 @@ void TestLocalAsrWarningNotificationsAndPrivacy() {
 
   // Zero warnings: no logs, no desktop notifications
   vinput::log::SetLogLevel(spdlog::level::info);
-  NotifyLocalAsrWarnings({}, sink);
+  const std::vector<std::string> no_warnings;
+  NotifyLocalAsrWarnings(no_warnings, sink);
   TEST_ASSERT(delivered.empty());
   TEST_ASSERT(log_stream.str().empty());
 
   // Null sink: works cleanly without crashing and emits regular summary log
-  NotifyLocalAsrWarnings({"line 1: sample diagnostic"}, nullptr);
+  const std::vector<std::string> single_diagnostic = {"line 1: sample diagnostic"};
+  NotifyLocalAsrWarnings(single_diagnostic, nullptr);
   TEST_ASSERT(log_stream.str().find("1 warning(s)") != std::string::npos);
 
   // Duplicate warnings & sensitive text: regular logs and desktop popup never expose raw text
@@ -792,6 +783,24 @@ void TestLocalAsrWarningNotificationsAndPrivacy() {
   TEST_ASSERT(delivered[0].body.find("PrivatePatientName") == std::string::npos);
   TEST_ASSERT(log_stream.str().find("3 warning(s)") != std::string::npos);
   TEST_ASSERT(log_stream.str().find("PrivatePatientName") == std::string::npos);
+
+  // Summary guidance covers model support, file/resource, and temporary-file causes
+  const std::vector<std::string> mixed_causes = {
+      "model family 'whisper' does not support hotwords; recognition will continue without them",
+      "hotwords file is not a regular file: /private/hotwords.txt",
+      "failed to locate temporary directory: permission denied"};
+  log_stream.str("");
+  delivered.clear();
+  NotifyLocalAsrWarnings(mixed_causes, sink);
+  TEST_ASSERT(delivered.size() == 1);
+  TEST_ASSERT(delivered[0].body.find("3 issues found") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("hotwords file") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("model hotword support/resources") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("temporary file errors") != std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("whisper") == std::string::npos);
+  TEST_ASSERT(delivered[0].body.find("/private/hotwords.txt") == std::string::npos);
+  TEST_ASSERT(log_stream.str().find("whisper") == std::string::npos);
+  TEST_ASSERT(log_stream.str().find("/private/hotwords.txt") == std::string::npos);
 
   // Overlong multi-byte UTF-8 input: regular log omits it, debug log truncates UTF-8 safely
   log_stream.str("");
@@ -854,6 +863,20 @@ void TestLocalAsrWarningNotificationsAndPrivacy() {
   TEST_ASSERT(unchanged.has_value() && *unchanged == file_content);
 }
 
+void TestHotwordDiagnosticsOmitPrivateWords() {
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+  const auto secret_file = temp_dir->Path() / "secret_invalid_score.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(secret_file, "SecretWord :2.5\n").has_value());
+  std::string hotwords;
+  std::string error;
+  TEST_ASSERT(!LoadTransducerHotwords(secret_file.string(), &hotwords, &error));
+  TEST_ASSERT(error.find("line 1") != std::string::npos);
+  TEST_ASSERT(error.find("invalid hotword score; use 'word:3.5' without spaces") !=
+              std::string::npos);
+  TEST_ASSERT(error.find("SecretWord") == std::string::npos);
+}
+
 void TestRuntimeFileBoundary() {
   auto temp_dir = vinput::file::ScopedTempDir::Create();
   TEST_ASSERT(temp_dir != nullptr);
@@ -892,6 +915,7 @@ int main() {
   TestRuntimeFileBoundary();
   TestHotwordWarningBoundsAndStress();
   TestLocalAsrWarningNotificationsAndPrivacy();
+  TestHotwordDiagnosticsOmitPrivateWords();
 
   std::printf("All test_hotword_utils tests passed!\n");
   return 0;

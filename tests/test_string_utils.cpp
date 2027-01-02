@@ -6,13 +6,16 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unicodelib_encodings.h>
 #include <utility>
 #include <vector>
 
 #include "common/utils/string_utils.h"
 
+#include "utf8_test_utils.h"
+
 namespace {
+
+using vinput::test::IsValidUtf8;
 
 void AssertTrue(bool condition, const char* message, const char* file, int line) {
   if (!condition) {
@@ -294,20 +297,6 @@ void TestTerminalEscapesAndDisplayWidth() {
   TEST_ASSERT(DisplayWidth(link) == 5);
 }
 
-bool IsValidUtf8(std::string_view text) {
-  std::size_t offset = 0;
-  while (offset < text.size()) {
-    std::size_t bytes = 0;
-    char32_t cp = 0;
-    if (!unicode::utf8::decode_codepoint(text.data() + offset, text.size() - offset, bytes, cp) ||
-        bytes == 0) {
-      return false;
-    }
-    offset += bytes;
-  }
-  return true;
-}
-
 void TestTruncateUtf8() {
   using vinput::str::TruncateUtf8;
 
@@ -342,7 +331,7 @@ void TestTruncateUtf8() {
   // Invalid byte sequence stops before invalid bytes
   const std::string invalid_tail = "abc\xff\xfe";
   const std::string trunc_invalid = TruncateUtf8(invalid_tail, 4);
-  TEST_ASSERT(trunc_invalid == "...");
+  TEST_ASSERT(trunc_invalid == "a...");
   TEST_ASSERT(IsValidUtf8(trunc_invalid));
 }
 

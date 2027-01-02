@@ -55,7 +55,8 @@ void NotifyLocalAsrWarnings(std::span<const std::string> warnings,
   const std::size_t total_count = std::max(total_warnings, warnings.size());
 
   VLOG_WARN("Local ASR hotwords disabled ({} warning(s)); recognition will continue without "
-            "hotwords. Check your hotwords file or enable debug logging for line details.",
+            "hotwords. Check hotwords file, model hotword support/resources, or temporary file "
+            "errors; enable debug logging for line details.",
             total_count);
 
   const std::size_t detail_limit = std::min(warnings.size(), kMaxLocalAsrLoggedWarnings);
@@ -75,11 +76,13 @@ void NotifyLocalAsrWarnings(std::span<const std::string> warnings,
   std::string body =
       (total_count == 1)
           ? std::string(_("Local ASR hotwords are disabled (1 issue found). Recognition will "
-                          "continue without hotwords. Check your hotwords file ('vinput hotword "
-                          "edit') and reload, or inspect daemon debug logs for line details."))
+                          "continue without hotwords. Check the hotwords file, model hotword "
+                          "support/resources, or temporary file errors; inspect daemon debug logs "
+                          "for details."))
           : fmt::sprintf(_("Local ASR hotwords are disabled (%zu issues found). Recognition will "
-                           "continue without hotwords. Check your hotwords file ('vinput hotword "
-                           "edit') and reload, or inspect daemon debug logs for line details."),
+                           "continue without hotwords. Check the hotwords file, model hotword "
+                           "support/resources, or temporary file errors; inspect daemon debug logs "
+                           "for details."),
                          total_count);
   body = vinput::str::TruncateUtf8(body, kMaxLocalAsrNotificationBytes);
   notification_sink(vinput::daemon::notify::MakeDaemonWarningNotification(std::move(body)));
