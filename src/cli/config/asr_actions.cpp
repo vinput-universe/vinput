@@ -968,6 +968,8 @@ void ReloadAfterHotwordEdit(Formatter& fmt) {
     if (!error.empty()) {
       fmt.PrintWarning(::fmt::sprintf(
           _("Hotwords file updated, but ASR backend reload was skipped: %s"), error));
+    } else {
+      fmt.PrintWarning(_("Hotwords file updated, but the ASR backend is not running."));
     }
     return;
   }
