@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <sys/eventfd.h>
+#include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
 #include <utility>
@@ -380,6 +381,17 @@ void TestReadTextFile() {
   auto r6 = ReadTextFile(missing_file);
   TEST_ASSERT(!r6.has_value());
   TEST_ASSERT(!r6.error().empty());
+
+  // 7. Non-regular files (FIFO and directory) must fail without blocking
+  const fs::path fifo_path = temp_dir->Path() / "stream.fifo";
+  TEST_ASSERT(::mkfifo(fifo_path.c_str(), 0600) == 0);
+  auto r_fifo = ReadTextFile(fifo_path, 16);
+  TEST_ASSERT(!r_fifo.has_value());
+  TEST_ASSERT(!r_fifo.error().empty());
+
+  auto r_dir = ReadTextFile(temp_dir->Path(), 16);
+  TEST_ASSERT(!r_dir.has_value());
+  TEST_ASSERT(!r_dir.error().empty());
 }
 
 void TestAtomicWriteTextFile() {

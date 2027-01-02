@@ -269,8 +269,8 @@ private:
   std::vector<RecognitionEvent> events_;
 };
 
-// Own metadata strings and hotword buffers; resource paths and the token
-// snapshot are borrowed from ModelInfo.
+// Own metadata strings and hotword buffers; resource paths are borrowed from
+// ModelInfo and the token snapshot is owned by the backend.
 struct StreamingRecognizerConfigContext {
   SherpaCommonConfigStrings common;
   std::string hotwords_buf;
@@ -288,14 +288,6 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   ctx.hotwords_buf = vinput::json::String(recognizer_cfg, "hotwords_buf");
   ApplyCommonSherpaConfig(info, ctx.common, config);
 
-  const auto& tokens_path = info.File("tokens");
-  if (!info.tokens_buf.empty()) {
-    config.model_config.tokens_buf = info.tokens_buf.c_str();
-    config.model_config.tokens_buf_size = static_cast<int32_t>(info.tokens_buf.size());
-  } else if (!tokens_path.empty()) {
-    // Upstream rejects a token file alongside tokens_buf, so keep them exclusive.
-    config.model_config.tokens = tokens_path.c_str();
-  }
   config.model_config.num_threads = ChooseNumThreads(model_cfg, asr_config.thread_num);
   config.enable_endpoint = JsonBool(recognizer_cfg, "enable_endpoint", true) ? 1 : 0;
   config.rule1_min_trailing_silence = JsonFloat(recognizer_cfg, "rule1_min_trailing_silence", 2.4F);
@@ -382,10 +374,11 @@ bool ConfigureModelFamily(const ModelInfo& info, SherpaOnnxOnlineRecognizerConfi
 
 class SherpaStreamingBackend : public AsrBackend {
 public:
-  SherpaStreamingBackend(ModelInfo model_info, AsrConfig asr_config, std::string provider_id,
+  SherpaStreamingBackend(LocalAsrModelContext context, std::string provider_id,
                          vinput::notify::NotificationSink notification_sink)
-      : model_info_(std::move(model_info)), asr_config_(std::move(asr_config)),
-        provider_id_(std::move(provider_id)), notification_sink_(std::move(notification_sink)) {}
+      : model_info_(std::move(context.info)), asr_config_(std::move(context.asr_config)),
+        tokens_buf_(std::move(context.tokens_buf)), provider_id_(std::move(provider_id)),
+        notification_sink_(std::move(notification_sink)) {}
 
   SherpaStreamingBackend(const SherpaStreamingBackend&) = delete;
   SherpaStreamingBackend& operator=(const SherpaStreamingBackend&) = delete;
@@ -450,7 +443,10 @@ private:
 
     SherpaOnnxOnlineRecognizerConfig config = {};
     ConfigureCommonSettings(model_info_, asr_config_, ctx, config);
-
+    if (!ApplyStreamingTokensConfig(tokens_buf_, config)) {
+      SetError(error, "streaming tokens snapshot is missing or exceeds limit");
+      return false;
+    }
     ConfigureHotwords(model_info_, asr_config_, ctx, config);
     ApplyHotwordWarningReset(model_info_, ctx.hotword_warnings, true, config);
 
@@ -503,8 +499,10 @@ private:
     VLOG_DEBUG("streaming recognizer warmup completed");
   }
 
+  // Declared before recognizer_ so borrowed paths and tokens_buf_ outlive it.
   ModelInfo model_info_;
   AsrConfig asr_config_;
+  std::string tokens_buf_;
   std::string provider_id_;
   vinput::notify::NotificationSink notification_sink_;
   std::mutex recognizer_mutex_;
@@ -523,8 +521,8 @@ CreateSherpaStreamingBackend(const LocalAsrProvider& provider, LocalAsrModelCont
   if (error != nullptr) {
     error->clear();
   }
-  return std::make_unique<SherpaStreamingBackend>(context.info, std::move(context.asr_config),
-                                                  provider.id, std::move(notification_sink));
+  return std::make_unique<SherpaStreamingBackend>(std::move(context), provider.id,
+                                                  std::move(notification_sink));
 }
 
 } // namespace vinput::daemon::asr

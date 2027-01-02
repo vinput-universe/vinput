@@ -1,7 +1,9 @@
 #include "common/asr/model_manager.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <fmt/printf.h>
 #include <fstream>
@@ -266,19 +268,44 @@ vinput::Expected<fs::file_status> InspectModelPath(const fs::path& path) {
   return status;
 }
 
-// Load streaming tokens once and check that a model/encoder file exists.
-vinput::Expected<void> LoadModelAssets(ModelInfo& info) {
+vinput::Expected<void> ValidateStreamingTokensFile(const std::string& path) {
+  if (path.empty()) {
+    return vinput::UnexpectedError("vinput-model.json missing required field: model.tokens");
+  }
+  auto file = vinput::file::RegularFileForRead::Open(path);
+  if (!file) {
+    const auto& open_error = file.error();
+    switch (open_error.kind) {
+    case vinput::file::RegularFileOpenError::Kind::OpenFailed:
+      if (open_error.error_number == ENOENT) {
+        return vinput::UnexpectedError("tokens file not found: " + path);
+      }
+      return vinput::UnexpectedError("failed to inspect tokens file '" + path +
+                                     "': " + std::strerror(open_error.error_number));
+    case vinput::file::RegularFileOpenError::Kind::InspectFailed:
+      return vinput::UnexpectedError("failed to inspect tokens file '" + path +
+                                     "': " + std::strerror(open_error.error_number));
+    case vinput::file::RegularFileOpenError::Kind::NotRegular:
+      return vinput::UnexpectedError("tokens path is not a regular file: " + path);
+    }
+    return vinput::UnexpectedError("failed to inspect tokens file '" + path + "'");
+  }
+  if (file->Size() == 0) {
+    return vinput::UnexpectedError("tokens file is empty: " + path);
+  }
+  if (file->Size() > vinput::asr::kMaxStreamingTokenFileBytes) {
+    return vinput::UnexpectedError("tokens file exceeds 256 MiB limit: " + path);
+  }
+  return {};
+}
+
+// Validate streaming token metadata without reading file contents, and check
+// that at least one model/encoder file exists.
+vinput::Expected<void> ValidateModelAssets(const ModelInfo& info) {
   if (info.backend == "sherpa-streaming") {
-    const auto& path = info.File("tokens");
-    constexpr std::size_t kMaxTokenFileBytes = 256ULL * 1024ULL * 1024ULL;
-    auto snapshot = vinput::file::ReadTextFile(path, kMaxTokenFileBytes + 1);
-    if (!snapshot || snapshot->size() > kMaxTokenFileBytes) {
-      return vinput::UnexpectedError("failed to read tokens file: " + path);
+    if (auto valid = ValidateStreamingTokensFile(info.File("tokens")); !valid) {
+      return valid;
     }
-    if (snapshot->empty()) {
-      return vinput::UnexpectedError("tokens file is empty: " + path);
-    }
-    info.tokens_buf = std::move(*snapshot);
   }
   constexpr std::string_view kAuxiliaryFiles[] = {
       "tokens",    "tokenizer", "bpe_vocab", "bpe_model",  "hotwords_file", "lm",
@@ -475,7 +502,7 @@ vinput::Expected<ModelInfo> ModelManager::Load(const std::string& model_id) cons
     return vinput::UnexpectedError(text_asset_key + " file not found: " + text_asset_path);
   }
 
-  const auto model_files = LoadModelAssets(*info_result);
+  const auto model_files = ValidateModelAssets(*info_result);
   if (!model_files) {
     return vinput::UnexpectedError(model_files.error());
   }

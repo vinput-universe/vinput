@@ -5,11 +5,13 @@
 #include <cstddef>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <fmt/printf.h>
 #include <span>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <system_error>
 #include <utility>
 
 #include "common/asr/model_manager.h"
@@ -20,6 +22,7 @@
 #include "common/registry/registry_i18n.h"
 #include "common/utils/debug_log.h"
 #include "common/utils/expected.h"
+#include "common/utils/file_utils.h"
 #include "common/utils/string_utils.h"
 #include "common/utils/unique_fd.h"
 
@@ -28,6 +31,35 @@
 namespace vinput::daemon::asr {
 
 namespace {
+
+vinput::Expected<std::string> ReadStreamingTokensSnapshot(const std::string& tokens_path) {
+  std::error_code ec;
+  const auto sz = std::filesystem::file_size(tokens_path, ec);
+  if (!ec && sz > vinput::asr::kMaxStreamingTokenFileBytes) {
+    return vinput::UnexpectedError("tokens file exceeds 256 MiB limit: " + tokens_path);
+  }
+  auto snapshot =
+      vinput::file::ReadTextFile(tokens_path, vinput::asr::kMaxStreamingTokenFileBytes + 1);
+  if (!snapshot) {
+    return vinput::UnexpectedError("failed to read tokens file: " + tokens_path);
+  }
+  if (snapshot->size() > vinput::asr::kMaxStreamingTokenFileBytes) {
+    return vinput::UnexpectedError("tokens file exceeds 256 MiB limit: " + tokens_path);
+  }
+  if (snapshot->empty()) {
+    return vinput::UnexpectedError("tokens file is empty: " + tokens_path);
+  }
+  return snapshot;
+}
+
+vinput::Unexpected<> FormatProviderCheckFailure(const LocalAsrProvider& provider,
+                                                const std::string& detail) {
+  std::string message = fmt::sprintf(_("Local ASR model check failed for provider '%s'."),
+                                     vinput::registry::LoadCachedTitle(provider.id));
+  message += "\n";
+  message += detail;
+  return vinput::UnexpectedError(std::move(message));
+}
 
 // Validates one required transducer role. The descriptor is opened once with
 // O_RDONLY|O_NONBLOCK|O_CLOEXEC and the same descriptor is fstat'd, so a path
@@ -99,11 +131,7 @@ vinput::Expected<LocalAsrModelContext> LoadLocalAsrModelContext(const CoreConfig
   const ModelManager model_mgr(CoreConfigView::ModelBaseDir().string());
   auto model_info = model_mgr.Load(provider.model);
   if (!model_info) {
-    std::string message = fmt::sprintf(_("Local ASR model check failed for provider '%s'."),
-                                       vinput::registry::LoadCachedTitle(provider.id));
-    message += "\n";
-    message += std::move(model_info).error();
-    return vinput::UnexpectedError(std::move(message));
+    return FormatProviderCheckFailure(provider, std::move(model_info).error());
   }
 
   if (const auto roles = CheckTransducerRoles(*model_info); !roles) {
@@ -115,6 +143,14 @@ vinput::Expected<LocalAsrModelContext> LoadLocalAsrModelContext(const CoreConfig
   }
 
   LocalAsrModelContext context;
+  if (model_info->backend == "sherpa-streaming") {
+    auto snapshot = ReadStreamingTokensSnapshot(model_info->File("tokens"));
+    if (!snapshot) {
+      return FormatProviderCheckFailure(provider, std::move(snapshot).error());
+    }
+    context.tokens_buf = std::move(*snapshot);
+  }
+
   context.asr_config.language = model_info->RuntimeLanguageHint();
   context.asr_config.hotwords_file = provider.hotwordsFile;
   context.info = std::move(*model_info);
