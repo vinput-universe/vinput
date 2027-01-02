@@ -6,8 +6,11 @@
 #include <glib.h>
 #include <ibus.h>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <stop_token>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/asr/recognition_result.h"
@@ -28,6 +31,28 @@ void Expect(bool condition, const char* message) {
   }
 }
 
+std::mutex g_snapshot_probe_mutex;
+std::function<vinput::pulse::AudioServerSnapshot(const std::stop_token&)> g_snapshot_probe;
+
+class ScopedSnapshotProbe {
+public:
+  explicit ScopedSnapshotProbe(
+      std::function<vinput::pulse::AudioServerSnapshot(const std::stop_token&)> probe) {
+    const std::scoped_lock lock(g_snapshot_probe_mutex);
+    g_snapshot_probe = std::move(probe);
+  }
+
+  ~ScopedSnapshotProbe() {
+    const std::scoped_lock lock(g_snapshot_probe_mutex);
+    g_snapshot_probe = {};
+  }
+
+  ScopedSnapshotProbe(const ScopedSnapshotProbe&) = delete;
+  ScopedSnapshotProbe& operator=(const ScopedSnapshotProbe&) = delete;
+  ScopedSnapshotProbe(ScopedSnapshotProbe&&) = delete;
+  ScopedSnapshotProbe& operator=(ScopedSnapshotProbe&&) = delete;
+};
+
 std::vector<vinput::pulse::DeviceInfo> SampleDevices() {
   return {
       {.name = "alsa_input.builtin", .description = "Built-in Microphone"},
@@ -46,19 +71,44 @@ void SaveSelectedDevice(const std::string& capture_device) {
   Expect(SaveCoreConfig(cfg), "Device config saves");
 }
 
+struct MainLoopDeleter {
+  void operator()(GMainLoop* loop) const noexcept {
+    if (loop != nullptr) {
+      g_main_loop_unref(loop);
+    }
+  }
+};
+
+using ScopedMainLoop = std::unique_ptr<GMainLoop, MainLoopDeleter>;
+
+struct ScopedGSource {
+  ScopedGSource() = default;
+  ~ScopedGSource() {
+    if (id != 0) {
+      g_source_remove(id);
+    }
+  }
+  ScopedGSource(const ScopedGSource&) = delete;
+  ScopedGSource& operator=(const ScopedGSource&) = delete;
+  ScopedGSource(ScopedGSource&&) = delete;
+  ScopedGSource& operator=(ScopedGSource&&) = delete;
+
+  guint id = 0;
+};
+
 struct LoopPumpState {
   GMainLoop* loop = nullptr;
   std::function<bool()> done;
   bool satisfied = false;
-  guint poll_source = 0;
-  guint deadline_source = 0;
+  ScopedGSource poll_source;
+  ScopedGSource deadline_source;
 };
 
 gboolean OnLoopPoll(gpointer arg) {
   auto* ctx = static_cast<LoopPumpState*>(arg);
   if (ctx->done()) {
     ctx->satisfied = true;
-    ctx->poll_source = 0;
+    ctx->poll_source.id = 0;
     g_main_loop_quit(ctx->loop);
     return G_SOURCE_REMOVE;
   }
@@ -67,7 +117,7 @@ gboolean OnLoopPoll(gpointer arg) {
 
 gboolean OnLoopDeadline(gpointer arg) {
   auto* ctx = static_cast<LoopPumpState*>(arg);
-  ctx->deadline_source = 0;
+  ctx->deadline_source.id = 0;
   g_main_loop_quit(ctx->loop);
   return G_SOURCE_REMOVE;
 }
@@ -76,20 +126,13 @@ bool PumpMainLoop(int timeout_ms, std::function<bool()> done) {
   if (done && done()) {
     return true;
   }
-  GMainLoop* loop = g_main_loop_new(nullptr, FALSE);
-  LoopPumpState ctx{.loop = loop, .done = std::move(done)};
+  const ScopedMainLoop loop(g_main_loop_new(nullptr, FALSE));
+  LoopPumpState ctx{.loop = loop.get(), .done = std::move(done)};
   if (ctx.done) {
-    ctx.poll_source = g_timeout_add(10, OnLoopPoll, &ctx);
+    ctx.poll_source.id = g_timeout_add(10, OnLoopPoll, &ctx);
   }
-  ctx.deadline_source = g_timeout_add(static_cast<guint>(timeout_ms), OnLoopDeadline, &ctx);
-  g_main_loop_run(loop);
-  if (ctx.poll_source != 0) {
-    g_source_remove(ctx.poll_source);
-  }
-  if (ctx.deadline_source != 0) {
-    g_source_remove(ctx.deadline_source);
-  }
-  g_main_loop_unref(loop);
+  ctx.deadline_source.id = g_timeout_add(static_cast<guint>(timeout_ms), OnLoopDeadline, &ctx);
+  g_main_loop_run(loop.get());
   return ctx.satisfied;
 }
 
@@ -100,8 +143,7 @@ void WaitMainLoopSentinel(int wait_ms) {
 void TestResultMenuCancelsDeviceQuery(IBusEngine* engine) {
   std::promise<void> release;
   std::shared_future<void> gate = release.get_future().share();
-  vinput::ibus::EngineState state;
-  state.palette.SetDeviceProbe([gate](const std::stop_token& stop) {
+  const ScopedSnapshotProbe probe([gate](const std::stop_token& stop) {
     while (!stop.stop_requested() &&
            gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
     }
@@ -112,6 +154,7 @@ void TestResultMenuCancelsDeviceQuery(IBusEngine* engine) {
     };
   });
 
+  vinput::ibus::EngineState state;
   vinput::ibus::OpenPaletteMenu(engine, &state);
   state.palette.SetQuery("/device");
   vinput::ibus::HandleMenuKeyEvent(engine, &state, IBUS_KEY_space, 0, FALSE);
@@ -149,8 +192,7 @@ void TestResultMenuCancelsDeviceQuery(IBusEngine* engine) {
 
 void TestAsyncCompletionAndFocus(IBusEngine* engine) {
   SaveSelectedDevice("alsa_input.usb");
-  vinput::ibus::EngineState state;
-  state.palette.SetDeviceProbe([](const std::stop_token&) {
+  const ScopedSnapshotProbe probe([](const std::stop_token&) {
     return vinput::pulse::AudioServerSnapshot{
         .sources = SampleDevices(),
         .connected = true,
@@ -158,6 +200,7 @@ void TestAsyncCompletionAndFocus(IBusEngine* engine) {
     };
   });
 
+  vinput::ibus::EngineState state;
   vinput::ibus::OpenPaletteMenu(engine, &state);
   state.palette.SetQuery("/device");
   vinput::ibus::HandleMenuKeyEvent(engine, &state, IBUS_KEY_space, 0, FALSE);
@@ -187,8 +230,7 @@ void TestFailureRetryOnReentry(IBusEngine* engine) {
   SaveSelectedDevice("alsa_input.usb");
   std::atomic<int> calls{0};
   std::atomic<bool> succeed{false};
-  vinput::ibus::EngineState state;
-  state.palette.SetDeviceProbe([&](const std::stop_token&) {
+  const ScopedSnapshotProbe probe([&](const std::stop_token&) {
     ++calls;
     return vinput::pulse::AudioServerSnapshot{
         .sources = SampleDevices(),
@@ -197,6 +239,7 @@ void TestFailureRetryOnReentry(IBusEngine* engine) {
     };
   });
 
+  vinput::ibus::EngineState state;
   vinput::ibus::OpenPaletteMenu(engine, &state);
   state.palette.SetQuery("/device");
   vinput::ibus::HandleMenuKeyEvent(engine, &state, IBUS_KEY_space, 0, FALSE);
@@ -234,8 +277,7 @@ void TestOrdinarySearchLateDeviceRefresh(IBusEngine* engine) {
   SaveSelectedDevice("alsa_input.usb");
   std::promise<void> release;
   std::shared_future<void> gate = release.get_future().share();
-  vinput::ibus::EngineState state;
-  state.palette.SetDeviceProbe([gate](const std::stop_token& stop) {
+  const ScopedSnapshotProbe probe([gate](const std::stop_token& stop) {
     while (!stop.stop_requested() &&
            gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
     }
@@ -246,6 +288,7 @@ void TestOrdinarySearchLateDeviceRefresh(IBusEngine* engine) {
     };
   });
 
+  vinput::ibus::EngineState state;
   vinput::ibus::OpenPaletteMenu(engine, &state);
   state.palette.SetQuery("/device");
   vinput::ibus::HandleMenuKeyEvent(engine, &state, IBUS_KEY_space, 0, FALSE);
@@ -276,6 +319,22 @@ void TestOrdinarySearchLateDeviceRefresh(IBusEngine* engine) {
 }
 
 } // namespace
+
+namespace vinput::pulse {
+
+AudioServerSnapshot QueryAudioServerSnapshot(int /*timeout_ms*/, const std::stop_token& stop) {
+  std::function<AudioServerSnapshot(const std::stop_token&)> probe;
+  {
+    const std::scoped_lock lock(g_snapshot_probe_mutex);
+    probe = g_snapshot_probe;
+  }
+  if (probe) {
+    return probe(stop);
+  }
+  return AudioServerSnapshot{};
+}
+
+} // namespace vinput::pulse
 
 int main() {
   const vinput::test::ScopedXdgSandbox xdg("vinput_949_ibus");

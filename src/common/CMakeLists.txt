@@ -81,7 +81,9 @@ if (VINPUT_BUILD_CORE
     OR VINPUT_BUILD_IBUS_FRONTEND
     OR BUILD_TESTING
 )
-  add_library(pulse_device STATIC audio/pulse_device.cpp audio/device_query.cpp)
+  add_library(
+    pulse_device STATIC audio/pulse_device.cpp audio/pulse_snapshot.cpp audio/device_query.cpp
+  )
 
   set_target_properties(
     pulse_device PROPERTIES POSITION_INDEPENDENT_CODE ON OUTPUT_NAME "vinput-pulse-device"

@@ -26,11 +26,9 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "common/asr/recognition_result.h"
-#include "common/audio/device_query.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 #include "common/frontend/palette_session.h"
@@ -98,9 +96,6 @@ public:
   }
   void finishFrontendSessionForTest(fcitx::InputContext* ic = nullptr) {
     finishFrontendSession(ic);
-  }
-  void setDeviceProbeForTest(vinput::pulse::DeviceQuery::ProbeFn probe) {
-    palette_session_.SetDeviceProbe(std::move(probe));
   }
 
 private:

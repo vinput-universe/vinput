@@ -79,7 +79,6 @@ public:
   int ReloadPreservingFocus(const std::vector<vinput::dbus::ClientStatus>* cached_statuses,
                             int focused_index = -1);
   void SetQuery(std::string query);
-  void SetDeviceProbe(vinput::pulse::DeviceQuery::ProbeFn probe);
   bool StartDeviceQueryIfNeeded();
   [[nodiscard]] DevicePollResult PollDeviceQuery(int focused_index = -1);
   void CancelDeviceQuery();

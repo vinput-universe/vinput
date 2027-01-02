@@ -477,13 +477,6 @@ void PaletteSession::SetQuery(std::string query) {
   RefreshFilter();
 }
 
-void PaletteSession::SetDeviceProbe(vinput::pulse::DeviceQuery::ProbeFn probe) {
-  if (device_query_phase_ == DeviceQueryPhase::Running) {
-    device_query_phase_ = DeviceQueryPhase::Idle;
-  }
-  device_query_.SetProbe(std::move(probe));
-}
-
 bool PaletteSession::IsDeviceQuery() const {
   const ParsedQuery parsed = ParseQuery(query_);
   return parsed.command != nullptr && parsed.command->target == PaletteKind::Device;

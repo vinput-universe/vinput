@@ -2,12 +2,15 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -437,6 +440,28 @@ DevicePollResult WaitForDevicePoll(PaletteSession& session, int focused_index = 
   return {};
 }
 
+std::mutex g_snapshot_probe_mutex;
+std::function<vinput::pulse::AudioServerSnapshot(const std::stop_token&)> g_snapshot_probe;
+
+class ScopedSnapshotProbe {
+public:
+  explicit ScopedSnapshotProbe(
+      std::function<vinput::pulse::AudioServerSnapshot(const std::stop_token&)> probe) {
+    const std::scoped_lock lock(g_snapshot_probe_mutex);
+    g_snapshot_probe = std::move(probe);
+  }
+
+  ~ScopedSnapshotProbe() {
+    const std::scoped_lock lock(g_snapshot_probe_mutex);
+    g_snapshot_probe = {};
+  }
+
+  ScopedSnapshotProbe(const ScopedSnapshotProbe&) = delete;
+  ScopedSnapshotProbe& operator=(const ScopedSnapshotProbe&) = delete;
+  ScopedSnapshotProbe(ScopedSnapshotProbe&&) = delete;
+  ScopedSnapshotProbe& operator=(ScopedSnapshotProbe&&) = delete;
+};
+
 void TestPaletteDeviceQueryLifecycle() {
   const vinput::test::ScopedXdgSandbox xdg_guard("vinput_test_frontend_lifecycle");
   CoreConfig cfg = DefaultConfigForDeviceTest();
@@ -446,96 +471,102 @@ void TestPaletteDeviceQueryLifecycle() {
   std::atomic<bool> probe_succeeds{false};
 
   PaletteSession session;
-  session.SetDeviceProbe([&](const std::stop_token&) {
-    ++probe_calls;
-    if (!probe_succeeds.load()) {
+  {
+    const ScopedSnapshotProbe probe([&](const std::stop_token&) {
+      ++probe_calls;
+      if (!probe_succeeds.load()) {
+        return vinput::pulse::AudioServerSnapshot{
+            .sources = SampleDevices(),
+            .connected = false,
+            .sources_complete = false,
+        };
+      }
       return vinput::pulse::AudioServerSnapshot{
           .sources = SampleDevices(),
-          .connected = false,
-          .sources_complete = false,
+          .connected = true,
+          .sources_complete = true,
       };
-    }
-    return vinput::pulse::AudioServerSnapshot{
-        .sources = SampleDevices(),
-        .connected = true,
-        .sources_complete = true,
-    };
-  });
+    });
 
-  session.ReloadFromConfig(cfg, nullptr);
-  session.SetQuery("/device ");
-  Expect(session.StartDeviceQueryIfNeeded(), "Entering /device starts async probe");
-  const auto failed = WaitForDevicePoll(session, 1);
-  Expect(failed.status == DeviceQueryStatus::CompletedNoRedraw,
-         "Failed probe stops polling without forcing a redraw");
-  Expect(!session.HasDeviceSnapshot() && session.VisibleCount() == 2,
-         "Failed probe retains default and configured items without offline mark");
-  Expect(probe_calls.load() == 1, "Initial probe ran once");
+    session.ReloadFromConfig(cfg, nullptr);
+    session.SetQuery("/device ");
+    Expect(session.StartDeviceQueryIfNeeded(), "Entering /device starts async probe");
+    const auto failed = WaitForDevicePoll(session, 1);
+    Expect(failed.status == DeviceQueryStatus::CompletedNoRedraw,
+           "Failed probe stops polling without forcing a redraw");
+    Expect(!session.HasDeviceSnapshot() && session.VisibleCount() == 2,
+           "Failed probe retains default and configured items without offline mark");
+    Expect(probe_calls.load() == 1, "Initial probe ran once");
 
-  session.SetQuery("/d usb");
-  Expect(!session.StartDeviceQueryIfNeeded(), "Filter edits do not retry failed probe");
-  session.ReloadFromConfig(cfg, nullptr);
-  Expect(!session.StartDeviceQueryIfNeeded(), "Status reload does not retry failed probe");
-  Expect(probe_calls.load() == 1, "Failed probe never loops on redraw or reload");
+    session.SetQuery("/d usb");
+    Expect(!session.StartDeviceQueryIfNeeded(), "Filter edits do not retry failed probe");
+    session.ReloadFromConfig(cfg, nullptr);
+    Expect(!session.StartDeviceQueryIfNeeded(), "Status reload does not retry failed probe");
+    Expect(probe_calls.load() == 1, "Failed probe never loops on redraw or reload");
 
-  session.SetQuery("/scene ");
-  probe_succeeds.store(true);
-  session.SetQuery("/device ");
-  Expect(session.StartDeviceQueryIfNeeded(), "Re-entering /device retries after failure");
-  const auto refreshed = WaitForDevicePoll(session, 1);
-  Expect(refreshed.status == DeviceQueryStatus::CompletedRefresh && refreshed.focus_index == 2,
-         "Successful retry restores focused device identity across reordered items");
-  Expect(session.HasDeviceSnapshot() && session.VisibleCount() == 3,
-         "Completed retry retains full device snapshot");
-  Expect(probe_calls.load() == 2, "Retry ran once upon re-entry");
-
-  session.Clear();
+    session.SetQuery("/scene ");
+    probe_succeeds.store(true);
+    session.SetQuery("/device ");
+    Expect(session.StartDeviceQueryIfNeeded(), "Re-entering /device retries after failure");
+    const auto refreshed = WaitForDevicePoll(session, 1);
+    Expect(refreshed.status == DeviceQueryStatus::CompletedRefresh && refreshed.focus_index == 2,
+           "Successful retry restores focused device identity across reordered items");
+    Expect(session.HasDeviceSnapshot() && session.VisibleCount() == 3,
+           "Completed retry retains full device snapshot");
+    Expect(probe_calls.load() == 2, "Retry ran once upon re-entry");
+    session.Clear();
+  }
   Expect(!session.HasDeviceSnapshot() && !session.IsDeviceQuery(),
          "Clear resets query and cached snapshot");
 
   std::promise<void> release_probe;
   std::shared_future<void> gate = release_probe.get_future().share();
-  session.SetDeviceProbe([gate](const std::stop_token& stop) {
-    while (!stop.stop_requested() && gate.wait_for(milliseconds(5)) != std::future_status::ready) {
-    }
-    return vinput::pulse::AudioServerSnapshot{
-        .sources = SampleDevices(),
-        .connected = !stop.stop_requested(),
-        .sources_complete = !stop.stop_requested(),
-    };
-  });
-  session.ReloadFromConfig(cfg, nullptr);
-  session.SetQuery("/d");
-  Expect(session.StartDeviceQueryIfNeeded(), "Typing /d starts async probe");
-  session.SetQuery("/scene ");
-  release_probe.set_value();
-  const auto bg_done = WaitForDevicePoll(session, 0);
-  Expect(bg_done.status == DeviceQueryStatus::CompletedNoRedraw,
-         "In-flight probe finishing in another submenu caches without redrawing it");
-  session.SetQuery("/device ");
-  Expect(!session.StartDeviceQueryIfNeeded(),
-         "Returning to /device uses cached snapshot without re-querying");
-  Expect(session.HasDeviceSnapshot() && session.VisibleCount() == 3,
-         "Cached snapshot from submenu switch is immediately visible");
+  {
+    const ScopedSnapshotProbe probe([gate](const std::stop_token& stop) {
+      while (!stop.stop_requested() &&
+             gate.wait_for(milliseconds(5)) != std::future_status::ready) {
+      }
+      return vinput::pulse::AudioServerSnapshot{
+          .sources = SampleDevices(),
+          .connected = !stop.stop_requested(),
+          .sources_complete = !stop.stop_requested(),
+      };
+    });
+    session.ReloadFromConfig(cfg, nullptr);
+    session.SetQuery("/d");
+    Expect(session.StartDeviceQueryIfNeeded(), "Typing /d starts async probe");
+    session.SetQuery("/scene ");
+    release_probe.set_value();
+    const auto bg_done = WaitForDevicePoll(session, 0);
+    Expect(bg_done.status == DeviceQueryStatus::CompletedNoRedraw,
+           "In-flight probe finishing in another submenu caches without redrawing it");
+    session.SetQuery("/device ");
+    Expect(!session.StartDeviceQueryIfNeeded(),
+           "Returning to /device uses cached snapshot without re-querying");
+    Expect(session.HasDeviceSnapshot() && session.VisibleCount() == 3,
+           "Cached snapshot from submenu switch is immediately visible");
+    session.Clear();
+  }
 
-  session.Clear();
   std::promise<void> never_released;
   std::shared_future<void> cancel_gate = never_released.get_future().share();
   std::atomic<bool> saw_stop{false};
-  session.SetDeviceProbe([cancel_gate, &saw_stop](const std::stop_token& stop) {
-    while (!stop.stop_requested() &&
-           cancel_gate.wait_for(milliseconds(5)) != std::future_status::ready) {
-    }
-    saw_stop.store(stop.stop_requested());
-    return vinput::pulse::AudioServerSnapshot{};
-  });
-  session.ReloadFromConfig(cfg, nullptr);
-  session.SetQuery("/device ");
-  Expect(session.StartDeviceQueryIfNeeded(), "Probe starts before cancellation");
-  session.CancelDeviceQuery();
-  Expect(saw_stop.load(), "CancelDeviceQuery requests stop and joins worker");
-  Expect(session.StartDeviceQueryIfNeeded(), "Canceled query can be restarted cleanly");
-  session.CancelDeviceQuery();
+  {
+    const ScopedSnapshotProbe probe([cancel_gate, &saw_stop](const std::stop_token& stop) {
+      while (!stop.stop_requested() &&
+             cancel_gate.wait_for(milliseconds(5)) != std::future_status::ready) {
+      }
+      saw_stop.store(stop.stop_requested());
+      return vinput::pulse::AudioServerSnapshot{};
+    });
+    session.ReloadFromConfig(cfg, nullptr);
+    session.SetQuery("/device ");
+    Expect(session.StartDeviceQueryIfNeeded(), "Probe starts before cancellation");
+    session.CancelDeviceQuery();
+    Expect(saw_stop.load(), "CancelDeviceQuery requests stop and joins worker");
+    Expect(session.StartDeviceQueryIfNeeded(), "Canceled query can be restarted cleanly");
+    session.CancelDeviceQuery();
+  }
 }
 
 void TestPaletteFocusStrategy() {
@@ -590,69 +621,91 @@ void TestOrdinarySearchLateDeviceRefresh() {
   std::promise<void> release_probe;
   std::shared_future<void> gate = release_probe.get_future().share();
   PaletteSession session;
-  session.SetDeviceProbe([gate](const std::stop_token& stop) {
-    while (!stop.stop_requested() && gate.wait_for(milliseconds(5)) != std::future_status::ready) {
-    }
-    return vinput::pulse::AudioServerSnapshot{
-        .sources = SampleDevices(),
-        .connected = true,
-        .sources_complete = true,
-    };
-  });
+  {
+    const ScopedSnapshotProbe probe([gate](const std::stop_token& stop) {
+      while (!stop.stop_requested() &&
+             gate.wait_for(milliseconds(5)) != std::future_status::ready) {
+      }
+      return vinput::pulse::AudioServerSnapshot{
+          .sources = SampleDevices(),
+          .connected = true,
+          .sources_complete = true,
+      };
+    });
 
-  session.ReloadFromConfig(cfg, nullptr);
-  session.SetQuery("/d");
-  Expect(session.StartDeviceQueryIfNeeded(), "Entering /d starts probe");
+    session.ReloadFromConfig(cfg, nullptr);
+    session.SetQuery("/d");
+    Expect(session.StartDeviceQueryIfNeeded(), "Entering /d starts probe");
 
-  session.SetQuery("alsa_input");
-  Expect(session.VisibleCount() == 2,
-         "Ordinary search before snapshot lists scene and configured device");
-  Expect(session.VisibleItem(0)->kind == PaletteKind::Scene &&
-             session.VisibleItem(1)->id == "alsa_input.usb",
-         "Ordinary search initially places USB mic at index 1");
+    session.SetQuery("alsa_input");
+    Expect(session.VisibleCount() == 2,
+           "Ordinary search before snapshot lists scene and configured device");
+    Expect(session.VisibleItem(0)->kind == PaletteKind::Scene &&
+               session.VisibleItem(1)->id == "alsa_input.usb",
+           "Ordinary search initially places USB mic at index 1");
 
-  release_probe.set_value();
-  const auto poll = WaitForDevicePoll(session, 1);
-  Expect(poll.status == DeviceQueryStatus::CompletedRefresh && poll.focus_index == 2,
-         "Late device snapshot during matching ordinary search requests redraw with preserved "
-         "(kind, id) focus");
-  Expect(session.VisibleCount() == 3 && session.VisibleItem(1)->id == "alsa_input.builtin" &&
-             session.VisibleItem(2)->id == "alsa_input.usb",
-         "Refreshed ordinary search inserts built-in mic before USB mic");
-  Expect(std::holds_alternative<PaletteDone>(session.ExecuteVisible(1, PaletteBackendOps{})),
-         "Digit selection after redraw chooses the item shown at index 1");
-  Expect(LoadCoreConfig().global.captureDevice == "alsa_input.builtin",
-         "Ordinary search selection persists the displayed built-in device");
+    release_probe.set_value();
+    const auto poll = WaitForDevicePoll(session, 1);
+    Expect(poll.status == DeviceQueryStatus::CompletedRefresh && poll.focus_index == 2,
+           "Late device snapshot during matching ordinary search requests redraw with preserved "
+           "(kind, id) focus");
+    Expect(session.VisibleCount() == 3 && session.VisibleItem(1)->id == "alsa_input.builtin" &&
+               session.VisibleItem(2)->id == "alsa_input.usb",
+           "Refreshed ordinary search inserts built-in mic before USB mic");
+    Expect(std::holds_alternative<PaletteDone>(session.ExecuteVisible(1, PaletteBackendOps{})),
+           "Digit selection after redraw chooses the item shown at index 1");
+    Expect(LoadCoreConfig().global.captureDevice == "alsa_input.builtin",
+           "Ordinary search selection persists the displayed built-in device");
+    session.Clear();
+  }
 
-  session.Clear();
   std::promise<void> zero_match_release;
   std::shared_future<void> zero_gate = zero_match_release.get_future().share();
-  session.SetDeviceProbe([zero_gate](const std::stop_token& stop) {
-    while (!stop.stop_requested() &&
-           zero_gate.wait_for(milliseconds(5)) != std::future_status::ready) {
-    }
-    return vinput::pulse::AudioServerSnapshot{
-        .sources = SampleDevices(),
-        .connected = true,
-        .sources_complete = true,
-    };
-  });
-  session.ReloadFromConfig(cfg, nullptr);
-  session.SetQuery("/d");
-  Expect(session.StartDeviceQueryIfNeeded(), "Entering /d starts second probe");
-  session.SetQuery("built");
-  Expect(session.VisibleCount() == 0, "Ordinary search for built-in has 0 items before snapshot");
-  zero_match_release.set_value();
-  const auto zero_poll = WaitForDevicePoll(session, -1);
-  Expect(zero_poll.status == DeviceQueryStatus::CompletedRefresh && zero_poll.focus_index == 0,
-         "Late device snapshot expanding empty ordinary search requests redraw at index 0");
-  Expect(session.VisibleCount() == 1 && session.VisibleItem(0)->id == "alsa_input.builtin",
-         "Ordinary search exposes newly discovered built-in mic");
-  Expect(std::holds_alternative<PaletteDone>(session.ExecuteVisible(0, PaletteBackendOps{})),
-         "Selecting newly discovered device from ordinary search succeeds");
+  {
+    const ScopedSnapshotProbe probe([zero_gate](const std::stop_token& stop) {
+      while (!stop.stop_requested() &&
+             zero_gate.wait_for(milliseconds(5)) != std::future_status::ready) {
+      }
+      return vinput::pulse::AudioServerSnapshot{
+          .sources = SampleDevices(),
+          .connected = true,
+          .sources_complete = true,
+      };
+    });
+    session.ReloadFromConfig(cfg, nullptr);
+    session.SetQuery("/d");
+    Expect(session.StartDeviceQueryIfNeeded(), "Entering /d starts second probe");
+    session.SetQuery("built");
+    Expect(session.VisibleCount() == 0, "Ordinary search for built-in has 0 items before snapshot");
+    zero_match_release.set_value();
+    const auto zero_poll = WaitForDevicePoll(session, -1);
+    Expect(zero_poll.status == DeviceQueryStatus::CompletedRefresh && zero_poll.focus_index == 0,
+           "Late device snapshot expanding empty ordinary search requests redraw at index 0");
+    Expect(session.VisibleCount() == 1 && session.VisibleItem(0)->id == "alsa_input.builtin",
+           "Ordinary search exposes newly discovered built-in mic");
+    Expect(std::holds_alternative<PaletteDone>(session.ExecuteVisible(0, PaletteBackendOps{})),
+           "Selecting newly discovered device from ordinary search succeeds");
+    session.Clear();
+  }
 }
 
 } // namespace
+
+namespace vinput::pulse {
+
+AudioServerSnapshot QueryAudioServerSnapshot(int /*timeout_ms*/, const std::stop_token& stop) {
+  std::function<AudioServerSnapshot(const std::stop_token&)> probe;
+  {
+    const std::scoped_lock lock(g_snapshot_probe_mutex);
+    probe = g_snapshot_probe;
+  }
+  if (probe) {
+    return probe(stop);
+  }
+  return AudioServerSnapshot{};
+}
+
+} // namespace vinput::pulse
 
 int main() {
   TestTapHold();
