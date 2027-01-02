@@ -287,8 +287,12 @@ void TestPaletteDeviceListing() {
   Expect(session.IsDeviceQuery(), "Entering /device requests a device snapshot");
   Expect(!session.HasDeviceSnapshot(), "Entering /device never blocks on introspection");
   Expect(session.VisibleCount() == 2, "Default and configured device are usable before snapshot");
-  const int usb_focus =
-      session.UpdateDevices({.sources = SampleDevices(), .sources_complete = true}, 1);
+  const int usb_focus = session.UpdateDevices({.default_source_name = {},
+                                               .default_sink_name = {},
+                                               .sources = SampleDevices(),
+                                               .connected = false,
+                                               .sources_complete = true},
+                                              1);
   Expect(usb_focus == 2 && session.VisibleItem(usb_focus)->id == "alsa_input.usb",
          "Snapshot update preserves device focus by ID, not the old index");
   Expect(session.HasDeviceSnapshot(), "Completed device snapshot is retained");
@@ -303,7 +307,12 @@ void TestPaletteDeviceListing() {
   Expect(session.FindVisibleIndex(PaletteKind::Device, "alsa_output.speakers.monitor") == -1,
          "Sink monitor sources are hidden");
   Expect(session.ActiveVisibleIndex() == 2, "Configured microphone is marked active");
-  Expect(session.UpdateDevices({.sources = SampleDevices(), .sources_complete = true}, 0) == 0,
+  Expect(session.UpdateDevices({.default_source_name = {},
+                                .default_sink_name = {},
+                                .sources = SampleDevices(),
+                                .connected = false,
+                                .sources_complete = true},
+                               0) == 0,
          "Updating devices preserves an explicitly focused system-default item");
 
   session.SetQuery("/d usb");
@@ -335,7 +344,11 @@ void TestPaletteDeviceListing() {
   default_cfg.global.captureDevice.clear();
   empty_session.ReloadFromConfig(default_cfg, nullptr);
   empty_session.SetQuery("/device ");
-  empty_session.UpdateDevices({.sources_complete = true});
+  empty_session.UpdateDevices({.default_source_name = {},
+                               .default_sink_name = {},
+                               .sources = {},
+                               .connected = false,
+                               .sources_complete = true});
   Expect(empty_session.VisibleCount() == 1 && empty_session.HasDeviceSnapshot(),
          "A successful empty source list still lists system default");
   Expect(empty_session.VisibleItem(0)->id == "default" && empty_session.VisibleItem(0)->active,
@@ -343,13 +356,21 @@ void TestPaletteDeviceListing() {
   PaletteSession failed_session;
   failed_session.ReloadFromConfig(cfg, nullptr);
   failed_session.SetQuery("/device ");
-  failed_session.UpdateDevices({.sources = SampleDevices()});
+  failed_session.UpdateDevices({.default_source_name = {},
+                                .default_sink_name = {},
+                                .sources = SampleDevices(),
+                                .connected = false,
+                                .sources_complete = false});
   Expect(!failed_session.HasDeviceSnapshot() && failed_session.VisibleCount() == 2,
          "Partial or failed source lists preserve default and configured device");
   Expect(failed_session.VisibleItem(1)->comment.find("offline") == std::string::npos &&
              failed_session.VisibleItem(1)->comment.find("离线") == std::string::npos,
          "Unavailable service cannot establish that the selected device is offline");
-  failed_session.UpdateDevices({.sources_complete = true});
+  failed_session.UpdateDevices({.default_source_name = {},
+                                .default_sink_name = {},
+                                .sources = {},
+                                .connected = false,
+                                .sources_complete = true});
   Expect(failed_session.HasDeviceSnapshot() && failed_session.VisibleCount() == 2,
          "Successful empty source list establishes absence of configured device");
   Expect(failed_session.VisibleItem(1)->comment.find("offline") != std::string::npos ||
@@ -367,7 +388,11 @@ void TestPaletteDeviceTargetNormalization() {
   cfg.global.captureDevice = "  alsa_input.usb  ";
   session.ReloadFromConfig(cfg, nullptr);
   session.SetQuery("/device ");
-  session.UpdateDevices({.sources = SampleDevices(), .sources_complete = true});
+  session.UpdateDevices({.default_source_name = {},
+                         .default_sink_name = {},
+                         .sources = SampleDevices(),
+                         .connected = false,
+                         .sources_complete = true});
   Expect(session.VisibleCount() == 3 && session.ActiveVisibleIndex() == 2,
          "Padded configured microphone matches the actual recording target");
   Expect(session.VisibleItem(2)->id == "alsa_input.usb" && session.VisibleItem(2)->active,
@@ -391,7 +416,11 @@ void TestPaletteDeviceSelection() {
   PaletteSession session;
   session.ReloadFromConfig(cfg, nullptr);
   session.SetQuery("/device ");
-  session.UpdateDevices({.sources = SampleDevices(), .sources_complete = true});
+  session.UpdateDevices({.default_source_name = {},
+                         .default_sink_name = {},
+                         .sources = SampleDevices(),
+                         .connected = false,
+                         .sources_complete = true});
   const int builtin_index = session.FindVisibleIndex(PaletteKind::Device, "alsa_input.builtin");
   Expect(builtin_index >= 0, "Built-in microphone must be selectable");
   cfg.preview.maxWidth = 73;
@@ -454,12 +483,16 @@ void TestPaletteDeviceQueryLifecycle() {
       ++probe_calls;
       if (!probe_succeeds.load()) {
         return vinput::pulse::AudioServerSnapshot{
+            .default_source_name = {},
+            .default_sink_name = {},
             .sources = SampleDevices(),
             .connected = false,
             .sources_complete = false,
         };
       }
       return vinput::pulse::AudioServerSnapshot{
+          .default_source_name = {},
+          .default_sink_name = {},
           .sources = SampleDevices(),
           .connected = true,
           .sources_complete = true,
@@ -505,6 +538,8 @@ void TestPaletteDeviceQueryLifecycle() {
              gate.wait_for(milliseconds(5)) != std::future_status::ready) {
       }
       return vinput::pulse::AudioServerSnapshot{
+          .default_source_name = {},
+          .default_sink_name = {},
           .sources = SampleDevices(),
           .connected = !stop.stop_requested(),
           .sources_complete = !stop.stop_requested(),
@@ -551,7 +586,9 @@ void TestPaletteFocusStrategy() {
   const vinput::test::ScopedXdgSandbox xdg_guard("vinput_test_frontend_focus");
   CoreConfig cfg = DefaultConfigForDeviceTest();
   cfg.global.captureDevice = "alsa_input.usb";
-  cfg.triggers = {ClientSpec{.id = "trigger.a"}, ClientSpec{.id = "trigger.b"}};
+  cfg.triggers = {
+      ClientSpec{.id = "trigger.a", .command = {}, .args = {}, .env = {}, .autoStart = false},
+      ClientSpec{.id = "trigger.b", .command = {}, .args = {}, .env = {}, .autoStart = false}};
   Expect(SaveCoreConfig(cfg), "Save config for focus test");
 
   PaletteSession session;
@@ -564,12 +601,15 @@ void TestPaletteFocusStrategy() {
   Expect(session.ReloadPreservingFocus(&first_statuses, 1) == 1,
          "ReloadPreservingFocus keeps focused process by identity");
 
-  cfg.triggers = {ClientSpec{.id = "trigger.b"}, ClientSpec{.id = "trigger.a"}};
+  cfg.triggers = {
+      ClientSpec{.id = "trigger.b", .command = {}, .args = {}, .env = {}, .autoStart = false},
+      ClientSpec{.id = "trigger.a", .command = {}, .args = {}, .env = {}, .autoStart = false}};
   Expect(SaveCoreConfig(cfg), "Save reordered triggers");
   Expect(session.ReloadPreservingFocus(&first_statuses, 1) == 0,
          "ReloadPreservingFocus tracks moved item across reload");
 
-  cfg.triggers = {ClientSpec{.id = "trigger.a"}};
+  cfg.triggers = {
+      ClientSpec{.id = "trigger.a", .command = {}, .args = {}, .env = {}, .autoStart = false}};
   Expect(SaveCoreConfig(cfg), "Save config without previously focused trigger");
   Expect(session.ReloadPreservingFocus(&first_statuses, 0) == 0,
          "Missing focused item falls back to active item");
@@ -582,8 +622,12 @@ void TestPaletteFocusStrategy() {
   cfg.global.captureDevice = "alsa_input.usb";
   session.ReloadFromConfig(cfg, nullptr);
   session.SetQuery("/device ");
-  const int fallback_active =
-      session.UpdateDevices({.sources = SampleDevices(), .sources_complete = true}, 99);
+  const int fallback_active = session.UpdateDevices({.default_source_name = {},
+                                                     .default_sink_name = {},
+                                                     .sources = SampleDevices(),
+                                                     .connected = false,
+                                                     .sources_complete = true},
+                                                    99);
   Expect(fallback_active == 2,
          "Out-of-range focus falls back to active device on snapshot refresh");
 }
@@ -593,7 +637,17 @@ void TestOrdinarySearchLateDeviceRefresh() {
   CoreConfig cfg = DefaultConfigForDeviceTest();
   cfg.global.captureDevice = "alsa_input.usb";
   cfg.scenes.definitions.push_back(
-      vinput::scene::Definition{.id = "alsa_input_scene", .label = "Alsa Input Scene"});
+      vinput::scene::Definition{.id = "alsa_input_scene",
+                                .label = "Alsa Input Scene",
+                                .prompt = {},
+                                .provider_id = {},
+                                .model = {},
+                                .llm_max_candidates = vinput::scene::kDefaultLlmMaxCandidates,
+                                .timeout_ms = vinput::scene::kDefaultTimeoutMs,
+                                .context_lines = vinput::scene::kDefaultContextLines,
+                                .raw_cand = true,
+                                .raw_prev = true,
+                                .builtin = false});
   Expect(SaveCoreConfig(cfg), "Save config for ordinary search test");
 
   std::promise<void> release_probe;
@@ -605,6 +659,8 @@ void TestOrdinarySearchLateDeviceRefresh() {
              gate.wait_for(milliseconds(5)) != std::future_status::ready) {
       }
       return vinput::pulse::AudioServerSnapshot{
+          .default_source_name = {},
+          .default_sink_name = {},
           .sources = SampleDevices(),
           .connected = true,
           .sources_complete = true,
@@ -645,6 +701,8 @@ void TestOrdinarySearchLateDeviceRefresh() {
              zero_gate.wait_for(milliseconds(5)) != std::future_status::ready) {
       }
       return vinput::pulse::AudioServerSnapshot{
+          .default_source_name = {},
+          .default_sink_name = {},
           .sources = SampleDevices(),
           .connected = true,
           .sources_complete = true,

@@ -11,10 +11,9 @@
 #include "common/utils/expected.h"
 
 struct ModelInfo {
-  std::string backend;    // e.g. "sherpa-offline", "sherpa-streaming"
-  std::string runtime;    // "online" or "offline"
-  std::string family;     // sherpa-onnx C API family
-  std::string model_type; // compatibility alias for family
+  std::string backend; // e.g. "sherpa-offline", "sherpa-streaming"
+  std::string runtime; // "online" or "offline"
+  std::string family;  // sherpa-onnx C API family
   std::string language = "auto";
   bool supports_hotwords = false;
   bool supports_token_timestamps = false;

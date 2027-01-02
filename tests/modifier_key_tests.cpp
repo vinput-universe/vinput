@@ -930,6 +930,8 @@ struct AsyncDeviceLoopContext {
              gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
       }
       return vinput::pulse::AudioServerSnapshot{
+          .default_source_name = {},
+          .default_sink_name = {},
           .sources = LoopSampleDevices(),
           .connected = true,
           .sources_complete = true,
@@ -950,6 +952,8 @@ struct AsyncDeviceLoopContext {
     ReplaceProbe([this](const std::stop_token&) {
       ++calls;
       return vinput::pulse::AudioServerSnapshot{
+          .default_source_name = {},
+          .default_sink_name = {},
           .sources = LoopSampleDevices(),
           .connected = succeed.load(),
           .sources_complete = succeed.load(),
@@ -967,6 +971,8 @@ struct AsyncDeviceLoopContext {
              gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
       }
       return vinput::pulse::AudioServerSnapshot{
+          .default_source_name = {},
+          .default_sink_name = {},
           .sources = LoopSampleDevices(),
           .connected = true,
           .sources_complete = true,
@@ -991,6 +997,8 @@ struct AsyncDeviceLoopContext {
              gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
       }
       return vinput::pulse::AudioServerSnapshot{
+          .default_source_name = {},
+          .default_sink_name = {},
           .sources = LoopSampleDevices(),
           .connected = true,
           .sources_complete = true,

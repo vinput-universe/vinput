@@ -85,7 +85,7 @@ InstalledManifest InstalledManifest::Load(const std::filesystem::path& path) {
     T record;
     ReadFields<&T::kind, &T::version, &T::sha256>(record, item);
     record.id = id;
-    record.installed_at = static_cast<uint64_t>(vinput::json::Int64(item, "installed_at", 0));
+    record.installed_at = vinput::json::UInt64(item, "installed_at", 0);
     manifest.records_.emplace(id, std::move(record));
   }
 

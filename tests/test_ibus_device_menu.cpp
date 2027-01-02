@@ -107,7 +107,9 @@ bool PumpMainLoop(int timeout_ms, std::function<bool()> done) {
     return true;
   }
   const ScopedMainLoop loop(g_main_loop_new(nullptr, FALSE));
-  LoopPumpState ctx{.loop = loop.get(), .done = std::move(done)};
+  LoopPumpState ctx{};
+  ctx.loop = loop.get();
+  ctx.done = std::move(done);
   if (ctx.done) {
     ctx.poll_source.id = g_timeout_add(10, OnLoopPoll, &ctx);
   }
@@ -128,6 +130,8 @@ void TestResultMenuCancelsDeviceQuery(IBusEngine* engine) {
            gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
     }
     return vinput::pulse::AudioServerSnapshot{
+        .default_source_name = {},
+        .default_sink_name = {},
         .sources = SampleDevices(),
         .connected = true,
         .sources_complete = true,
@@ -174,6 +178,8 @@ void TestAsyncCompletionAndFocus(IBusEngine* engine) {
   SaveSelectedDevice("alsa_input.usb");
   const ScopedSnapshotProbe probe([](const std::stop_token&) {
     return vinput::pulse::AudioServerSnapshot{
+        .default_source_name = {},
+        .default_sink_name = {},
         .sources = SampleDevices(),
         .connected = true,
         .sources_complete = true,
@@ -213,6 +219,8 @@ void TestFailureRetryOnReentry(IBusEngine* engine) {
   const ScopedSnapshotProbe probe([&](const std::stop_token&) {
     ++calls;
     return vinput::pulse::AudioServerSnapshot{
+        .default_source_name = {},
+        .default_sink_name = {},
         .sources = SampleDevices(),
         .connected = succeed.load(),
         .sources_complete = succeed.load(),
@@ -262,6 +270,8 @@ void TestOrdinarySearchLateDeviceRefresh(IBusEngine* engine) {
            gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
     }
     return vinput::pulse::AudioServerSnapshot{
+        .default_source_name = {},
+        .default_sink_name = {},
         .sources = SampleDevices(),
         .connected = true,
         .sources_complete = true,
