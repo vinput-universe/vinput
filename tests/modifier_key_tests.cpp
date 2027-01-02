@@ -1,8 +1,12 @@
+#include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <ctime>
 #include <exception>
 #include <fcitx-config/rawconfig.h>
 #include <fcitx-utils/capabilityflags.h>
+#include <fcitx-utils/event.h>
 #include <fcitx-utils/i18n.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
@@ -17,11 +21,13 @@
 #include <fcitx/text.h>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -29,6 +35,9 @@
 #include <vector>
 
 #include "common/asr/recognition_result.h"
+#include "common/audio/pulse_device.h"
+#include "common/config/core_config.h"
+#include "common/config/core_config_types.h"
 #include "common/frontend/palette_session.h"
 #include "common/frontend/tap_hold.h"
 #include "common/json/json_access.h"
@@ -528,7 +537,7 @@ void TestPaletteItemNotificationTitleAndProcMenu(TestInputContext& ic, VinputEng
   expect(vinput::frontend::PaletteItemDisplayTitle(id_fallback) == "raw.id",
          "PaletteItemDisplayTitle must fall back to id when title and text are empty");
 
-  const vinput::test::ScopedXdgConfigDir xdg("vinput_test_addon_i18n");
+  const vinput::test::ScopedXdgSandbox xdg("vinput_test_addon_i18n");
   vinput::test::ScopedXdgConfigDir::WriteLocalI18n(
       R"({"trigger.vinput.web_remote.title":"Web Remote"})");
   {
@@ -715,8 +724,7 @@ void ExpectContextEntry(const glz::json_t& entry, std::string_view expected_sour
 
 void TestContextJournalAppField(fcitx::Instance& instance) {
   std::cout << "--- 11. Testing Context Journal App Field (#776) ---\n";
-  const vinput::test::ScopedXdgConfigDir xdg_cfg("vinput_test_ctx_cfg");
-  const vinput::test::ScopedXdgConfigDir xdg_cache("vinput_test_ctx_cache", "XDG_CACHE_HOME");
+  const vinput::test::ScopedXdgSandbox xdg_ctx("vinput_test_ctx");
   {
     std::ofstream cfg_out(vinput::path::VinputConfigDir() / "config.json");
     cfg_out << R"({"version":">=3.0.0","scenes":{"active_scene":"__raw__","definitions":[)"
@@ -777,8 +785,323 @@ void TestContextJournalAppField(fcitx::Instance& instance) {
   ExpectContextEntry(rows[5], "user", "plain text.", "unknown");
 }
 
+void SendKeyTap(VinputEngine& engine, TestInputContext& ic, const fcitx::Key& key) {
+  fcitx::KeyEvent press(&ic, key, false);
+  engine.handleKeyEvent(press);
+  fcitx::KeyEvent release(&ic, key, true);
+  engine.handleKeyEvent(release);
+}
+
+void OpenDeviceSubmenu(VinputEngine& engine, TestInputContext& ic) {
+  SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Shift_R));
+  fcitx::KeyEvent pgdn1(&ic, fcitx::Key(FcitxKey_Page_Down), false);
+  engine.handleKeyEvent(pgdn1);
+  fcitx::KeyEvent pgdn2(&ic, fcitx::Key(FcitxKey_Page_Down), false);
+  engine.handleKeyEvent(pgdn2);
+  SendKeyTap(engine, ic, fcitx::Key(FcitxKey_1));
+}
+
+void SelectDeviceSubmenuFromTop(VinputEngine& engine, TestInputContext& ic) {
+  fcitx::KeyEvent pgdn1(&ic, fcitx::Key(FcitxKey_Page_Down), false);
+  engine.handleKeyEvent(pgdn1);
+  fcitx::KeyEvent pgdn2(&ic, fcitx::Key(FcitxKey_Page_Down), false);
+  engine.handleKeyEvent(pgdn2);
+  SendKeyTap(engine, ic, fcitx::Key(FcitxKey_1));
+}
+
+void SaveDeviceLoopConfig(VinputEngine& engine, const std::string& capture_device) {
+  CoreConfig cfg;
+  std::string err;
+  expect(LoadBundledDefaultCoreConfig(&cfg, &err), "Bundled default config must load");
+  cfg.hotkeys.triggerMode = "both";
+  cfg.hotkeys.triggerKeys = {"Alt_R", "F8"};
+  cfg.hotkeys.commandKeys = {"Control_R"};
+  cfg.hotkeys.menuKeys = {"Shift_R"};
+  cfg.global.captureDevice = capture_device;
+  expect(SaveCoreConfig(cfg), "Device loop test config must save");
+  engine.reloadConfig();
+}
+
+std::vector<vinput::pulse::DeviceInfo> LoopSampleDevices() {
+  return {
+      {.name = "alsa_input.builtin", .description = "Built-in Microphone"},
+      {.name = "alsa_input.usb", .description = "USB Microphone"},
+      {.name = "alsa_output.speakers.monitor",
+       .description = "Monitor of Speakers",
+       .is_sink_monitor = true},
+  };
+}
+
+struct AsyncDeviceLoopContext {
+  fcitx::Instance& instance;
+  TestInputContext& ic;
+  VinputEngine& engine;
+
+  enum class Phase : std::uint8_t {
+    WaitCompletion,
+    WaitFailureFinish,
+    WaitFailureSentinel,
+    WaitFilterSentinel,
+    WaitRetryCompletion,
+    WaitPreemptSentinel,
+    WaitDestroySentinel,
+    Done,
+  };
+
+  Phase phase = Phase::WaitCompletion;
+  int sentinel_ticks = 0;
+  std::atomic<int> calls{0};
+  std::atomic<bool> succeed{true};
+  std::atomic<bool> saw_stop{false};
+  std::promise<void> completion_gate;
+  std::promise<void> preempt_gate;
+  std::promise<void> destroy_gate;
+  std::unique_ptr<TestInputContext> doomed_ic;
+  std::string failure_message;
+
+  void StartCompletionPhase() {
+    SaveDeviceLoopConfig(engine, "alsa_input.usb");
+    std::shared_future<void> gate = completion_gate.get_future().share();
+    engine.setDeviceProbeForTest([gate](const std::stop_token& stop) {
+      while (!stop.stop_requested() &&
+             gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+      }
+      return vinput::pulse::AudioServerSnapshot{
+          .sources = LoopSampleDevices(),
+          .connected = true,
+          .sources_complete = true,
+      };
+    });
+    OpenDeviceSubmenu(engine, ic);
+    auto list = ic.inputPanel().candidateList();
+    expect(list != nullptr && list->size() == 2 && list->cursorIndex() == 1,
+           "Initial device submenu highlights configured USB mic at index 1");
+    completion_gate.set_value();
+    phase = Phase::WaitCompletion;
+  }
+
+  void StartFailurePhase() {
+    SaveDeviceLoopConfig(engine, "alsa_input.usb");
+    calls.store(0);
+    succeed.store(false);
+    engine.setDeviceProbeForTest([this](const std::stop_token&) {
+      ++calls;
+      return vinput::pulse::AudioServerSnapshot{
+          .sources = LoopSampleDevices(),
+          .connected = succeed.load(),
+          .sources_complete = succeed.load(),
+      };
+    });
+    OpenDeviceSubmenu(engine, ic);
+    phase = Phase::WaitFailureFinish;
+  }
+
+  void StartPreemptionPhase() {
+    std::shared_future<void> gate = preempt_gate.get_future().share();
+    engine.setDeviceProbeForTest([gate](const std::stop_token& stop) {
+      while (!stop.stop_requested() &&
+             gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+      }
+      return vinput::pulse::AudioServerSnapshot{
+          .sources = LoopSampleDevices(),
+          .connected = true,
+          .sources_complete = true,
+      };
+    });
+    OpenDeviceSubmenu(engine, ic);
+    const std::string multi = vinput::result::Serialize(vinput::result::Payload{
+        .commitText = "raw choice",
+        .candidates =
+            {
+                {.text = "raw choice", .source = vinput::result::kSourceRaw},
+                {.text = "llm choice", .source = vinput::result::kSourceLlm},
+            },
+        .raw_tokens = {},
+    });
+    engine.handleRecognitionResultPayload(multi);
+    auto list = ic.inputPanel().candidateList();
+    expect(list != nullptr && list->size() == 2, "Result menu preempts device submenu");
+    preempt_gate.set_value();
+    sentinel_ticks = 0;
+    phase = Phase::WaitPreemptSentinel;
+  }
+
+  void StartIcDestructionPhase() {
+    doomed_ic = std::make_unique<TestInputContext>(instance);
+    std::shared_future<void> gate = destroy_gate.get_future().share();
+    saw_stop.store(false);
+    engine.setDeviceProbeForTest([this, gate](const std::stop_token& stop) {
+      while (!stop.stop_requested() &&
+             gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+      }
+      saw_stop.store(stop.stop_requested());
+      return vinput::pulse::AudioServerSnapshot{};
+    });
+    OpenDeviceSubmenu(engine, *doomed_ic);
+    doomed_ic.reset();
+    sentinel_ticks = 0;
+    phase = Phase::WaitDestroySentinel;
+  }
+
+  void HandleWaitCompletion() {
+    auto list = ic.inputPanel().candidateList();
+    auto* pageable = list != nullptr ? list->toPageable() : nullptr;
+    if (pageable == nullptr || pageable->totalPages() < 2) {
+      return;
+    }
+    expect(pageable->currentPage() == 1, "USB microphone moves to page 1 with pageSize 2");
+    expect(list->cursorIndex() == 0 && list->size() == 1,
+           "Page 1 focuses page-local index 0 for USB microphone");
+    expect(list->candidate(0).text().toString() ==
+               ExpectedPaletteText("USB Microphone", _("Device *")),
+           "Focused candidate preserves USB microphone identity");
+    fcitx::KeyEvent pgup(&ic, fcitx::Key(FcitxKey_Page_Up), false);
+    engine.handleKeyEvent(pgup);
+    expect(pageable->currentPage() == 0, "Page_Up returns to page 0");
+    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_2));
+    expect(LoadCoreConfig().global.captureDevice == "alsa_input.builtin",
+           "Selecting device from async list persists capture_device");
+    StartFailurePhase();
+  }
+
+  void HandleWaitFailureSentinel() {
+    if (++sentinel_ticks < 4) {
+      return;
+    }
+    expect(calls.load() == 1, "Failed probe does not loop past 50 ms");
+    expect(ic.inputPanel().candidateList() != nullptr &&
+               ic.inputPanel().candidateList()->size() == 2,
+           "Failed probe preserves default and configured items");
+    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_u));
+    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_s));
+    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_b));
+    sentinel_ticks = 0;
+    phase = Phase::WaitFilterSentinel;
+  }
+
+  void HandleWaitFilterSentinel() {
+    if (++sentinel_ticks < 4) {
+      return;
+    }
+    expect(calls.load() == 1, "Filter edits do not retry failed probe");
+    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
+    succeed.store(true);
+    SelectDeviceSubmenuFromTop(engine, ic);
+    phase = Phase::WaitRetryCompletion;
+  }
+
+  void HandleWaitRetryCompletion() {
+    auto list = ic.inputPanel().candidateList();
+    auto* pageable = list != nullptr ? list->toPageable() : nullptr;
+    if (calls.load() < 2 || pageable == nullptr || pageable->totalPages() < 2) {
+      return;
+    }
+    expect(calls.load() == 2, "Re-entering /device retries once");
+    expect(pageable->currentPage() == 1 && list->cursorIndex() == 0,
+           "Retry restores cross-page focus on page 1 index 0");
+    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
+    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
+    StartPreemptionPhase();
+  }
+
+  void HandleWaitPreemptSentinel() {
+    if (++sentinel_ticks < 4) {
+      return;
+    }
+    auto list = ic.inputPanel().candidateList();
+    expect(list != nullptr && list->size() == 2,
+           "Late probe events past 50 ms do not overwrite result menu");
+    expect(list->candidate(0).text().toString() == ExpectedPaletteText("raw choice", _("Original")),
+           "Result menu candidates stay intact after preemption");
+    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
+    StartIcDestructionPhase();
+  }
+
+  bool Step() {
+    switch (phase) {
+    case Phase::WaitCompletion:
+      HandleWaitCompletion();
+      return true;
+    case Phase::WaitFailureFinish:
+      if (calls.load() >= 1) {
+        sentinel_ticks = 0;
+        phase = Phase::WaitFailureSentinel;
+      }
+      return true;
+    case Phase::WaitFailureSentinel:
+      HandleWaitFailureSentinel();
+      return true;
+    case Phase::WaitFilterSentinel:
+      HandleWaitFilterSentinel();
+      return true;
+    case Phase::WaitRetryCompletion:
+      HandleWaitRetryCompletion();
+      return true;
+    case Phase::WaitPreemptSentinel:
+      HandleWaitPreemptSentinel();
+      return true;
+    case Phase::WaitDestroySentinel:
+      if (++sentinel_ticks < 4) {
+        return true;
+      }
+      expect(saw_stop.load(), "Destroying input context cancels pending probe cleanly");
+      phase = Phase::Done;
+      instance.eventLoop().exit();
+      return false;
+    case Phase::Done:
+      return false;
+    }
+    return false;
+  }
+};
+
+void TestDeviceMenuEventLoopAndLifecycle(fcitx::Instance& instance, TestInputContext& ic,
+                                         VinputEngine& engine) {
+  std::cout << "--- 12. Testing Device Menu Async Event Loop & Lifecycle (#949) ---\n";
+  expect(instance.globalConfig().defaultPageSize() == 2,
+         "Device menu async loop test requires defaultPageSize 2");
+  AsyncDeviceLoopContext ctx{.instance = instance, .ic = ic, .engine = engine};
+  ctx.StartCompletionPhase();
+
+  auto& loop = instance.eventLoop();
+  auto deadline =
+      loop.addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 4'000'000ULL, 0,
+                        [&](fcitx::EventSourceTime*, uint64_t) {
+                          ctx.failure_message =
+                              "Timed out waiting for Fcitx5 device menu event loop test";
+                          loop.exit();
+                          return false;
+                        });
+  deadline->setOneShot();
+
+  auto stepper = loop.addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 20'000ULL, 0,
+                                   [&](fcitx::EventSourceTime* event, uint64_t) {
+                                     try {
+                                       if (!ctx.Step()) {
+                                         return false;
+                                       }
+                                     } catch (const std::exception& e) {
+                                       ctx.failure_message = e.what();
+                                       loop.exit();
+                                       return false;
+                                     }
+                                     event->setNextInterval(20'000ULL);
+                                     event->setOneShot();
+                                     return true;
+                                   });
+  stepper->setOneShot();
+
+  loop.exec();
+  engine.setDeviceProbeForTest({});
+  if (!ctx.failure_message.empty()) {
+    throw std::runtime_error(ctx.failure_message);
+  }
+  expect(ctx.phase == AsyncDeviceLoopContext::Phase::Done,
+         "Fcitx5 device menu event loop test finished all phases");
+}
+
 void runAllTests() {
-  const vinput::test::ScopedXdgConfigDir sandbox("vinput_cfg_test");
+  const vinput::test::ScopedXdgSandbox sandbox("vinput_cfg_test");
 
   char arg0[] = "vinput-modifier-test";
   char arg1[] = "--disable=all";
@@ -804,6 +1127,7 @@ void runAllTests() {
   TestInjectedPartialAndFocusTracking(instance, ic, engine);
   TestContextJournalAppField(instance);
   TestPanelOnlyPreview(instance, engine);
+  TestDeviceMenuEventLoopAndLifecycle(instance, ic, engine);
 
   std::cout << "\n✅ ALL TRIGGER TESTS PASSED CLEANLY!\n";
 }

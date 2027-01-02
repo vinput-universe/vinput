@@ -56,4 +56,23 @@ private:
   std::string prev_;
 };
 
+class ScopedXdgSandbox {
+public:
+  explicit ScopedXdgSandbox(std::string_view prefix)
+      : config_(std::string(prefix) + "_config", "XDG_CONFIG_HOME"),
+        cache_(std::string(prefix) + "_cache", "XDG_CACHE_HOME"),
+        data_(std::string(prefix) + "_data", "XDG_DATA_HOME") {}
+
+  ScopedXdgSandbox(const ScopedXdgSandbox&) = delete;
+  ScopedXdgSandbox& operator=(const ScopedXdgSandbox&) = delete;
+  ScopedXdgSandbox(ScopedXdgSandbox&&) = delete;
+  ScopedXdgSandbox& operator=(ScopedXdgSandbox&&) = delete;
+  ~ScopedXdgSandbox() = default;
+
+private:
+  ScopedXdgConfigDir config_;
+  ScopedXdgConfigDir cache_;
+  ScopedXdgConfigDir data_;
+};
+
 } // namespace vinput::test

@@ -1,17 +1,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <future>
 #include <iostream>
 #include <optional>
-#include <stdlib.h>
 #include <stop_token>
 #include <string>
-#include <system_error>
 #include <thread>
-#include <unistd.h>
 #include <variant>
 #include <vector>
 
@@ -26,6 +22,8 @@
 #include "common/frontend/tap_hold.h"
 #include "common/scene/postprocess_scene.h"
 #include "common/utils/path_utils.h"
+
+#include "scoped_xdg_config.h"
 
 namespace {
 
@@ -197,55 +195,8 @@ void TestPreeditFormatting() {
          "Truncated tail starts on a UTF-8 codepoint boundary");
 }
 
-class ScopedTempXdgEnv {
-public:
-  ScopedTempXdgEnv() {
-    dir_ = std::filesystem::temp_directory_path() /
-           ("vinput-test-frontend-" + std::to_string(static_cast<long>(getpid())));
-    std::error_code ec;
-    std::filesystem::remove_all(dir_, ec);
-    std::filesystem::create_directories(dir_ / "config", ec);
-    std::filesystem::create_directories(dir_ / "cache", ec);
-    SaveAndSet("XDG_CONFIG_HOME", (dir_ / "config").string(), &old_config_);
-    SaveAndSet("XDG_CACHE_HOME", (dir_ / "cache").string(), &old_cache_);
-  }
-
-  ~ScopedTempXdgEnv() {
-    Restore("XDG_CONFIG_HOME", old_config_);
-    Restore("XDG_CACHE_HOME", old_cache_);
-    std::error_code ec;
-    std::filesystem::remove_all(dir_, ec);
-  }
-
-  ScopedTempXdgEnv(const ScopedTempXdgEnv&) = delete;
-  ScopedTempXdgEnv& operator=(const ScopedTempXdgEnv&) = delete;
-  ScopedTempXdgEnv(ScopedTempXdgEnv&&) = delete;
-  ScopedTempXdgEnv& operator=(ScopedTempXdgEnv&&) = delete;
-
-private:
-  static void SaveAndSet(const char* name, const std::string& value,
-                         std::optional<std::string>* backup) {
-    if (const char* prev = std::getenv(name); prev != nullptr) {
-      *backup = std::string(prev);
-    }
-    setenv(name, value.c_str(), 1);
-  }
-
-  static void Restore(const char* name, const std::optional<std::string>& backup) {
-    if (backup.has_value()) {
-      setenv(name, backup->c_str(), 1);
-    } else {
-      unsetenv(name);
-    }
-  }
-
-  std::filesystem::path dir_;
-  std::optional<std::string> old_config_;
-  std::optional<std::string> old_cache_;
-};
-
 void TestPaletteSession() {
-  const ScopedTempXdgEnv xdg_guard;
+  const vinput::test::ScopedXdgSandbox xdg_guard("vinput_test_frontend_session");
   PaletteSession session;
   session.Reload(nullptr);
   Expect(session.VisibleCount() == 5, "Default empty query lists 5 top-level palette commands");
@@ -312,7 +263,7 @@ CoreConfig DefaultConfigForDeviceTest() {
 }
 
 void TestPaletteDeviceListing() {
-  const ScopedTempXdgEnv xdg_guard;
+  const vinput::test::ScopedXdgSandbox xdg_guard("vinput_test_frontend_listing");
   PaletteSession session;
   CoreConfig cfg = DefaultConfigForDeviceTest();
   cfg.global.captureDevice = "alsa_input.usb";
@@ -409,7 +360,7 @@ void TestPaletteDeviceListing() {
 }
 
 void TestPaletteDeviceTargetNormalization() {
-  const ScopedTempXdgEnv xdg_guard;
+  const vinput::test::ScopedXdgSandbox xdg_guard("vinput_test_frontend_norm");
   PaletteSession session;
   CoreConfig cfg = DefaultConfigForDeviceTest();
   cfg.global.captureDevice = "  alsa_input.usb  ";
@@ -431,7 +382,7 @@ void TestPaletteDeviceTargetNormalization() {
 }
 
 void TestPaletteDeviceSelection() {
-  const ScopedTempXdgEnv xdg_guard;
+  const vinput::test::ScopedXdgSandbox xdg_guard("vinput_test_frontend_select");
   CoreConfig cfg = DefaultConfigForDeviceTest();
   cfg.global.captureDevice = "alsa_input.usb";
   Expect(SaveCoreConfig(cfg), "Device test config must save");
@@ -487,7 +438,7 @@ DevicePollResult WaitForDevicePoll(PaletteSession& session, int focused_index = 
 }
 
 void TestPaletteDeviceQueryLifecycle() {
-  const ScopedTempXdgEnv xdg_guard;
+  const vinput::test::ScopedXdgSandbox xdg_guard("vinput_test_frontend_lifecycle");
   CoreConfig cfg = DefaultConfigForDeviceTest();
   cfg.global.captureDevice = "alsa_input.usb";
 
@@ -588,7 +539,7 @@ void TestPaletteDeviceQueryLifecycle() {
 }
 
 void TestPaletteFocusStrategy() {
-  const ScopedTempXdgEnv xdg_guard;
+  const vinput::test::ScopedXdgSandbox xdg_guard("vinput_test_frontend_focus");
   CoreConfig cfg = DefaultConfigForDeviceTest();
   cfg.global.captureDevice = "alsa_input.usb";
   cfg.triggers = {ClientSpec{.id = "trigger.a"}, ClientSpec{.id = "trigger.b"}};
