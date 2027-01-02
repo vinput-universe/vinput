@@ -26,11 +26,13 @@ TransducerHotwordPreparation PrepareTransducerHotwords(const ModelInfo& info,
     auto loaded = vinput::asr::LoadTransducerHotwordsForModel(info, std::string(selected));
     if (!loaded) {
       prep.warnings.push_back(std::move(loaded).error());
+      prep.total_warnings = 1;
       prep.reset_biasing = true;
       return prep;
     }
     prep.hotwords = std::move(loaded->hotwords);
     prep.warnings = std::move(loaded->warnings);
+    prep.total_warnings = loaded->total_warnings;
     prep.reset_biasing = !prep.warnings.empty();
     prep.enable_modified_beam_search = prep.warnings.empty() && !prep.hotwords.empty();
     return prep;
@@ -43,6 +45,7 @@ TransducerHotwordPreparation PrepareTransducerHotwords(const ModelInfo& info,
   std::string error;
   if (!vinput::asr::ValidateTransducerHotwordAssets(info, &error)) {
     prep.warnings.push_back(std::move(error));
+    prep.total_warnings = 1;
     prep.reset_biasing = true;
     return prep;
   }

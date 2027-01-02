@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <span>
 #include <string>
 
@@ -25,10 +26,15 @@ struct LocalAsrModelContext {
 [[nodiscard]] vinput::Expected<LocalAsrModelContext>
 LoadLocalAsrModelContext(const CoreConfig& config, const LocalAsrProvider& provider);
 
-// Logs every non-fatal local ASR warning and, when `notification_sink` is set,
-// emits at most one daemon-native warning notification (summarizing when multiple
-// warnings occurred so desktop popups remain restrained).
+inline constexpr std::size_t kMaxLocalAsrLoggedWarnings = 5;
+inline constexpr std::size_t kMaxLocalAsrWarningBytes = 256;
+inline constexpr std::size_t kMaxLocalAsrNotificationBytes = 512;
+
+// Logs a privacy-preserving local ASR warning summary (and bounded diagnostics
+// at debug level) and, when `notification_sink` is set, emits at most one
+// concise daemon-native warning notification without exposing raw hotwords.
 void NotifyLocalAsrWarnings(std::span<const std::string> warnings,
-                            const vinput::notify::NotificationSink& notification_sink);
+                            const vinput::notify::NotificationSink& notification_sink,
+                            std::size_t total_warnings = 0);
 
 } // namespace vinput::daemon::asr

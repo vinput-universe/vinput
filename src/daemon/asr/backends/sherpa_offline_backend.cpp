@@ -77,6 +77,7 @@ struct RecognizerConfigContext {
 
   TransducerHotwordPreparation transducer_hotwords;
   std::vector<std::string> hotword_warnings;
+  std::size_t total_hotword_warnings = 0;
   std::string provider_prompt_hotwords;
 
   std::string cfg_language;
@@ -118,6 +119,7 @@ void ConfigureHotwordSettings(const ModelInfo& info, const AsrConfig& asr_config
   if (IsTransducerHotwordFamily(info.family)) {
     ctx.transducer_hotwords = PrepareTransducerHotwords(info, asr_config.hotwords_file);
     ctx.hotword_warnings = std::move(ctx.transducer_hotwords.warnings);
+    ctx.total_hotword_warnings = ctx.transducer_hotwords.total_warnings;
     ApplyTransducerHotwordConfig(ctx.transducer_hotwords, config);
     return;
   }
@@ -401,7 +403,8 @@ CreateRecognizerInstance(const ModelInfo& info, const AsrConfig& asr_config,
 
 std::optional<sherpa::OfflineRecognizer>
 CreateOfflineRecognizer(const ModelInfo& info, const AsrConfig& asr_config,
-                        std::vector<std::string>* hotword_warnings, std::string* error) {
+                        std::vector<std::string>* hotword_warnings,
+                        std::size_t* total_hotword_warnings, std::string* error) {
   RecognizerConfigContext ctx;
   SherpaOnnxOfflineRecognizerConfig config = {};
 
@@ -412,8 +415,13 @@ CreateOfflineRecognizer(const ModelInfo& info, const AsrConfig& asr_config,
     return std::nullopt;
   }
   auto recognizer = CreateRecognizerInstance(info, asr_config, ctx, config, error);
-  if (recognizer.has_value() && hotword_warnings != nullptr) {
-    *hotword_warnings = std::move(ctx.hotword_warnings);
+  if (recognizer.has_value()) {
+    if (hotword_warnings != nullptr) {
+      *hotword_warnings = std::move(ctx.hotword_warnings);
+    }
+    if (total_hotword_warnings != nullptr) {
+      *total_hotword_warnings = ctx.total_hotword_warnings;
+    }
   }
   return recognizer;
 }
@@ -711,11 +719,13 @@ private:
     }
 
     std::vector<std::string> hotword_warnings;
-    auto recognizer = CreateOfflineRecognizer(model_info_, asr_config_, &hotword_warnings, error);
+    std::size_t total_hotword_warnings = 0;
+    auto recognizer = CreateOfflineRecognizer(model_info_, asr_config_, &hotword_warnings,
+                                              &total_hotword_warnings, error);
     if (!recognizer.has_value() || !recognizer->Valid()) {
       return false;
     }
-    NotifyLocalAsrWarnings(hotword_warnings, notification_sink_);
+    NotifyLocalAsrWarnings(hotword_warnings, notification_sink_, total_hotword_warnings);
 
     auto context = std::make_shared<SharedOfflineContext>();
     context->recognizer = std::move(*recognizer);
