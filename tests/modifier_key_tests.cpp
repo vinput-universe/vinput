@@ -1071,7 +1071,7 @@ struct AsyncDeviceLoopContext {
     expect(list->candidate(1).text().toString() == "llm choice",
            "Preempting result menu renders LLM candidate without ASR comment");
     preempt_gate.set_value();
-    BeginSentinel();
+    BeginSentinel(kNativeDeviceQueryWindow);
     phase = Phase::WaitPreemptSentinel;
   }
 
