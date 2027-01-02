@@ -1,10 +1,15 @@
 #include "daemon/asr/local_asr_model_loader.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
+#include <cstring>
+#include <fcntl.h>
 #include <fmt/printf.h>
 #include <span>
 #include <string>
+#include <string_view>
+#include <sys/stat.h>
 #include <utility>
 
 #include "common/asr/model_manager.h"
@@ -16,10 +21,72 @@
 #include "common/utils/debug_log.h"
 #include "common/utils/expected.h"
 #include "common/utils/string_utils.h"
+#include "common/utils/unique_fd.h"
 
 #include "daemon/notify/desktop_notification_sender.h"
 
 namespace vinput::daemon::asr {
+
+namespace {
+
+// Validates one required transducer role. The descriptor is opened once with
+// O_RDONLY|O_NONBLOCK|O_CLOEXEC and the same descriptor is fstat'd, so a path
+// replacement between a separate status() probe and a blocking stream open can
+// never wedge initialization on a writerless FIFO: a replaced non-regular
+// target is rejected and a blocking regression fails the writerless-FIFO test.
+vinput::Expected<void> CheckTransducerRole(const ModelInfo& info, std::string_view role) {
+  const std::string role_name = std::string(role);
+  const std::string& path = info.File(role_name);
+  if (path.empty()) {
+    return vinput::UnexpectedError("vinput-model.json missing required role: " + info.family + "." +
+                                   role_name);
+  }
+  const vinput::file::UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+  if (!fd) {
+    const int open_error = errno;
+    if (open_error == ENOENT) {
+      return vinput::UnexpectedError(role_name + " file not found: " + path);
+    }
+    if (open_error == EACCES) {
+      return vinput::UnexpectedError(role_name + " file is not readable: " + path);
+    }
+    return vinput::UnexpectedError("failed to open " + role_name + " file '" + path +
+                                   "': " + std::strerror(open_error));
+  }
+  struct stat file_stat{};
+  if (::fstat(fd.Get(), &file_stat) != 0) {
+    return vinput::UnexpectedError("failed to inspect " + role_name + " file '" + path +
+                                   "': " + std::strerror(errno));
+  }
+  if (!S_ISREG(file_stat.st_mode)) {
+    return vinput::UnexpectedError(role_name + " file is not a regular file: " + path);
+  }
+  return {};
+}
+
+// Public selection/inspection stays permissive; only supported daemon backends
+// require the complete transducer trio before recognizer creation.
+vinput::Expected<void> CheckTransducerRoles(const ModelInfo& info) {
+  if (info.family != "transducer" && info.family != "nemo_transducer") {
+    return {};
+  }
+  // Streaming sherpa-onnx only implements the plain transducer family.
+  if (info.family == "nemo_transducer" && info.backend == "sherpa-streaming") {
+    return {};
+  }
+  if (info.backend != "sherpa-offline" && info.backend != "sherpa-streaming" &&
+      !info.backend.empty()) {
+    return {};
+  }
+  for (const std::string_view role : {"encoder", "decoder", "joiner"}) {
+    if (const auto checked = CheckTransducerRole(info, role); !checked) {
+      return checked;
+    }
+  }
+  return {};
+}
+
+} // namespace
 
 vinput::Expected<LocalAsrModelContext> LoadLocalAsrModelContext(const CoreConfig& /*config*/,
                                                                 const LocalAsrProvider& provider) {
@@ -36,6 +103,14 @@ vinput::Expected<LocalAsrModelContext> LoadLocalAsrModelContext(const CoreConfig
                                        vinput::registry::LoadCachedTitle(provider.id));
     message += "\n";
     message += std::move(model_info).error();
+    return vinput::UnexpectedError(std::move(message));
+  }
+
+  if (const auto roles = CheckTransducerRoles(*model_info); !roles) {
+    std::string message = fmt::sprintf(_("Local ASR model check failed for provider '%s'."),
+                                       vinput::registry::LoadCachedTitle(provider.id));
+    message += "\n";
+    message += roles.error();
     return vinput::UnexpectedError(std::move(message));
   }
 
