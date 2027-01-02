@@ -60,7 +60,7 @@ std::vector<RemoteModelEntry> ParseRegistryJson(const std::string& content, std:
     if (entry.urls.empty()) {
       continue;
     }
-    entry.size_bytes = static_cast<uint64_t>(vinput::json::Int64(item, "size_bytes"));
+    entry.size_bytes = vinput::json::UInt64(item, "size_bytes");
     if (auto* model = vinput::json::Find(item, "vinput_model")) {
       entry.vinput_model = std::move(*model);
     }
