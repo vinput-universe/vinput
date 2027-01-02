@@ -6,8 +6,8 @@
 #include <optional>
 #include <stop_token>
 #include <system_error>
+#include <thread>
 #include <utility>
-#include <vector>
 
 #include "common/audio/pulse_device.h"
 
@@ -17,12 +17,12 @@ bool DeviceQuery::Start() {
   if (result_.valid()) {
     return false;
   }
-  std::promise<std::vector<DeviceInfo>> promise;
+  std::promise<AudioServerSnapshot> promise;
   auto result = promise.get_future();
   try {
     worker_ = std::jthread([promise = std::move(promise)](const std::stop_token& stop) mutable {
       try {
-        promise.set_value(QueryAudioServerSnapshot(1500, stop).sources);
+        promise.set_value(QueryAudioServerSnapshot(1500, stop));
       } catch (...) {
         promise.set_exception(std::current_exception());
       }
@@ -34,18 +34,18 @@ bool DeviceQuery::Start() {
   return true;
 }
 
-std::optional<std::vector<DeviceInfo>> DeviceQuery::Poll() {
+std::optional<AudioServerSnapshot> DeviceQuery::Poll() {
   if (!result_.valid() ||
       result_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
     return std::nullopt;
   }
-  std::vector<DeviceInfo> devices;
+  AudioServerSnapshot snapshot;
   try {
-    devices = result_.get();
-  } catch (const std::exception&) {
-    devices.clear();
+    snapshot = result_.get();
+  } catch (...) {
+    return AudioServerSnapshot{};
   }
-  return devices;
+  return snapshot;
 }
 
 void DeviceQuery::Cancel() {

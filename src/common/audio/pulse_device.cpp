@@ -5,14 +5,11 @@
 #include <pulse/context.h>
 #include <pulse/def.h>
 #include <pulse/error.h>
-#include <pulse/introspect.h>
 #include <pulse/mainloop.h>
 #include <pulse/operation.h>
 #include <span>
-#include <stop_token>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include "common/audio/pulse_raii.h"
 #include "common/utils/string_utils.h"
@@ -29,50 +26,6 @@ bool IsDefaultAlias(std::string_view target) {
 
 bool HasMonitorSuffix(std::string_view name) {
   return name.size() > kMonitorSuffix.size() && name.ends_with(kMonitorSuffix);
-}
-
-void OnServerInfo(pa_context* /*ctx*/, const pa_server_info* info, void* userdata) noexcept {
-  if (info == nullptr || userdata == nullptr) {
-    return;
-  }
-  try {
-    auto* snapshot = static_cast<AudioServerSnapshot*>(userdata);
-    if (info->default_source_name != nullptr) {
-      snapshot->default_source_name = info->default_source_name;
-    }
-    if (info->default_sink_name != nullptr) {
-      snapshot->default_sink_name = info->default_sink_name;
-    }
-  } catch (...) {
-    auto* snapshot = static_cast<AudioServerSnapshot*>(userdata);
-    snapshot->default_source_name.clear();
-    snapshot->default_sink_name.clear();
-  }
-}
-
-void OnSourceInfo(pa_context* /*ctx*/, const pa_source_info* info, int eol,
-                  void* userdata) noexcept {
-  if (eol != 0 || info == nullptr || userdata == nullptr || info->name == nullptr) {
-    return;
-  }
-  auto* devices = static_cast<std::vector<DeviceInfo>*>(userdata);
-  try {
-    const std::string name(info->name);
-    if (name.empty()) {
-      return;
-    }
-    const std::string desc = (info->description != nullptr && info->description[0] != '\0')
-                                 ? std::string(info->description)
-                                 : name;
-    devices->push_back(DeviceInfo{
-        .id = info->index,
-        .name = name,
-        .description = desc,
-        .is_sink_monitor = (info->monitor_of_sink != PA_INVALID_INDEX),
-    });
-  } catch (...) {
-    devices->clear();
-  }
 }
 
 } // namespace
@@ -178,37 +131,6 @@ std::string FormatConnectionError(int pa_err) {
                                                              : std::string("connection failed");
   msg += " (ensure PulseAudio or pipewire-pulse is running)";
   return msg;
-}
-
-AudioServerSnapshot QueryAudioServerSnapshot(int timeout_ms, const std::stop_token& stop) {
-  AudioServerSnapshot snapshot;
-  const int clamped_ms = std::max(timeout_ms, 50);
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(clamped_ms);
-
-  PulseSyncSession session(stop);
-  if (!session.Connect("vinput-device-probe", deadline)) {
-    return snapshot;
-  }
-  snapshot.connected = true;
-
-  (void)session.RunOperation(
-      pa_context_get_server_info(session.Context(), &OnServerInfo, &snapshot), deadline);
-  (void)session.RunOperation(
-      pa_context_get_source_info_list(session.Context(), &OnSourceInfo, &snapshot.sources),
-      deadline);
-
-  std::ranges::sort(snapshot.sources, [](const DeviceInfo& a, const DeviceInfo& b) {
-    if (a.is_sink_monitor != b.is_sink_monitor) {
-      return !a.is_sink_monitor;
-    }
-    return a.id < b.id;
-  });
-
-  return snapshot;
-}
-
-std::vector<DeviceInfo> EnumerateAudioSources(int timeout_ms) {
-  return QueryAudioServerSnapshot(timeout_ms).sources;
 }
 
 } // namespace vinput::pulse

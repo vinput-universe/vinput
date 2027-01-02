@@ -29,7 +29,6 @@
 #include <vector>
 
 #include "common/asr/recognition_result.h"
-#include "common/audio/device_query.h"
 #include "common/config/core_config_types.h"
 #include "common/dbus/dbus_interface.h"
 #include "common/frontend/palette_session.h"
@@ -111,7 +110,8 @@ private:
   void resetPaletteMenuState();
   bool handlePaletteMenuKeyEvent(fcitx::KeyEvent& keyEvent);
   void toggleCommandPalette(fcitx::InputContext* ic);
-  void reloadPaletteItems();
+  int reloadPaletteItems(int focused_index = -1);
+  [[nodiscard]] int currentPaletteFocusIndex() const;
   void rebuildPaletteMenu(fcitx::InputContext* ic, int focused_index = -1);
   void requestDeviceSnapshot();
   void requestPaletteStateRefresh(fcitx::InputContext* ic);
@@ -289,7 +289,6 @@ private:
   std::string active_scene_id_;
   vinput::scene::Config scene_config_;
   vinput::frontend::PaletteSession palette_session_;
-  vinput::pulse::DeviceQuery device_query_;
   std::unique_ptr<fcitx::EventSourceTime> device_query_event_;
   std::optional<std::string> pending_suppressed_commit_text_;
   std::string command_selected_text_;

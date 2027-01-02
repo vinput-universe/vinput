@@ -143,6 +143,27 @@ if (VINPUT_QT_VERSION_MAJOR)
   target_include_directories(test_config_manager PRIVATE ${CMAKE_SOURCE_DIR}/src/gui)
   set_target_properties(test_config_manager PROPERTIES AUTOMOC ON)
 
+  if (TARGET Qt${VINPUT_QT_VERSION_MAJOR}::Widgets)
+    vinput_add_test(
+      test_control_page
+      SOURCES
+      test_control_page.cpp
+      ${CMAKE_SOURCE_DIR}/src/gui/pages/control/control_page.cpp
+      ${CMAKE_SOURCE_DIR}/src/gui/widgets/hotkey_edit.cpp
+      ${CMAKE_SOURCE_DIR}/src/gui/utils/config_manager.cpp
+      LIBS
+      Qt${VINPUT_QT_VERSION_MAJOR}::Widgets
+      frontend
+      pulse_device
+      client_runtime
+      PkgConfig::SDBUS
+      ENV
+      "QT_QPA_PLATFORM=offscreen"
+    )
+    target_include_directories(test_control_page PRIVATE ${CMAKE_SOURCE_DIR}/src/gui)
+    set_target_properties(test_control_page PROPERTIES AUTOMOC ON)
+  endif ()
+
   if (VINPUT_ENABLE_LOCAL_ASR AND TARGET Qt${VINPUT_QT_VERSION_MAJOR}::Widgets)
     vinput_add_test(
       test_hotword_page

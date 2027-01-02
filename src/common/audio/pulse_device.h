@@ -28,6 +28,8 @@ struct AudioServerSnapshot {
   std::string default_sink_name;
   std::vector<DeviceInfo> sources;
   bool connected{false};
+  // Only a successful operation with positive end-of-list can establish absence.
+  bool sources_complete{false};
 };
 
 // Resolves a configured or per-trigger target string into a PulseAudio source target.

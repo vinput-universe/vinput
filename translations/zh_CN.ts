@@ -373,6 +373,10 @@
         <translation>录音设备：</translation>
     </message>
     <message>
+        <source>%1 (offline)</source>
+        <translation>%1（离线）</translation>
+    </message>
+    <message>
         <location filename="../src/gui/pages/control/control_page.cpp" line="139"/>
         <source>Normalize audio</source>
         <translation>归一化音频</translation>

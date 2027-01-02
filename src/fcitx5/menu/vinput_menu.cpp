@@ -184,22 +184,14 @@ int CandidateListFocusIndex(const fcitx::CandidateList* list, int page_size) {
 
 void RestoreCandidateListFocus(fcitx::CommonCandidateList* candidate_list, int focused_index,
                                int page_size) {
-  if (candidate_list == nullptr || page_size <= 0 || focused_index < 0 ||
-      focused_index >= candidate_list->totalSize()) {
+  if (candidate_list == nullptr || page_size <= 0 || candidate_list->totalSize() <= 0) {
     return;
   }
+  const int clamped = std::clamp(focused_index, 0, candidate_list->totalSize() - 1);
   if (auto* pageable = candidate_list->toPageable(); pageable != nullptr) {
-    pageable->setPage(focused_index / page_size);
+    pageable->setPage(clamped / page_size);
   }
-  candidate_list->setGlobalCursorIndex(focused_index);
-}
-
-void SelectFirstCandidate(fcitx::CommonCandidateList* candidate_list) {
-  if (candidate_list == nullptr || candidate_list->totalSize() <= 0) {
-    return;
-  }
-
-  candidate_list->setGlobalCursorIndex(0);
+  candidate_list->setGlobalCursorIndex(clamped);
 }
 
 // Palette and result menus both render a vertical page with digit-selection keys.
@@ -422,10 +414,18 @@ bool VinputEngine::callGetClientStatuses(std::vector<vinput::dbus::ClientStatus>
   return true;
 }
 
-void VinputEngine::reloadPaletteItems() {
+int VinputEngine::currentPaletteFocusIndex() const {
+  if (!palette_menu_visible_ || palette_menu_ic_ == nullptr) {
+    return -1;
+  }
+  const auto list = palette_menu_ic_->inputPanel().candidateList();
+  return CandidateListFocusIndex(list.get(), instance_->globalConfig().defaultPageSize());
+}
+
+int VinputEngine::reloadPaletteItems(int focused_index) {
   std::vector<vinput::dbus::ClientStatus> statuses;
   const bool has_statuses = callGetClientStatuses(&statuses);
-  palette_session_.Reload(has_statuses ? &statuses : nullptr);
+  return palette_session_.ReloadPreservingFocus(has_statuses ? &statuses : nullptr, focused_index);
 }
 
 void VinputEngine::showPaletteMenu(fcitx::InputContext* ic, const std::string& initial_query) {
@@ -434,35 +434,45 @@ void VinputEngine::showPaletteMenu(fcitx::InputContext* ic, const std::string& i
   }
 
   palette_session_.SetQuery(initial_query);
-  reloadPaletteItems();
+  const int focus = reloadPaletteItems();
   palette_menu_ic_ = ic;
   palette_menu_visible_ = true;
-  rebuildPaletteMenu(ic);
+  rebuildPaletteMenu(ic, focus);
 }
 
 void VinputEngine::requestDeviceSnapshot() {
-  if (!palette_session_.IsDeviceQuery() || palette_session_.HasDeviceSnapshot() ||
-      device_query_event_ || !device_query_.Start()) {
+  if ((device_query_event_ && device_query_event_->isEnabled()) ||
+      !palette_session_.StartDeviceQueryIfNeeded()) {
     return;
   }
+  device_query_event_.reset();
   const std::weak_ptr<bool> token = lifetime_token_;
   device_query_event_ = instance_->eventLoop().addTimeEvent(
       kDeviceQueryClock, fcitx::now(kDeviceQueryClock) + 50'000, 0,
       [this, token](auto* event, uint64_t) {
-        if (token.expired() || !palette_menu_visible_) {
+        if (token.expired()) {
           return false;
         }
-        if (auto devices = device_query_.Poll()) {
-          const auto list = palette_menu_ic_->inputPanel().candidateList();
-          const int old_focus =
-              CandidateListFocusIndex(list.get(), instance_->globalConfig().defaultPageSize());
-          const int focus = palette_session_.UpdateDevices(std::move(*devices), old_focus);
-          rebuildPaletteMenu(palette_menu_ic_, focus);
+        if (!palette_menu_visible_ || palette_menu_ic_ == nullptr) {
+          event->setEnabled(false);
+          palette_session_.CancelDeviceQuery();
           return false;
         }
-        event->setNextInterval(50'000);
-        event->setOneShot();
-        return true;
+        const auto poll = palette_session_.PollDeviceQuery(currentPaletteFocusIndex());
+        switch (poll.status) {
+        case vinput::frontend::DeviceQueryStatus::Pending:
+          event->setNextInterval(50'000);
+          event->setOneShot();
+          return true;
+        case vinput::frontend::DeviceQueryStatus::CompletedNoRedraw:
+          event->setEnabled(false);
+          return false;
+        case vinput::frontend::DeviceQueryStatus::CompletedRefresh:
+          event->setEnabled(false);
+          rebuildPaletteMenu(palette_menu_ic_, poll.focus_index);
+          return false;
+        }
+        return false;
       });
   device_query_event_->setOneShot();
 }
@@ -482,8 +492,9 @@ void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic, int focused_index
       candidate_list->append<PaletteCandidateWord>(this, i, item->text, item->comment);
     }
   }
-  SelectFirstCandidate(candidate_list.get());
-  RestoreCandidateListFocus(candidate_list.get(), focused_index, page_size);
+  const int target_focus =
+      focused_index >= 0 ? focused_index : palette_session_.ActiveVisibleIndex();
+  RestoreCandidateListFocus(candidate_list.get(), target_focus, page_size);
 
   requestDeviceSnapshot();
   SetMenuTitle(ic, palette_session_.MenuTitle(), candidate_list.get());
@@ -493,7 +504,6 @@ void VinputEngine::rebuildPaletteMenu(fcitx::InputContext* ic, int focused_index
 
 void VinputEngine::resetPaletteMenuState() {
   device_query_event_.reset();
-  device_query_.Cancel();
   palette_menu_ic_ = nullptr;
   palette_menu_visible_ = false;
   palette_session_.Clear();
@@ -584,10 +594,11 @@ void VinputEngine::selectPaletteItem(std::size_t index, fcitx::InputContext* ic)
   const auto outcome = palette_session_.ExecuteVisible(index, makePaletteBackendOps());
   if (const auto* cont = std::get_if<PaletteContinueQuery>(&outcome)) {
     palette_session_.SetQuery(cont->next_query);
+    int focus = -1;
     if (cont->next_query == "/proc ") {
-      reloadPaletteItems();
+      focus = reloadPaletteItems();
     }
-    rebuildPaletteMenu(palette_menu_ic_ != nullptr ? palette_menu_ic_ : ic);
+    rebuildPaletteMenu(palette_menu_ic_ != nullptr ? palette_menu_ic_ : ic, focus);
     return;
   }
 
