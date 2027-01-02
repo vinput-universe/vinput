@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -456,6 +457,33 @@ void TestTransducerUnreadableRoles() {
   }
 }
 
+void TestTransducerRoleReplacementUsesNonblockingOpen() {
+  const LocalModelFixture fixture;
+  // Real empty regular files exist so the role path is a normal file first.
+  for (const auto* role : {"encoder", "decoder", "joiner"}) {
+    Expect(vinput::file::AtomicWriteTextFile(fixture.dir / (std::string(role) + ".onnx"), "")
+               .has_value(),
+           "Create an empty regular weight fixture; no inference is performed");
+  }
+  fixture.WriteMetadata(TransducerMetadata("sherpa-offline", "transducer"));
+  // Controlled replacement: the writerless FIFO now occupies the encoder role
+  // path. A blocking O_RDONLY/ifstream open would hang forever here, so the
+  // alarm guard turns that regression into an explicit failure instead.
+  const auto fifo = fixture.dir / "role-replace-fifo";
+  Expect(::mkfifo(fifo.c_str(), 0600) == 0, "Create a writerless FIFO for replacement");
+  std::filesystem::remove(fixture.dir / "encoder.onnx");
+  std::filesystem::rename(fifo, fixture.dir / "encoder.onnx");
+
+  const CoreConfig config;
+  alarm(3);
+  const auto context =
+      vinput::daemon::asr::LoadLocalAsrModelContext(config, FixtureProvider(fixture));
+  alarm(0);
+  Expect(!context.has_value(), "Reject a replaced role target before inference");
+  Expect(context.error().find("encoder file is not a regular file") != std::string::npos,
+         "Same-fd fstat rejects the replaced writerless FIFO without blocking");
+}
+
 void TestOtherRuntimeFamiliesKeepCompatibility() {
   const LocalModelFixture fixture;
   std::filesystem::create_directory(fixture.dir / "tokenizer");
@@ -570,6 +598,7 @@ int main() {
   TestDaemonAndCliShareValidation();
   TestTransducerRuntimeRoles();
   TestTransducerUnreadableRoles();
+  TestTransducerRoleReplacementUsesNonblockingOpen();
   TestOtherRuntimeFamiliesKeepCompatibility();
   TestCliHotwordSuccessWithBrokenModel();
   std::cout << "All local model loading tests passed.\n";

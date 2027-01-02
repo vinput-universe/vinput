@@ -1,12 +1,13 @@
 #include "daemon/asr/local_asr_model_loader.h"
 
-#include <filesystem>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
 #include <fmt/printf.h>
-#include <fstream>
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
+#include <sys/stat.h>
 #include <utility>
 
 #include "common/asr/model_manager.h"
@@ -17,16 +18,19 @@
 #include "common/registry/registry_i18n.h"
 #include "common/utils/debug_log.h"
 #include "common/utils/expected.h"
+#include "common/utils/unique_fd.h"
 
 #include "daemon/notify/desktop_notification_sender.h"
-
-namespace fs = std::filesystem;
 
 namespace vinput::daemon::asr {
 
 namespace {
 
-// Validates one required transducer role: resolved path, regular file, readable.
+// Validates one required transducer role. The descriptor is opened once with
+// O_RDONLY|O_NONBLOCK|O_CLOEXEC and the same descriptor is fstat'd, so a path
+// replacement between a separate status() probe and a blocking stream open can
+// never wedge initialization on a writerless FIFO: a replaced non-regular
+// target is rejected and a blocking regression fails the writerless-FIFO test.
 vinput::Expected<void> CheckTransducerRole(const ModelInfo& info, std::string_view role) {
   const std::string role_name = std::string(role);
   const std::string& path = info.File(role_name);
@@ -34,21 +38,25 @@ vinput::Expected<void> CheckTransducerRole(const ModelInfo& info, std::string_vi
     return vinput::UnexpectedError("vinput-model.json missing required role: " + info.family + "." +
                                    role_name);
   }
-  std::error_code ec;
-  const auto status = fs::status(path, ec);
-  if (ec && status.type() != fs::file_type::not_found) {
+  vinput::file::UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+  if (!fd) {
+    const int open_error = errno;
+    if (open_error == ENOENT) {
+      return vinput::UnexpectedError(role_name + " file not found: " + path);
+    }
+    if (open_error == EACCES) {
+      return vinput::UnexpectedError(role_name + " file is not readable: " + path);
+    }
+    return vinput::UnexpectedError("failed to open " + role_name + " file '" + path +
+                                   "': " + std::strerror(open_error));
+  }
+  struct stat file_stat{};
+  if (::fstat(fd.Get(), &file_stat) != 0) {
     return vinput::UnexpectedError("failed to inspect " + role_name + " file '" + path +
-                                   "': " + ec.message());
+                                   "': " + std::strerror(errno));
   }
-  if (status.type() == fs::file_type::not_found) {
-    return vinput::UnexpectedError(role_name + " file not found: " + path);
-  }
-  if (status.type() != fs::file_type::regular) {
+  if (!S_ISREG(file_stat.st_mode)) {
     return vinput::UnexpectedError(role_name + " file is not a regular file: " + path);
-  }
-  std::ifstream probe(path);
-  if (!probe.is_open()) {
-    return vinput::UnexpectedError(role_name + " file is not readable: " + path);
   }
   return {};
 }
