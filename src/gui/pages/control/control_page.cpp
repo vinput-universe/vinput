@@ -281,9 +281,11 @@ void ControlPage::reloadAudio() {
   comboDevice_->clear();
   comboDevice_->addItem("default", "default");
 
-  const auto devices = vinput::pulse::EnumerateAudioSources();
+  const auto snapshot = vinput::pulse::QueryAudioServerSnapshot();
   const CoreConfig config = ConfigManager::Get().Load();
-  const QString activeDevice = QString::fromStdString(config.global.captureDevice);
+  const std::string resolved_active =
+      vinput::pulse::ResolveCaptureTarget(config.global.captureDevice).source_name;
+  const QString activeDevice = QString::fromStdString(resolved_active);
 
   chkNormalizeAudio_->setChecked(config.asr.normalizeAudio);
   spinInputGain_->setValue(config.asr.inputGain);
@@ -291,14 +293,25 @@ void ControlPage::reloadAudio() {
   spinDuckVolume_->setValue(static_cast<int>(std::lround(config.global.duckOutputVolume * 100.0)));
   spinDuckVolume_->setEnabled(chkDuckOutput_->isChecked());
 
-  for (const auto& dev : devices) {
+  bool activeFound = activeDevice.isEmpty();
+  for (const auto& dev : snapshot.sources) {
+    if (dev.name.empty() || dev.name == "default") {
+      continue;
+    }
     const QString name = QString::fromStdString(dev.name);
     const QString desc = QString::fromStdString(dev.description);
     const QString label = desc.isEmpty() ? name : desc;
     comboDevice_->addItem(label, name);
-    if (name == activeDevice) {
+    if (!activeDevice.isEmpty() && name == activeDevice) {
       comboDevice_->setCurrentIndex(comboDevice_->count() - 1);
+      activeFound = true;
     }
+  }
+  if (!activeFound) {
+    const QString fallbackLabel =
+        snapshot.sources_complete ? tr("%1 (offline)").arg(activeDevice) : activeDevice;
+    comboDevice_->addItem(fallbackLabel, activeDevice);
+    comboDevice_->setCurrentIndex(comboDevice_->count() - 1);
   }
   if (comboDevice_->currentIndex() <= 0) {
     comboDevice_->setCurrentIndex(0);
