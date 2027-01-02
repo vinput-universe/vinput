@@ -872,7 +872,7 @@ struct AsyncDeviceLoopContext {
   };
 
   Phase phase = Phase::WaitCompletion;
-  std::chrono::steady_clock::time_point sentinel_deadline{};
+  std::chrono::steady_clock::time_point sentinel_deadline;
   std::atomic<int> calls{0};
   std::atomic<bool> succeed{true};
   std::atomic<bool> saw_stop{false};
