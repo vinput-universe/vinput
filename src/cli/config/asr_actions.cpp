@@ -956,12 +956,14 @@ int RunAsrConfigClearHotword(Formatter& fmt, const CliContext& ctx) {
   return 0;
 }
 
+namespace {
+
 // Requests an ASR backend reload after a successful in-place hotword edit.
 // Local-only, so it lives inside the VINPUT_ENABLE_LOCAL_ASR guard next to its
 // only caller. The edit is already complete regardless of daemon availability:
 // an absent daemon or a failed reload request only emits a warning while
 // keeping the command successful, mirroring SaveAsrConfigAndReload.
-static void ReloadAfterHotwordEdit(Formatter& fmt) {
+void ReloadAfterHotwordEdit(Formatter& fmt) {
   vinput::cli::DbusClient dbus;
   std::string error;
   if (!dbus.IsDaemonRunning(&error)) {
@@ -978,6 +980,8 @@ static void ReloadAfterHotwordEdit(Formatter& fmt) {
         ::fmt::sprintf(_("Hotwords file updated, but failed to reload ASR backend: %s"), error));
   }
 }
+
+} // namespace
 
 int RunAsrConfigEditHotword(Formatter& fmt, const CliContext& ctx) {
   (void)ctx;
