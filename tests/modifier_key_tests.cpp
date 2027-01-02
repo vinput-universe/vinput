@@ -50,6 +50,12 @@
 namespace {
 
 constexpr auto kDeviceMenuClock = 1; // POSIX CLOCK_MONOTONIC
+// sd-event treats accuracy=0 as a 250 ms coalescing window, not exact timing.
+constexpr uint64_t kDeviceMenuTimerAccuracyUsec = 1;
+constexpr auto kDeviceMenuSentinelDuration = std::chrono::milliseconds(80);
+// The production probe polls every 50 ms with default sd-event accuracy. A worker
+// call alone is not proof that the native callback has consumed the failure.
+constexpr auto kNativeDeviceQueryWindow = std::chrono::milliseconds(50 + 250);
 
 void expect(bool condition, const char* message) {
   if (!condition) {
@@ -866,7 +872,7 @@ struct AsyncDeviceLoopContext {
   };
 
   Phase phase = Phase::WaitCompletion;
-  int sentinel_ticks = 0;
+  std::chrono::steady_clock::time_point sentinel_deadline{};
   std::atomic<int> calls{0};
   std::atomic<bool> succeed{true};
   std::atomic<bool> saw_stop{false};
@@ -878,6 +884,49 @@ struct AsyncDeviceLoopContext {
   std::unique_ptr<TestInputContext> doomed_ic;
   std::string failure_message;
   bool cleanup_failed = false;
+
+  void BeginSentinel(std::chrono::milliseconds duration = kDeviceMenuSentinelDuration) {
+    sentinel_deadline = std::chrono::steady_clock::now() + duration;
+  }
+
+  [[nodiscard]] bool SentinelElapsed() const {
+    return std::chrono::steady_clock::now() >= sentinel_deadline;
+  }
+
+  [[nodiscard]] const char* PhaseName() const {
+    switch (phase) {
+    case Phase::WaitCompletion:
+      return "completion";
+    case Phase::WaitFailureFinish:
+      return "failure-finish";
+    case Phase::WaitFailureSentinel:
+      return "failure-sentinel";
+    case Phase::WaitFilterSentinel:
+      return "filter-sentinel";
+    case Phase::WaitRetryCompletion:
+      return "retry-completion";
+    case Phase::WaitOrdinaryRefresh:
+      return "ordinary-refresh";
+    case Phase::WaitPreemptSentinel:
+      return "preempt-sentinel";
+    case Phase::WaitDestroySentinel:
+      return "destroy-sentinel";
+    case Phase::Done:
+      return "done";
+    }
+    return "unknown";
+  }
+
+  [[nodiscard]] std::string DescribeState() const {
+    const auto list = ic.inputPanel().candidateList();
+    const auto* pageable = list != nullptr ? list->toPageable() : nullptr;
+    return std::string("phase=") + PhaseName() + " calls=" + std::to_string(calls.load()) +
+           " page=" + std::to_string(pageable != nullptr ? pageable->currentPage() : -1) +
+           " pages=" + std::to_string(pageable != nullptr ? pageable->totalPages() : -1) +
+           " cursor=" + std::to_string(list != nullptr ? list->cursorIndex() : -1) +
+           " size=" + std::to_string(list != nullptr ? list->size() : -1) +
+           " title=" + ic.inputPanel().auxUp().toString();
+  }
 
   void CloseActiveMenus() {
     SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_Escape));
@@ -1022,7 +1071,7 @@ struct AsyncDeviceLoopContext {
     expect(list->candidate(1).text().toString() == "llm choice",
            "Preempting result menu renders LLM candidate without ASR comment");
     preempt_gate.set_value();
-    sentinel_ticks = 0;
+    BeginSentinel();
     phase = Phase::WaitPreemptSentinel;
   }
 
@@ -1040,7 +1089,7 @@ struct AsyncDeviceLoopContext {
     });
     OpenDeviceSubmenu(*engine, *doomed_ic);
     doomed_ic = nullptr;
-    sentinel_ticks = 0;
+    BeginSentinel();
     phase = Phase::WaitDestroySentinel;
   }
 
@@ -1066,7 +1115,7 @@ struct AsyncDeviceLoopContext {
   }
 
   void HandleWaitFailureSentinel() {
-    if (++sentinel_ticks < 4) {
+    if (!SentinelElapsed()) {
       return;
     }
     expect(calls.load() == 1, "Failed probe does not loop past 50 ms");
@@ -1076,12 +1125,12 @@ struct AsyncDeviceLoopContext {
     SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_u));
     SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_s));
     SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_b));
-    sentinel_ticks = 0;
+    BeginSentinel();
     phase = Phase::WaitFilterSentinel;
   }
 
   void HandleWaitFilterSentinel() {
-    if (++sentinel_ticks < 4) {
+    if (!SentinelElapsed()) {
       return;
     }
     expect(calls.load() == 1, "Filter edits do not retry failed probe");
@@ -1125,7 +1174,7 @@ struct AsyncDeviceLoopContext {
   }
 
   void HandleWaitPreemptSentinel() {
-    if (++sentinel_ticks < 4) {
+    if (!SentinelElapsed()) {
       return;
     }
     auto list = ic.inputPanel().candidateList();
@@ -1146,7 +1195,7 @@ struct AsyncDeviceLoopContext {
       return true;
     case Phase::WaitFailureFinish:
       if (calls.load() >= 1) {
-        sentinel_ticks = 0;
+        BeginSentinel(kNativeDeviceQueryWindow);
         phase = Phase::WaitFailureSentinel;
       }
       return true;
@@ -1166,7 +1215,7 @@ struct AsyncDeviceLoopContext {
       HandleWaitPreemptSentinel();
       return true;
     case Phase::WaitDestroySentinel:
-      if (++sentinel_ticks < 4) {
+      if (!SentinelElapsed()) {
         return true;
       }
       expect(saw_stop.load(), "Destroying input context cancels pending probe cleanly");
@@ -1190,35 +1239,36 @@ void TestDeviceMenuEventLoopAndLifecycle(fcitx::Instance& instance, TestInputCon
   ctx.StartCompletionPhase();
 
   auto& loop = instance.eventLoop();
-  auto deadline =
-      loop.addTimeEvent(kDeviceMenuClock, fcitx::now(kDeviceMenuClock) + 4'000'000ULL, 0,
-                        [&](fcitx::EventSourceTime*, uint64_t) {
-                          ctx.failure_message =
-                              "Timed out waiting for Fcitx5 device menu event loop test";
-                          loop.exit();
-                          return false;
-                        });
+  auto deadline = loop.addTimeEvent(
+      kDeviceMenuClock, fcitx::now(kDeviceMenuClock) + 4'000'000ULL, kDeviceMenuTimerAccuracyUsec,
+      [&](fcitx::EventSourceTime*, uint64_t) {
+        ctx.failure_message =
+            "Timed out waiting for Fcitx5 device menu event loop test: " + ctx.DescribeState();
+        loop.exit();
+        return false;
+      });
   deadline->setOneShot();
 
-  auto stepper = loop.addTimeEvent(kDeviceMenuClock, fcitx::now(kDeviceMenuClock) + 20'000ULL, 0,
-                                   [&](fcitx::EventSourceTime* event, uint64_t) {
-                                     try {
-                                       if (!ctx.Step()) {
-                                         return false;
-                                       }
-                                     } catch (const std::exception& e) {
-                                       ctx.failure_message = e.what();
-                                       loop.exit();
-                                       return false;
-                                     } catch (...) {
-                                       ctx.failure_message = "Unknown device menu test exception";
-                                       loop.exit();
-                                       return false;
-                                     }
-                                     event->setNextInterval(20'000ULL);
-                                     event->setOneShot();
-                                     return true;
-                                   });
+  auto stepper =
+      loop.addTimeEvent(kDeviceMenuClock, fcitx::now(kDeviceMenuClock) + 20'000ULL,
+                        kDeviceMenuTimerAccuracyUsec, [&](fcitx::EventSourceTime* event, uint64_t) {
+                          try {
+                            if (!ctx.Step()) {
+                              return false;
+                            }
+                          } catch (const std::exception& e) {
+                            ctx.failure_message = e.what();
+                            loop.exit();
+                            return false;
+                          } catch (...) {
+                            ctx.failure_message = "Unknown device menu test exception";
+                            loop.exit();
+                            return false;
+                          }
+                          event->setNextInterval(20'000ULL);
+                          event->setOneShot();
+                          return true;
+                        });
   stepper->setOneShot();
 
   loop.exec();
