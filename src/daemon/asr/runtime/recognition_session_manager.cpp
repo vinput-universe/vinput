@@ -594,6 +594,10 @@ bool RecognitionSessionManager::CreatePreparedBackend(
   }
 
   const auto prepare_started_at = std::chrono::steady_clock::now();
+  // Capture the configuration fingerprint before the backend reads hotword
+  // files, so an edit during load cannot be mistaken for the loaded content.
+  const std::string signature = BuildRuntimeSignature(settings);
+  const std::string binding_signature = BuildRuntimeSignature(settings, /*detailed=*/true);
   std::string create_error;
   auto backend =
       std::shared_ptr<AsrBackend>(CreateBackend(settings, &create_error, notification_bridge,
@@ -628,8 +632,8 @@ bool RecognitionSessionManager::CreatePreparedBackend(
   prepared->backend = std::move(backend);
   prepared->provider_id = descriptor.provider_id;
   prepared->model_id = CoreConfigView(settings).PreferredLocalModel();
-  prepared->signature = BuildRuntimeSignature(settings);
-  prepared->binding_signature = BuildRuntimeSignature(settings, /*detailed=*/true);
+  prepared->signature = signature;
+  prepared->binding_signature = binding_signature;
   if (error != nullptr) {
     error->clear();
   }
@@ -667,18 +671,6 @@ bool RecognitionSessionManager::ActivatePreparedBackend(PreparedBackend prepared
   return true;
 }
 
-bool RecognitionSessionManager::CreatePreparedBackendForReload(
-    const CoreConfig& settings, const std::string& signature, PreparedBackend* prepared,
-    std::string* error, vinput::notify::NotificationBridge* notification_bridge,
-    vinput::notify::NotificationSink daemon_notification_sink) {
-  if (!CreatePreparedBackend(settings, prepared, error, notification_bridge,
-                             std::move(daemon_notification_sink))) {
-    return false;
-  }
-  prepared->signature = signature;
-  return true;
-}
-
 void RecognitionSessionManager::EnsureReloadWorkerStarted() {
   const std::scoped_lock lock(state_mutex_);
   if (reload_worker_running_) {
@@ -691,7 +683,6 @@ void RecognitionSessionManager::EnsureReloadWorkerStarted() {
 void RecognitionSessionManager::ReloadWorkerMain() {
   while (true) {
     CoreConfig settings;
-    std::string signature;
     vinput::notify::NotificationBridge* bridge = nullptr;
     vinput::notify::NotificationSink daemon_sink;
     {
@@ -702,7 +693,6 @@ void RecognitionSessionManager::ReloadWorkerMain() {
       }
 
       settings = pending_settings_;
-      signature = target_backend_signature_;
       bridge = notification_bridge_;
       daemon_sink = daemon_notification_sink_;
       reload_requested_ = false;
@@ -713,8 +703,8 @@ void RecognitionSessionManager::ReloadWorkerMain() {
     std::string error;
     const auto reload_started_at = std::chrono::steady_clock::now();
     VLOG_DEBUG("ASR backend reload worker started");
-    const bool ok = CreatePreparedBackendForReload(settings, signature, &prepared, &error, bridge,
-                                                   std::move(daemon_sink));
+    const bool ok =
+        CreatePreparedBackend(settings, &prepared, &error, bridge, std::move(daemon_sink));
     const auto reload_elapsed_ms = vinput::time::MillisecondsSince(reload_started_at);
 
     if (ok) {

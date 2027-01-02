@@ -91,11 +91,6 @@ private:
                         vinput::notify::NotificationBridge* notification_bridge = nullptr,
                         vinput::notify::NotificationSink daemon_notification_sink = {});
   bool ActivatePreparedBackend(PreparedBackend prepared, std::string* error);
-  static bool
-  CreatePreparedBackendForReload(const CoreConfig& settings, const std::string& signature,
-                                 PreparedBackend* prepared, std::string* error,
-                                 vinput::notify::NotificationBridge* notification_bridge = nullptr,
-                                 vinput::notify::NotificationSink daemon_notification_sink = {});
   void EnsureReloadWorkerStarted();
   void ReloadWorkerMain();
   void ApplyPreparedBackendLocked(PreparedBackend prepared, bool sync_targets);
