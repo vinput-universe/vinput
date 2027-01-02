@@ -31,7 +31,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <time.h>
 #include <utility>
 #include <vector>
 
@@ -49,6 +48,8 @@
 #include "scoped_xdg_config.h"
 
 namespace {
+
+constexpr auto kDeviceMenuClock = 1; // POSIX CLOCK_MONOTONIC
 
 void expect(bool condition, const char* message) {
   if (!condition) {
@@ -837,6 +838,17 @@ std::vector<vinput::pulse::DeviceInfo> LoopSampleDevices() {
 using vinput::test::ScopedSnapshotProbe;
 
 struct AsyncDeviceLoopContext {
+  AsyncDeviceLoopContext(fcitx::Instance& fcitx_instance, TestInputContext& input_context,
+                         std::unique_ptr<VinputEngine> owned_engine)
+      : instance(fcitx_instance), ic(input_context), engine(std::move(owned_engine)) {}
+
+  AsyncDeviceLoopContext(const AsyncDeviceLoopContext&) = delete;
+  AsyncDeviceLoopContext& operator=(const AsyncDeviceLoopContext&) = delete;
+  AsyncDeviceLoopContext(AsyncDeviceLoopContext&&) = delete;
+  AsyncDeviceLoopContext& operator=(AsyncDeviceLoopContext&&) = delete;
+
+  ~AsyncDeviceLoopContext() { Shutdown(); }
+
   fcitx::Instance& instance;
   TestInputContext& ic;
   std::unique_ptr<VinputEngine> engine;
@@ -866,8 +878,6 @@ struct AsyncDeviceLoopContext {
   std::unique_ptr<TestInputContext> doomed_ic;
   std::string failure_message;
   bool cleanup_failed = false;
-
-  ~AsyncDeviceLoopContext() { Shutdown(); }
 
   void CloseActiveMenus() {
     SendKeyTap(*engine, ic, fcitx::Key(FcitxKey_Escape));
@@ -1167,13 +1177,13 @@ void TestDeviceMenuEventLoopAndLifecycle(fcitx::Instance& instance, TestInputCon
   std::cout << "--- 12. Testing Device Menu Async Event Loop & Lifecycle (#949) ---\n";
   expect(instance.globalConfig().defaultPageSize() == 2,
          "Device menu async loop test requires defaultPageSize 2");
-  AsyncDeviceLoopContext ctx{.instance = instance, .ic = ic, .engine = std::move(engine)};
+  AsyncDeviceLoopContext ctx(instance, ic, std::move(engine));
   ctx.engine->onInputContextFocusIn(&ic);
   ctx.StartCompletionPhase();
 
   auto& loop = instance.eventLoop();
   auto deadline =
-      loop.addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 4'000'000ULL, 0,
+      loop.addTimeEvent(kDeviceMenuClock, fcitx::now(kDeviceMenuClock) + 4'000'000ULL, 0,
                         [&](fcitx::EventSourceTime*, uint64_t) {
                           ctx.failure_message =
                               "Timed out waiting for Fcitx5 device menu event loop test";
@@ -1182,7 +1192,7 @@ void TestDeviceMenuEventLoopAndLifecycle(fcitx::Instance& instance, TestInputCon
                         });
   deadline->setOneShot();
 
-  auto stepper = loop.addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 20'000ULL, 0,
+  auto stepper = loop.addTimeEvent(kDeviceMenuClock, fcitx::now(kDeviceMenuClock) + 20'000ULL, 0,
                                    [&](fcitx::EventSourceTime* event, uint64_t) {
                                      try {
                                        if (!ctx.Step()) {
