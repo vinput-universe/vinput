@@ -38,7 +38,7 @@ vinput::Expected<void> CheckTransducerRole(const ModelInfo& info, std::string_vi
     return vinput::UnexpectedError("vinput-model.json missing required role: " + info.family + "." +
                                    role_name);
   }
-  vinput::file::UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+  const vinput::file::UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
   if (!fd) {
     const int open_error = errno;
     if (open_error == ENOENT) {

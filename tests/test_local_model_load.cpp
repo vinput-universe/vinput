@@ -11,7 +11,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "common/asr/model_manager.h"
@@ -343,7 +342,7 @@ void ExpectPublicInspection(const LocalModelFixture& fixture) {
          "Keep selected model");
 
   std::ostringstream output;
-  std::ostringstream errors;
+  const std::ostringstream errors;
   auto* old_output = std::cout.rdbuf(output.rdbuf());
   auto* old_errors = std::cerr.rdbuf(errors.rdbuf());
   const auto restore_streams = vinput::MakeScopeExit([&]() {
@@ -397,13 +396,17 @@ void TestTransducerRuntimeRoles() {
       auto missing = metadata;
       missing["model"][family].get<glz::json_t::object_t>().erase(role);
       fixture.WriteMetadata(missing);
-      ExpectRuntimeRejection(fixture, "missing required role: " + family + "." + role);
+      std::string role_diagnostic = "missing required role: ";
+      role_diagnostic += family;
+      role_diagnostic += ".";
+      role_diagnostic += role;
+      ExpectRuntimeRejection(fixture, role_diagnostic);
       ExpectPublicInspection(fixture);
       for (const auto& value : wrong_types) {
         auto wrong = metadata;
         wrong["model"][family][role] = value;
         fixture.WriteMetadata(wrong);
-        ExpectRuntimeRejection(fixture, "missing required role: " + family + "." + role);
+        ExpectRuntimeRejection(fixture, role_diagnostic);
       }
       for (const auto& [path, diagnostic] : {std::pair{"missing.onnx", " file not found"},
                                              std::pair{"role-dir", " file is not a regular file"},
