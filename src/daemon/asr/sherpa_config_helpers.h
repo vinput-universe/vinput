@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <sherpa-onnx/c-api/c-api.h>
 #include <string>
 #include <string_view>
 
@@ -61,6 +63,22 @@ void ApplyCommonSherpaConfig(const ModelInfo& info, SherpaCommonConfigStrings& s
   if (const auto& path = info.File("rule_fars"); !path.empty()) {
     config.rule_fars = path.c_str();
   }
+}
+
+// Point a streaming recognizer at the daemon-owned token snapshot and clear
+// any tokens path so sherpa-onnx receives exactly one source. Returns false
+// when the snapshot is empty or exceeds the supported limit.
+[[nodiscard]] inline bool ApplyStreamingTokensConfig(const std::string& tokens_buf,
+                                                     SherpaOnnxOnlineRecognizerConfig& config) {
+  config.model_config.tokens = nullptr;
+  config.model_config.tokens_buf = nullptr;
+  config.model_config.tokens_buf_size = 0;
+  if (tokens_buf.empty() || tokens_buf.size() > vinput::asr::kMaxStreamingTokenFileBytes) {
+    return false;
+  }
+  config.model_config.tokens_buf = tokens_buf.c_str();
+  config.model_config.tokens_buf_size = static_cast<int32_t>(tokens_buf.size());
+  return true;
 }
 
 // BPE assets are only needed for contextual biasing. Disable that optional

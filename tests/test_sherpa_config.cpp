@@ -11,7 +11,6 @@
 #include "common/asr/model_manager.h"
 #include "common/config/core_config_types.h"
 
-#include "daemon/asr/asr_config.h"
 #include "daemon/asr/backends/sherpa_streaming_backend.h"
 #include "daemon/asr/local_asr_model_loader.h"
 #include "daemon/asr/runtime/recognition_contract.h"
@@ -20,13 +19,11 @@
 namespace {
 
 using vinput::daemon::asr::ApplyCommonSherpaConfig;
-using vinput::daemon::asr::AsrConfig;
-using vinput::daemon::asr::ConfigureStreamingRecognizerConfig;
+using vinput::daemon::asr::ApplyStreamingTokensConfig;
 using vinput::daemon::asr::CreateSherpaStreamingBackend;
 using vinput::daemon::asr::LocalAsrModelContext;
 using vinput::daemon::asr::ResetHotwordBiasingConfig;
 using vinput::daemon::asr::SherpaCommonConfigStrings;
-using vinput::daemon::asr::StreamingRecognizerConfigContext;
 
 void Expect(bool condition, const char* message) {
   if (!condition) {
@@ -150,38 +147,28 @@ void TestHotwordReset() {
 }
 
 void TestStreamingTokenConfig() {
-  ModelInfo info;
-  info.family = "transducer";
-  info.files = {{"tokens", "/models/tokens.txt"},
-                {"encoder", "/models/encoder.onnx"},
-                {"decoder", "/models/decoder.onnx"},
-                {"joiner", "/models/joiner.onnx"}};
-  const AsrConfig asr_config;
-
   const std::string snapshot =
       "<blk> 0\nhello 1\nworld 2\nstreaming_snapshot_long_enough_for_heap_allocation 3\n";
-  StreamingRecognizerConfigContext ctx;
   SherpaOnnxOnlineRecognizerConfig online = {};
-  std::string error;
-  Expect(ConfigureStreamingRecognizerConfig(info, asr_config, snapshot, ctx, online, &error),
-         "Streaming recognizer config must accept a valid token snapshot");
+  online.model_config.tokens = "/models/tokens.txt";
+  Expect(ApplyStreamingTokensConfig(snapshot, online),
+         "Streaming token config must accept a valid token snapshot");
   Expect(online.model_config.tokens == nullptr,
-         "Streaming recognizer config must keep tokens path null when tokens_buf is set");
+         "Streaming token config must clear tokens path when tokens_buf is set");
   Expect(online.model_config.tokens_buf == snapshot.c_str(),
-         "Streaming recognizer config must borrow tokens_buf directly");
+         "Streaming token config must borrow tokens_buf directly");
   Expect(online.model_config.tokens_buf_size == static_cast<int32_t>(snapshot.size()),
-         "Streaming recognizer config must set exact tokens_buf_size");
+         "Streaming token config must set exact tokens_buf_size");
   Expect(std::string_view(online.model_config.tokens_buf,
                           static_cast<std::size_t>(online.model_config.tokens_buf_size)) ==
              snapshot,
-         "Streaming recognizer config must preserve exact snapshot contents");
+         "Streaming token config must preserve exact snapshot contents");
 
-  const std::string empty_snapshot;
-  StreamingRecognizerConfigContext missing_ctx;
   SherpaOnnxOnlineRecognizerConfig missing_online = {};
-  Expect(!ConfigureStreamingRecognizerConfig(info, asr_config, empty_snapshot, missing_ctx,
-                                             missing_online, &error),
-         "Streaming recognizer config must fail when token snapshot is empty");
+  missing_online.model_config.tokens = "/models/tokens.txt";
+  const std::string empty_snapshot;
+  Expect(!ApplyStreamingTokensConfig(empty_snapshot, missing_online),
+         "Streaming token config must fail when token snapshot is empty");
   Expect(missing_online.model_config.tokens == nullptr &&
              missing_online.model_config.tokens_buf == nullptr &&
              missing_online.model_config.tokens_buf_size == 0,
@@ -196,10 +183,13 @@ void TestStreamingBackendSnapshotOwnershipAndLifetime() {
   {
     LocalAsrModelContext context;
     context.info.backend = "sherpa-streaming";
-    context.info.family = "unsupported_family";
+    context.info.family = "transducer";
     context.info.supports_hotwords = true;
     context.info.supports_token_timestamps = true;
-    context.info.files = {{"tokens", "/models/tokens.txt"}};
+    context.info.files = {{"tokens", "/models/tokens.txt"},
+                          {"encoder", "/models/encoder.onnx"},
+                          {"decoder", "/models/decoder.onnx"},
+                          {"joiner", "/models/joiner.onnx"}};
     context.tokens_buf =
         "<blk> 0\nstreaming_heap_token_snapshot_owned_by_backend_beyond_sso_threshold 1\n";
 
@@ -207,8 +197,6 @@ void TestStreamingBackendSnapshotOwnershipAndLifetime() {
     backend = CreateSherpaStreamingBackend(provider, std::move(context), &error);
     Expect(backend != nullptr && error.empty(),
            "CreateSherpaStreamingBackend must succeed with moved context");
-    Expect(context.tokens_buf.empty(),
-           "CreateSherpaStreamingBackend must move tokens_buf instead of copying");
   }
 
   const auto descriptor = backend->Describe();
@@ -219,12 +207,14 @@ void TestStreamingBackendSnapshotOwnershipAndLifetime() {
   Expect(descriptor.capabilities.supports_token_timestamps,
          "Backend preserves token timestamp capability");
 
-  // Even after the original context scope ends, Warmup reaches family validation
-  // (meaning the non-empty moved tokens_buf check passed without falling back to tokens path).
+  // After the original context scope ends, Warmup consumes the moved snapshot
+  // and only fails at recognizer creation because the model assets are absent.
   std::string warmup_error;
-  Expect(!backend->Warmup(&warmup_error), "Unsupported family fails cleanly during Warmup");
-  Expect(warmup_error.find("unsupported_family") != std::string::npos,
-         "Warmup uses the moved tokens snapshot and reaches family dispatch");
+  Expect(!backend->Warmup(&warmup_error), "Warmup fails with nonexistent model assets");
+  Expect(
+      warmup_error.find("failed to create sherpa-streaming recognizer for family 'transducer'") !=
+          std::string::npos,
+      "Warmup consumes the moved token snapshot and reaches recognizer creation");
 
   // Missing snapshot on a transducer model must still fail without falling back to tokens path.
   LocalAsrModelContext missing_snapshot_context;

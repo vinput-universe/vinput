@@ -270,8 +270,18 @@ private:
   std::vector<RecognitionEvent> events_;
 };
 
+// Own metadata strings and hotword buffers; resource paths are borrowed from
+// ModelInfo and the token snapshot is owned by the backend.
+struct StreamingRecognizerConfigContext {
+  SherpaCommonConfigStrings common;
+  std::string hotwords_buf;
+  std::string normalized_transducer_hotwords;
+  std::vector<std::string> hotword_warnings;
+  bool use_hotwords_buf = false;
+};
+
 void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
-                             const std::string& tokens_buf, StreamingRecognizerConfigContext& ctx,
+                             StreamingRecognizerConfigContext& ctx,
                              SherpaOnnxOnlineRecognizerConfig& config) {
   const auto& recognizer_cfg = info.recognizer_config;
   const auto& model_cfg = info.model_config;
@@ -279,11 +289,6 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   ctx.hotwords_buf = vinput::json::String(recognizer_cfg, "hotwords_buf");
   ApplyCommonSherpaConfig(info, ctx.common, config);
 
-  // Streaming recognizers consume the daemon-owned snapshot exclusively;
-  // never fall back to config.model_config.tokens.
-  config.model_config.tokens = nullptr;
-  config.model_config.tokens_buf = tokens_buf.c_str();
-  config.model_config.tokens_buf_size = static_cast<int32_t>(tokens_buf.size());
   config.model_config.num_threads = ChooseNumThreads(model_cfg, asr_config.thread_num);
   config.enable_endpoint = JsonBool(recognizer_cfg, "enable_endpoint", true) ? 1 : 0;
   config.rule1_min_trailing_silence = JsonFloat(recognizer_cfg, "rule1_min_trailing_silence", 2.4F);
@@ -474,8 +479,13 @@ private:
     StreamingRecognizerConfigContext ctx;
 
     SherpaOnnxOnlineRecognizerConfig config = {};
-    if (!ConfigureStreamingRecognizerConfig(model_info_, asr_config_, tokens_buf_, ctx, config,
-                                            error)) {
+    ConfigureCommonSettings(model_info_, asr_config_, ctx, config);
+    if (!ApplyStreamingTokensConfig(tokens_buf_, config)) {
+      SetError(error, "streaming tokens snapshot is missing or exceeds limit");
+      return false;
+    }
+    ConfigureHotwords(model_info_, asr_config_, ctx, config);
+    if (!ConfigureModelFamily(model_info_, config, error)) {
       return false;
     }
 
@@ -535,20 +545,6 @@ private:
 };
 
 } // namespace
-
-bool ConfigureStreamingRecognizerConfig(const ModelInfo& info, const AsrConfig& asr_config,
-                                        const std::string& tokens_buf,
-                                        StreamingRecognizerConfigContext& ctx,
-                                        SherpaOnnxOnlineRecognizerConfig& config,
-                                        std::string* error) {
-  if (tokens_buf.empty() || tokens_buf.size() > vinput::asr::kMaxStreamingTokenFileBytes) {
-    SetError(error, "streaming tokens snapshot is missing or exceeds limit");
-    return false;
-  }
-  ConfigureCommonSettings(info, asr_config, tokens_buf, ctx, config);
-  ConfigureHotwords(info, asr_config, ctx, config);
-  return ConfigureModelFamily(info, config, error);
-}
 
 std::unique_ptr<AsrBackend>
 CreateSherpaStreamingBackend(const LocalAsrProvider& provider, LocalAsrModelContext context,

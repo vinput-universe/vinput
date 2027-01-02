@@ -3,9 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstddef>
-#include <cstdint>
 #include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <fmt/printf.h>
 #include <fstream>
@@ -16,7 +14,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <sys/stat.h>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -25,9 +22,9 @@
 #include "common/i18n.h"
 #include "common/json/json_access.h"
 #include "common/utils/expected.h"
+#include "common/utils/file_utils.h"
 #include "common/utils/path_utils.h"
 #include "common/utils/string_utils.h"
-#include "common/utils/unique_fd.h"
 
 namespace fs = std::filesystem;
 
@@ -276,26 +273,28 @@ vinput::Expected<void> ValidateStreamingTokensFile(const std::string& path) {
   if (path.empty()) {
     return vinput::UnexpectedError("vinput-model.json missing required field: model.tokens");
   }
-  const vinput::file::UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
-  if (!fd.IsValid()) {
-    if (errno == ENOENT) {
-      return vinput::UnexpectedError("tokens file not found: " + path);
+  auto file = vinput::file::RegularFileForRead::Open(path);
+  if (!file) {
+    const auto& open_error = file.error();
+    switch (open_error.kind) {
+    case vinput::file::RegularFileOpenError::Kind::OpenFailed:
+      if (open_error.error_number == ENOENT) {
+        return vinput::UnexpectedError("tokens file not found: " + path);
+      }
+      return vinput::UnexpectedError("failed to inspect tokens file '" + path +
+                                     "': " + std::strerror(open_error.error_number));
+    case vinput::file::RegularFileOpenError::Kind::InspectFailed:
+      return vinput::UnexpectedError("failed to inspect tokens file '" + path +
+                                     "': " + std::strerror(open_error.error_number));
+    case vinput::file::RegularFileOpenError::Kind::NotRegular:
+      return vinput::UnexpectedError("tokens path is not a regular file: " + path);
     }
-    return vinput::UnexpectedError("failed to inspect tokens file '" + path +
-                                   "': " + std::strerror(errno));
+    return vinput::UnexpectedError("failed to inspect tokens file '" + path + "'");
   }
-  struct stat st{};
-  if (::fstat(fd.Get(), &st) != 0) {
-    return vinput::UnexpectedError("failed to inspect tokens file '" + path +
-                                   "': " + std::strerror(errno));
-  }
-  if (!S_ISREG(st.st_mode)) {
-    return vinput::UnexpectedError("tokens path is not a regular file: " + path);
-  }
-  if (st.st_size <= 0) {
+  if (file->Size() == 0) {
     return vinput::UnexpectedError("tokens file is empty: " + path);
   }
-  if (static_cast<std::uintmax_t>(st.st_size) > vinput::asr::kMaxStreamingTokenFileBytes) {
+  if (file->Size() > vinput::asr::kMaxStreamingTokenFileBytes) {
     return vinput::UnexpectedError("tokens file exceeds 256 MiB limit: " + path);
   }
   return {};

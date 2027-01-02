@@ -1,9 +1,7 @@
 #include <cerrno>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <glaze/json/json_t.hpp>
 #include <glaze/json/read.hpp>
@@ -256,9 +254,24 @@ void TestCliHotwordSuccessWithBrokenModel() {
 }
 
 #if defined(__linux__)
-int CountInotifyOpenEvents(int inotify_fd) {
+struct InotifyOpenCloseCounts {
+  int opens = 0;
+  int closes = 0;
+};
+
+void AccumulateInotifyOpenClose(const char* buffer, ssize_t size, InotifyOpenCloseCounts& counts) {
+  for (ssize_t offset = 0; offset < size;) {
+    struct inotify_event event{};
+    std::memcpy(&event, buffer + offset, sizeof(event));
+    counts.opens += (event.mask & IN_OPEN) != 0 ? 1 : 0;
+    counts.closes += (event.mask & IN_CLOSE_NOWRITE) != 0 ? 1 : 0;
+    offset += static_cast<ssize_t>(sizeof(event) + event.len);
+  }
+}
+
+InotifyOpenCloseCounts CountInotifyOpenCloseEvents(int inotify_fd) {
   alignas(struct inotify_event) char buffer[4096];
-  int count = 0;
+  InotifyOpenCloseCounts counts;
   for (;;) {
     const ssize_t n = ::read(inotify_fd, buffer, sizeof(buffer));
     if (n <= 0) {
@@ -266,14 +279,9 @@ int CountInotifyOpenEvents(int inotify_fd) {
         continue;
       }
       Expect(n == 0 || errno == EAGAIN || errno == EWOULDBLOCK, "Failed to read inotify events");
-      return count;
+      return counts;
     }
-    for (ssize_t offset = 0; offset < n;) {
-      struct inotify_event event{};
-      std::memcpy(&event, buffer + offset, sizeof(event));
-      count += (event.mask & IN_OPEN) != 0 ? 1 : 0;
-      offset += static_cast<ssize_t>(sizeof(event) + event.len);
-    }
+    AccumulateInotifyOpenClose(buffer, n, counts);
   }
 }
 #endif
@@ -306,8 +314,8 @@ void TestDaemonStreamingTokenSnapshot() {
 #if defined(__linux__)
   const vinput::file::UniqueFd ifd(::inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
   Expect(ifd.IsValid(), "Initialize inotify fd");
-  const int wd =
-      ::inotify_add_watch(ifd.Get(), (fixture.dir / "vinput-model.json").c_str(), IN_OPEN);
+  const int wd = ::inotify_add_watch(ifd.Get(), (fixture.dir / "vinput-model.json").c_str(),
+                                     IN_OPEN | IN_CLOSE_NOWRITE);
   Expect(wd >= 0, "Watch vinput-model.json for single metadata parse");
 #endif
 
@@ -316,8 +324,9 @@ void TestDaemonStreamingTokenSnapshot() {
   Expect(loaded->tokens_buf == "<blk> 0\nhello 1\n",
          "Daemon snapshot comes from tokens.txt, not inline tokens_buf");
 #if defined(__linux__)
-  Expect(CountInotifyOpenEvents(ifd.Get()) == 1,
-         "Daemon must parse vinput-model.json only once per context load");
+  const auto events = CountInotifyOpenCloseEvents(ifd.Get());
+  Expect(events.opens == 1 && events.closes == 1,
+         "Daemon must parse vinput-model.json only once (IN_OPEN/IN_CLOSE_NOWRITE balanced)");
 #endif
 
   // Modifying or deleting tokens.txt on disk must not alter an existing snapshot.

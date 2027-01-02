@@ -328,19 +328,17 @@ Expected<std::string> ComputeMappingSha256(const vinput::file::ReadOnlyFileMappi
   return DigestToHex(ctx.Final());
 }
 
-Expected<vinput::file::UniqueFd> OpenRegularFileForRead(const std::filesystem::path& path,
-                                                        struct stat& st) {
-  vinput::file::UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
-  if (!fd.IsValid()) {
-    return UnexpectedError("Failed to open file " + path.string());
+std::string RegularFileErrorMessage(const std::filesystem::path& path,
+                                    vinput::file::RegularFileOpenError::Kind kind) {
+  switch (kind) {
+  case vinput::file::RegularFileOpenError::Kind::OpenFailed:
+    return "Failed to open file " + path.string();
+  case vinput::file::RegularFileOpenError::Kind::InspectFailed:
+    return "Failed to inspect file " + path.string();
+  case vinput::file::RegularFileOpenError::Kind::NotRegular:
+    return "Failed to open non-regular file " + path.string();
   }
-  if (::fstat(fd.Get(), &st) != 0) {
-    return UnexpectedError("Failed to inspect file " + path.string());
-  }
-  if (!S_ISREG(st.st_mode)) {
-    return UnexpectedError("Failed to open non-regular file " + path.string());
-  }
-  return fd;
+  return "Failed to open file " + path.string();
 }
 
 } // namespace
@@ -524,16 +522,34 @@ bool EnsureParentDirectory(const std::filesystem::path& path, std::string* error
   return true;
 }
 
-Expected<std::string> ReadTextFile(const std::filesystem::path& path, size_t max_bytes) {
+Expected<RegularFileForRead, RegularFileOpenError>
+RegularFileForRead::Open(const std::filesystem::path& path) {
+  UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+  if (!fd.IsValid()) {
+    return vinput::MakeUnexpected(
+        RegularFileOpenError{RegularFileOpenError::Kind::OpenFailed, errno});
+  }
   struct stat st{};
-  auto fd = OpenRegularFileForRead(path, st);
-  if (!fd) {
-    return UnexpectedError(std::move(fd).error());
+  if (::fstat(fd.Get(), &st) != 0) {
+    return vinput::MakeUnexpected(
+        RegularFileOpenError{RegularFileOpenError::Kind::InspectFailed, errno});
+  }
+  if (!S_ISREG(st.st_mode)) {
+    return vinput::MakeUnexpected(RegularFileOpenError{RegularFileOpenError::Kind::NotRegular, 0});
+  }
+  return RegularFileForRead(std::move(fd),
+                            st.st_size > 0 ? static_cast<std::uintmax_t>(st.st_size) : 0);
+}
+
+Expected<std::string> ReadTextFile(const std::filesystem::path& path, size_t max_bytes) {
+  auto file = RegularFileForRead::Open(path);
+  if (!file) {
+    return UnexpectedError(RegularFileErrorMessage(path, file.error().kind));
   }
 
   std::string content;
-  if (st.st_size > 0) {
-    const auto reported_size = static_cast<size_t>(st.st_size);
+  if (file->Size() > 0) {
+    const auto reported_size = static_cast<size_t>(file->Size());
     const size_t initial_cap = max_bytes > 0 ? std::min(max_bytes, reported_size)
                                              : std::min<size_t>(reported_size, 1024ULL * 1024ULL);
     content.reserve(initial_cap);
@@ -543,7 +559,7 @@ Expected<std::string> ReadTextFile(const std::filesystem::path& path, size_t max
   while (max_bytes == 0 || content.size() < max_bytes) {
     const size_t to_read =
         max_bytes == 0 ? chunk.size() : std::min(chunk.size(), max_bytes - content.size());
-    const ssize_t bytes_read = ::read(fd->Get(), chunk.data(), to_read);
+    const ssize_t bytes_read = ::read(file->Fd(), chunk.data(), to_read);
     if (bytes_read > 0) {
       content.append(chunk.data(), static_cast<size_t>(bytes_read));
       continue;
