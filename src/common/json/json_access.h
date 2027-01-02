@@ -82,7 +82,13 @@ inline std::int64_t Int64(const glz::json_t& object, std::string_view key,
 }
 
 inline int Int(const glz::json_t& object, std::string_view key, int fallback = 0) {
-  return static_cast<int>(Int64(object, key, fallback));
+  // Int64 accepts values far outside int; reject them before narrowing so they
+  // cannot wrap into an in-range value.
+  const std::int64_t value = Int64(object, key, fallback);
+  if (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max()) {
+    return fallback;
+  }
+  return static_cast<int>(value);
 }
 
 inline bool Bool(const glz::json_t& object, std::string_view key, bool fallback = false) {
