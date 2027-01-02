@@ -530,7 +530,7 @@ bool HasColonPrefixedPart(const std::vector<std::string_view>& parts) noexcept {
   return std::ranges::any_of(parts, [](std::string_view part) { return part.starts_with(':'); });
 }
 
-enum class BpeWarningCategory {
+enum class BpeWarningCategory : std::uint8_t {
   kPretokenizedMissingPiece,
   kUnsafeColonSplit,
   kUnencodableToken,

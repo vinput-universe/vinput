@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
 #include "common/utils/file_utils.h"
 
