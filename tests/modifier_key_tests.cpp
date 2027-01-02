@@ -843,6 +843,7 @@ struct AsyncDeviceLoopContext {
     WaitFailureSentinel,
     WaitFilterSentinel,
     WaitRetryCompletion,
+    WaitOrdinaryRefresh,
     WaitPreemptSentinel,
     WaitDestroySentinel,
     Done,
@@ -854,6 +855,7 @@ struct AsyncDeviceLoopContext {
   std::atomic<bool> succeed{true};
   std::atomic<bool> saw_stop{false};
   std::promise<void> completion_gate;
+  std::promise<void> ordinary_gate;
   std::promise<void> preempt_gate;
   std::promise<void> destroy_gate;
   std::unique_ptr<TestInputContext> doomed_ic;
@@ -894,6 +896,31 @@ struct AsyncDeviceLoopContext {
     });
     OpenDeviceSubmenu(engine, ic);
     phase = Phase::WaitFailureFinish;
+  }
+
+  void StartOrdinarySearchPhase() {
+    SaveDeviceLoopConfig(engine, "alsa_input.usb");
+    std::shared_future<void> gate = ordinary_gate.get_future().share();
+    engine.setDeviceProbeForTest([gate](const std::stop_token& stop) {
+      while (!stop.stop_requested() &&
+             gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+      }
+      return vinput::pulse::AudioServerSnapshot{
+          .sources = LoopSampleDevices(),
+          .connected = true,
+          .sources_complete = true,
+      };
+    });
+    OpenDeviceSubmenu(engine, ic);
+    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
+    for (const auto sym : {FcitxKey_a, FcitxKey_l, FcitxKey_s, FcitxKey_a}) {
+      SendKeyTap(engine, ic, fcitx::Key(sym));
+    }
+    auto list = ic.inputPanel().candidateList();
+    expect(list != nullptr && list->size() == 1 && list->cursorIndex() == 0,
+           "Ordinary search initially lists configured USB mic at index 0");
+    ordinary_gate.set_value();
+    phase = Phase::WaitOrdinaryRefresh;
   }
 
   void StartPreemptionPhase() {
@@ -1001,6 +1028,25 @@ struct AsyncDeviceLoopContext {
            "Retry restores cross-page focus on page 1 index 0");
     SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
     SendKeyTap(engine, ic, fcitx::Key(FcitxKey_Escape));
+    StartOrdinarySearchPhase();
+  }
+
+  void HandleWaitOrdinaryRefresh() {
+    auto list = ic.inputPanel().candidateList();
+    if (list == nullptr || list->size() < 2) {
+      return;
+    }
+    expect(list->size() == 2 && list->cursorIndex() == 1,
+           "Ordinary search redraws with newly discovered devices and preserves USB focus");
+    expect(list->candidate(0).text().toString() ==
+               ExpectedPaletteText("Built-in Microphone", _("Device")),
+           "Ordinary search index 0 reflects built-in microphone");
+    expect(list->candidate(1).text().toString() ==
+               ExpectedPaletteText("USB Microphone", _("Device *")),
+           "Ordinary search index 1 keeps configured USB microphone");
+    SendKeyTap(engine, ic, fcitx::Key(FcitxKey_1));
+    expect(LoadCoreConfig().global.captureDevice == "alsa_input.builtin",
+           "Digit 1 in refreshed ordinary search persists displayed built-in microphone");
     StartPreemptionPhase();
   }
 
@@ -1036,6 +1082,9 @@ struct AsyncDeviceLoopContext {
       return true;
     case Phase::WaitRetryCompletion:
       HandleWaitRetryCompletion();
+      return true;
+    case Phase::WaitOrdinaryRefresh:
+      HandleWaitOrdinaryRefresh();
       return true;
     case Phase::WaitPreemptSentinel:
       HandleWaitPreemptSentinel();

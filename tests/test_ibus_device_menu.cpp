@@ -230,6 +230,51 @@ void TestFailureRetryOnReentry(IBusEngine* engine) {
   vinput::ibus::CloseMenu(engine, &state);
 }
 
+void TestOrdinarySearchLateDeviceRefresh(IBusEngine* engine) {
+  SaveSelectedDevice("alsa_input.usb");
+  std::promise<void> release;
+  std::shared_future<void> gate = release.get_future().share();
+  vinput::ibus::EngineState state;
+  state.palette.SetDeviceProbe([gate](const std::stop_token& stop) {
+    while (!stop.stop_requested() &&
+           gate.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+    }
+    return vinput::pulse::AudioServerSnapshot{
+        .sources = SampleDevices(),
+        .connected = true,
+        .sources_complete = true,
+    };
+  });
+
+  vinput::ibus::OpenPaletteMenu(engine, &state);
+  state.palette.SetQuery("/device");
+  vinput::ibus::HandleMenuKeyEvent(engine, &state, IBUS_KEY_space, 0, FALSE);
+  vinput::ibus::HandleMenuKeyEvent(engine, &state, IBUS_KEY_Escape, 0, FALSE);
+  for (const guint key : {IBUS_KEY_a, IBUS_KEY_l, IBUS_KEY_s, IBUS_KEY_a}) {
+    vinput::ibus::HandleMenuKeyEvent(engine, &state, key, 0, FALSE);
+  }
+  Expect(ibus_lookup_table_get_number_of_candidates(state.lookup_table.get()) == 1,
+         "Ordinary search lists only configured device before snapshot");
+  Expect(ibus_lookup_table_get_cursor_pos(state.lookup_table.get()) == 0,
+         "Initial ordinary search cursor starts on index 0");
+
+  release.set_value();
+  Expect(PumpMainLoop(
+             1500,
+             [&]() { return state.palette.HasDeviceSnapshot() && state.device_query_source == 0; }),
+         "GLib main loop completes in-flight probe during ordinary search");
+  Expect(ibus_lookup_table_get_number_of_candidates(state.lookup_table.get()) == 2,
+         "Ordinary search lookup table redraws with discovered devices");
+  Expect(ibus_lookup_table_get_cursor_pos(state.lookup_table.get()) == 1,
+         "Ordinary search preserves focus on configured USB device");
+
+  vinput::ibus::HandleMenuKeyEvent(engine, &state, IBUS_KEY_1, 0, FALSE);
+  Expect(state.menu_mode == vinput::ibus::MenuMode::None,
+         "Digit selection in refreshed ordinary search closes palette");
+  Expect(LoadCoreConfig().global.captureDevice == "alsa_input.builtin",
+         "Digit 1 selects built-in mic shown at index 0 after redraw");
+}
+
 } // namespace
 
 int main() {
@@ -251,6 +296,7 @@ int main() {
   TestResultMenuCancelsDeviceQuery(engine);
   TestAsyncCompletionAndFocus(engine);
   TestFailureRetryOnReentry(engine);
+  TestOrdinarySearchLateDeviceRefresh(engine);
   g_object_unref(engine);
   g_dbus_connection_close_sync(connection, nullptr, nullptr);
   g_object_unref(connection);

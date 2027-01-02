@@ -112,7 +112,17 @@ private:
     std::string id;
   };
 
+  struct VisibleRow {
+    PaletteKind kind = PaletteKind::Scene;
+    std::string id;
+    std::string text;
+    std::string comment;
+    bool active = false;
+    bool operator==(const VisibleRow&) const = default;
+  };
+
   [[nodiscard]] std::optional<FocusTarget> FocusTargetAt(int visible_index) const;
+  [[nodiscard]] std::vector<VisibleRow> CaptureVisibleRows() const;
   [[nodiscard]] int ResolveFocusAfter(const std::optional<FocusTarget>& target) const noexcept;
   void RefreshFilter();
 

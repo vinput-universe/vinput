@@ -579,6 +579,79 @@ void TestPaletteFocusStrategy() {
          "Out-of-range focus falls back to active device on snapshot refresh");
 }
 
+void TestOrdinarySearchLateDeviceRefresh() {
+  const vinput::test::ScopedXdgSandbox xdg_guard("vinput_test_frontend_ordinary");
+  CoreConfig cfg = DefaultConfigForDeviceTest();
+  cfg.global.captureDevice = "alsa_input.usb";
+  cfg.scenes.definitions.push_back(
+      vinput::scene::Definition{.id = "alsa_input_scene", .label = "Alsa Input Scene"});
+  Expect(SaveCoreConfig(cfg), "Save config for ordinary search test");
+
+  std::promise<void> release_probe;
+  std::shared_future<void> gate = release_probe.get_future().share();
+  PaletteSession session;
+  session.SetDeviceProbe([gate](const std::stop_token& stop) {
+    while (!stop.stop_requested() && gate.wait_for(milliseconds(5)) != std::future_status::ready) {
+    }
+    return vinput::pulse::AudioServerSnapshot{
+        .sources = SampleDevices(),
+        .connected = true,
+        .sources_complete = true,
+    };
+  });
+
+  session.ReloadFromConfig(cfg, nullptr);
+  session.SetQuery("/d");
+  Expect(session.StartDeviceQueryIfNeeded(), "Entering /d starts probe");
+
+  session.SetQuery("alsa_input");
+  Expect(session.VisibleCount() == 2,
+         "Ordinary search before snapshot lists scene and configured device");
+  Expect(session.VisibleItem(0)->kind == PaletteKind::Scene &&
+             session.VisibleItem(1)->id == "alsa_input.usb",
+         "Ordinary search initially places USB mic at index 1");
+
+  release_probe.set_value();
+  const auto poll = WaitForDevicePoll(session, 1);
+  Expect(poll.status == DeviceQueryStatus::CompletedRefresh && poll.focus_index == 2,
+         "Late device snapshot during matching ordinary search requests redraw with preserved "
+         "(kind, id) focus");
+  Expect(session.VisibleCount() == 3 && session.VisibleItem(1)->id == "alsa_input.builtin" &&
+             session.VisibleItem(2)->id == "alsa_input.usb",
+         "Refreshed ordinary search inserts built-in mic before USB mic");
+  Expect(std::holds_alternative<PaletteDone>(session.ExecuteVisible(1, PaletteBackendOps{})),
+         "Digit selection after redraw chooses the item shown at index 1");
+  Expect(LoadCoreConfig().global.captureDevice == "alsa_input.builtin",
+         "Ordinary search selection persists the displayed built-in device");
+
+  session.Clear();
+  std::promise<void> zero_match_release;
+  std::shared_future<void> zero_gate = zero_match_release.get_future().share();
+  session.SetDeviceProbe([zero_gate](const std::stop_token& stop) {
+    while (!stop.stop_requested() &&
+           zero_gate.wait_for(milliseconds(5)) != std::future_status::ready) {
+    }
+    return vinput::pulse::AudioServerSnapshot{
+        .sources = SampleDevices(),
+        .connected = true,
+        .sources_complete = true,
+    };
+  });
+  session.ReloadFromConfig(cfg, nullptr);
+  session.SetQuery("/d");
+  Expect(session.StartDeviceQueryIfNeeded(), "Entering /d starts second probe");
+  session.SetQuery("built");
+  Expect(session.VisibleCount() == 0, "Ordinary search for built-in has 0 items before snapshot");
+  zero_match_release.set_value();
+  const auto zero_poll = WaitForDevicePoll(session, -1);
+  Expect(zero_poll.status == DeviceQueryStatus::CompletedRefresh && zero_poll.focus_index == 0,
+         "Late device snapshot expanding empty ordinary search requests redraw at index 0");
+  Expect(session.VisibleCount() == 1 && session.VisibleItem(0)->id == "alsa_input.builtin",
+         "Ordinary search exposes newly discovered built-in mic");
+  Expect(std::holds_alternative<PaletteDone>(session.ExecuteVisible(0, PaletteBackendOps{})),
+         "Selecting newly discovered device from ordinary search succeeds");
+}
+
 } // namespace
 
 int main() {
@@ -592,6 +665,7 @@ int main() {
   TestPaletteDeviceSelection();
   TestPaletteDeviceQueryLifecycle();
   TestPaletteFocusStrategy();
+  TestOrdinarySearchLateDeviceRefresh();
   std::cout << "test_frontend_core passed\n";
   return 0;
 }

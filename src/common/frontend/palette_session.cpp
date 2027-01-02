@@ -520,13 +520,14 @@ DevicePollResult PaletteSession::PollDeviceQuery(int focused_index) {
     device_query_phase_ = DeviceQueryPhase::Failed;
     return {.status = DeviceQueryStatus::CompletedNoRedraw, .focus_index = -1};
   }
-  if (!IsDeviceQuery()) {
-    UpdateDevices(std::move(*snapshot), -1);
+  const auto before = CaptureVisibleRows();
+  const int focus = UpdateDevices(std::move(*snapshot), focused_index);
+  if (before == CaptureVisibleRows()) {
     return {.status = DeviceQueryStatus::CompletedNoRedraw, .focus_index = -1};
   }
   return {
       .status = DeviceQueryStatus::CompletedRefresh,
-      .focus_index = UpdateDevices(std::move(*snapshot), focused_index),
+      .focus_index = focus,
   };
 }
 
@@ -569,6 +570,22 @@ std::optional<PaletteSession::FocusTarget> PaletteSession::FocusTargetAt(int vis
     return std::nullopt;
   }
   return FocusTarget{.kind = item->kind, .id = item->id};
+}
+
+std::vector<PaletteSession::VisibleRow> PaletteSession::CaptureVisibleRows() const {
+  std::vector<VisibleRow> rows;
+  rows.reserve(filtered_indices_.size());
+  for (const std::size_t idx : filtered_indices_) {
+    const auto& item = items_[idx];
+    rows.push_back(VisibleRow{
+        .kind = item.kind,
+        .id = item.id,
+        .text = item.text,
+        .comment = item.comment,
+        .active = item.active,
+    });
+  }
+  return rows;
 }
 
 int PaletteSession::ResolveFocusAfter(const std::optional<FocusTarget>& target) const noexcept {
