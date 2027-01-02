@@ -11,7 +11,6 @@
 #include <fmt/format.h>
 #include <fstream>
 #include <ios>
-#include <iterator>
 #include <memory>
 #include <mio/mmap.hpp>
 #include <span>
@@ -526,16 +525,17 @@ Expected<RegularFileForRead, RegularFileOpenError>
 RegularFileForRead::Open(const std::filesystem::path& path) {
   UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
   if (!fd.IsValid()) {
-    return vinput::MakeUnexpected(
-        RegularFileOpenError{RegularFileOpenError::Kind::OpenFailed, errno});
+    return vinput::MakeUnexpected(RegularFileOpenError{
+        .kind = RegularFileOpenError::Kind::OpenFailed, .error_number = errno});
   }
   struct stat st{};
   if (::fstat(fd.Get(), &st) != 0) {
-    return vinput::MakeUnexpected(
-        RegularFileOpenError{RegularFileOpenError::Kind::InspectFailed, errno});
+    return vinput::MakeUnexpected(RegularFileOpenError{
+        .kind = RegularFileOpenError::Kind::InspectFailed, .error_number = errno});
   }
   if (!S_ISREG(st.st_mode)) {
-    return vinput::MakeUnexpected(RegularFileOpenError{RegularFileOpenError::Kind::NotRegular, 0});
+    return vinput::MakeUnexpected(
+        RegularFileOpenError{.kind = RegularFileOpenError::Kind::NotRegular, .error_number = 0});
   }
   return RegularFileForRead(std::move(fd),
                             st.st_size > 0 ? static_cast<std::uintmax_t>(st.st_size) : 0);

@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/asr/model_manager.h"
@@ -165,7 +166,7 @@ void TestStreamingTokenConfig() {
          "Streaming token config must clear tokens path when tokens_buf is set");
   Expect(online.model_config.tokens_buf == snapshot.c_str(),
          "Streaming token config must borrow tokens_buf directly");
-  Expect(online.model_config.tokens_buf_size == static_cast<int32_t>(snapshot.size()),
+  Expect(std::cmp_equal(online.model_config.tokens_buf_size, snapshot.size()),
          "Streaming token config must set exact tokens_buf_size");
   Expect(std::string_view(online.model_config.tokens_buf,
                           static_cast<std::size_t>(online.model_config.tokens_buf_size)) ==

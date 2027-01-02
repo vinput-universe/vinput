@@ -44,11 +44,11 @@ vinput::Expected<std::string> ReadStreamingTokensSnapshot(const std::string& tok
 }
 
 vinput::Unexpected<> FormatProviderCheckFailure(const LocalAsrProvider& provider,
-                                                std::string detail) {
+                                                const std::string& detail) {
   std::string message = fmt::sprintf(_("Local ASR model check failed for provider '%s'."),
                                      vinput::registry::LoadCachedTitle(provider.id));
   message += "\n";
-  message += std::move(detail);
+  message += detail;
   return vinput::UnexpectedError(std::move(message));
 }
 
