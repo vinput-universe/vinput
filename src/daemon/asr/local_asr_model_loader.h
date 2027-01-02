@@ -19,6 +19,9 @@ namespace vinput::daemon::asr {
 struct LocalAsrModelContext {
   ModelInfo info;
   AsrConfig asr_config;
+  // Streaming models keep one token-file snapshot for recognizer creation;
+  // offline models retain their token-file path in info.
+  std::string tokens_buf;
 };
 
 // Loads and validates the local model bound to a LocalAsrProvider, returning

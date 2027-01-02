@@ -1,24 +1,34 @@
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <glaze/json/read.hpp>
+#include <memory>
 #include <sherpa-onnx/c-api/c-api.h>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/asr/hotword_utils.h"
 #include "common/asr/model_manager.h"
+#include "common/config/core_config_types.h"
 #include "common/utils/file_utils.h"
 
+#include "daemon/asr/backends/sherpa_streaming_backend.h"
+#include "daemon/asr/local_asr_model_loader.h"
+#include "daemon/asr/runtime/recognition_contract.h"
 #include "daemon/asr/sherpa_config_helpers.h"
 
 namespace {
 
 using vinput::daemon::asr::ApplyCommonSherpaConfig;
 using vinput::daemon::asr::ApplyHotwordWarningReset;
+using vinput::daemon::asr::ApplyStreamingTokensConfig;
 using vinput::daemon::asr::ApplyTransducerHotwordConfig;
+using vinput::daemon::asr::CreateSherpaStreamingBackend;
+using vinput::daemon::asr::LocalAsrModelContext;
 using vinput::daemon::asr::PrepareTransducerHotwords;
 using vinput::daemon::asr::ResetHotwordBiasingConfig;
 using vinput::daemon::asr::SherpaCommonConfigStrings;
@@ -143,6 +153,94 @@ void TestHotwordReset() {
   Expect(offline.model_config.bpe_vocab == nullptr, "Clear offline BPE vocabulary");
   Expect(SameString(online.model_config.modeling_unit, "cjkchar"), "Reset online modeling unit");
   Expect(online.model_config.bpe_vocab == nullptr, "Clear online BPE vocabulary");
+}
+
+void TestStreamingTokenConfig() {
+  const std::string snapshot =
+      "<blk> 0\nhello 1\nworld 2\nstreaming_snapshot_long_enough_for_heap_allocation 3\n";
+  SherpaOnnxOnlineRecognizerConfig online = {};
+  online.model_config.tokens = "/models/tokens.txt";
+  Expect(ApplyStreamingTokensConfig(snapshot, online),
+         "Streaming token config must accept a valid token snapshot");
+  Expect(online.model_config.tokens == nullptr,
+         "Streaming token config must clear tokens path when tokens_buf is set");
+  Expect(online.model_config.tokens_buf == snapshot.c_str(),
+         "Streaming token config must borrow tokens_buf directly");
+  Expect(std::cmp_equal(online.model_config.tokens_buf_size, snapshot.size()),
+         "Streaming token config must set exact tokens_buf_size");
+  Expect(std::string_view(online.model_config.tokens_buf,
+                          static_cast<std::size_t>(online.model_config.tokens_buf_size)) ==
+             snapshot,
+         "Streaming token config must preserve exact snapshot contents");
+
+  SherpaOnnxOnlineRecognizerConfig missing_online = {};
+  missing_online.model_config.tokens = "/models/tokens.txt";
+  const std::string empty_snapshot;
+  Expect(!ApplyStreamingTokensConfig(empty_snapshot, missing_online),
+         "Streaming token config must fail when token snapshot is empty");
+  Expect(missing_online.model_config.tokens == nullptr &&
+             missing_online.model_config.tokens_buf == nullptr &&
+             missing_online.model_config.tokens_buf_size == 0,
+         "Missing snapshot must not fall back to the tokens file path");
+}
+
+void TestStreamingBackendSnapshotOwnershipAndLifetime() {
+  LocalAsrProvider provider;
+  provider.id = "local.streaming";
+
+  std::unique_ptr<vinput::daemon::asr::AsrBackend> backend;
+  {
+    LocalAsrModelContext context;
+    context.info.backend = "sherpa-streaming";
+    context.info.family = "transducer";
+    context.info.supports_hotwords = true;
+    context.info.supports_token_timestamps = true;
+    context.info.files = {{"tokens", "/models/tokens.txt"},
+                          {"encoder", "/models/encoder.onnx"},
+                          {"decoder", "/models/decoder.onnx"},
+                          {"joiner", "/models/joiner.onnx"}};
+    context.tokens_buf =
+        "<blk> 0\nstreaming_heap_token_snapshot_owned_by_backend_beyond_sso_threshold 1\n";
+
+    std::string error;
+    backend = CreateSherpaStreamingBackend(provider, std::move(context), &error);
+    Expect(backend != nullptr && error.empty(),
+           "CreateSherpaStreamingBackend must succeed with moved context");
+  }
+
+  const auto descriptor = backend->Describe();
+  Expect(descriptor.provider_id == provider.id, "Backend retains provider id");
+  Expect(descriptor.backend_id == "sherpa-streaming", "Backend reports sherpa-streaming id");
+  Expect(descriptor.capabilities.supports_streaming, "Backend reports streaming capability");
+  Expect(descriptor.capabilities.supports_hotwords, "Backend preserves hotwords capability");
+  Expect(descriptor.capabilities.supports_token_timestamps,
+         "Backend preserves token timestamp capability");
+
+  // After the original context scope ends, Warmup consumes the moved snapshot
+  // and only fails at recognizer creation because the model assets are absent.
+  std::string warmup_error;
+  Expect(!backend->Warmup(&warmup_error), "Warmup fails with nonexistent model assets");
+  Expect(
+      warmup_error.find("failed to create sherpa-streaming recognizer for family 'transducer'") !=
+          std::string::npos,
+      "Warmup consumes the moved token snapshot and reaches recognizer creation");
+
+  // Missing snapshot on a transducer model must still fail without falling back to tokens path.
+  LocalAsrModelContext missing_snapshot_context;
+  missing_snapshot_context.info.backend = "sherpa-streaming";
+  missing_snapshot_context.info.family = "transducer";
+  missing_snapshot_context.info.files = {{"tokens", "/models/tokens.txt"},
+                                         {"encoder", "/models/encoder.onnx"},
+                                         {"decoder", "/models/decoder.onnx"},
+                                         {"joiner", "/models/joiner.onnx"}};
+  std::string create_error;
+  auto missing_backend =
+      CreateSherpaStreamingBackend(provider, std::move(missing_snapshot_context), &create_error);
+  Expect(missing_backend != nullptr, "Backend construction stays lazy");
+  Expect(!missing_backend->Warmup(&warmup_error),
+         "Warmup must fail when tokens_buf is empty despite tokens path");
+  Expect(warmup_error.find("streaming tokens snapshot") != std::string::npos,
+         "Warmup refuses to fall back to tokens file path");
 }
 
 ModelInfo MakeTransducerInfo(std::string_view family, std::string_view unit,
@@ -469,6 +567,8 @@ int main() {
   TestExplicitCommonSettings();
   TestAcceptedInputFallbacks();
   TestHotwordReset();
+  TestStreamingTokenConfig();
+  TestStreamingBackendSnapshotOwnershipAndLifetime();
   TestSharedHotwordPrecedence();
   TestBundledFallbackAndTransducerUnits();
   TestTransducerDegradation();

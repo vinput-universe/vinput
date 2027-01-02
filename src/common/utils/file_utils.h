@@ -5,8 +5,10 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "common/utils/expected.h"
+#include "common/utils/unique_fd.h"
 
 namespace vinput::file {
 
@@ -70,15 +72,55 @@ private:
 // Convenience wrapper for ReadOnlyFileMapping::Map.
 Expected<ReadOnlyFileMapping> MapFileReadOnly(const std::filesystem::path& path);
 
+struct RegularFileOpenError {
+  enum class Kind : std::uint8_t {
+    OpenFailed,
+    InspectFailed,
+    NotRegular,
+  };
+
+  Kind kind = Kind::OpenFailed;
+  int error_number = 0;
+};
+
+// RAII read-only handle for a regular file opened without blocking on FIFOs
+// or devices. Open() validates the descriptor with fstat before returning it.
+class RegularFileForRead {
+public:
+  RegularFileForRead() = default;
+  ~RegularFileForRead() = default;
+  RegularFileForRead(const RegularFileForRead&) = delete;
+  RegularFileForRead& operator=(const RegularFileForRead&) = delete;
+  RegularFileForRead(RegularFileForRead&&) noexcept = default;
+  RegularFileForRead& operator=(RegularFileForRead&&) noexcept = default;
+
+  [[nodiscard]] static Expected<RegularFileForRead, RegularFileOpenError>
+  Open(const std::filesystem::path& path);
+
+  [[nodiscard]] int Fd() const noexcept { return fd_.Get(); }
+  [[nodiscard]] std::uintmax_t Size() const noexcept { return size_; }
+
+private:
+  RegularFileForRead(UniqueFd fd, std::uintmax_t size) noexcept : fd_(std::move(fd)), size_(size) {}
+
+  UniqueFd fd_;
+  std::uintmax_t size_ = 0;
+};
+
 bool ResolveSymlinkPath(const std::filesystem::path& path, std::filesystem::path* resolved,
                         std::string* error);
 bool EnsureParentDirectory(const std::filesystem::path& path, std::string* error);
+// Reads a regular text file without blocking on non-regular paths. A positive
+// max_bytes truncates the result; 0 reads to EOF.
 Expected<std::string> ReadTextFile(const std::filesystem::path& path, size_t max_bytes = 0);
 Expected<void> AtomicWriteTextFile(const std::filesystem::path& target, std::string_view content);
 // Computes the SHA-256 hash of a file.
 // Uses zero-copy memory mapping for performance, falling back to streaming when mmap is
 // unavailable or for pseudo-files. Expects the target file to remain immutable during hashing.
 Expected<std::string> ComputeFileSha256(const std::filesystem::path& path);
+// Computes the SHA-256 hash of an in-memory buffer (hex digest), reusing the shared digest
+// implementation. Buffer bounds are the caller's responsibility.
+std::string ComputeSha256(std::string_view data);
 
 // Check if a directory (or its immediate parent if target does not yet exist)
 // exists, is a valid directory, and has write and search permissions (W_OK | X_OK).

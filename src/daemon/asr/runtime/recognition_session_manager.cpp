@@ -1,8 +1,14 @@
 #include "daemon/asr/runtime/recognition_session_manager.h"
 
+#include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <exception>
+#include <fcntl.h>
+#include <filesystem>
 #include <functional>
 #include <glaze/json/json_t.hpp>
 #include <map>
@@ -11,6 +17,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <system_error>
+#include <unistd.h>
 #include <utility>
 #include <variant>
 
@@ -23,6 +33,8 @@
 #include "common/notify/notification_bridge.h"
 #include "common/utils/debug_log.h"
 #include "common/utils/expected.h"
+#include "common/utils/file_utils.h"
+#include "common/utils/scope_guard.h"
 #include "common/utils/time_utils.h"
 
 #include "daemon/asr/runtime/async_recognition_session.h"
@@ -58,6 +70,158 @@ bool ShouldDisableAsr(const CoreConfig& config, std::string* reason) {
   return false;
 }
 
+// Hotword files are capped at 1 MiB (hotword_utils.cpp). The fingerprint only
+// ever reads at most this many bytes from a regular file.
+constexpr std::uintmax_t kFingerprintHashableMaxBytes = 1024ULL * 1024ULL;
+constexpr std::size_t kFingerprintReadChunk = 4096;
+constexpr int kFingerprintReadRetries = 3;
+
+bool SameFileStat(const struct ::stat& lhs, const struct ::stat& rhs) {
+  return lhs.st_dev == rhs.st_dev && lhs.st_ino == rhs.st_ino && lhs.st_size == rhs.st_size &&
+         lhs.st_mtim.tv_sec == rhs.st_mtim.tv_sec && lhs.st_mtim.tv_nsec == rhs.st_mtim.tv_nsec &&
+         lhs.st_ctim.tv_sec == rhs.st_ctim.tv_sec && lhs.st_ctim.tv_nsec == rhs.st_ctim.tv_nsec;
+}
+
+bool StatWithinHotwordBudget(const struct ::stat& st) {
+  return S_ISREG(st.st_mode) != 0 && st.st_size >= 0 &&
+         std::cmp_less_equal(st.st_size, kFingerprintHashableMaxBytes);
+}
+
+std::string FormatStatFingerprint(const struct ::stat& st) {
+  const bool regular = S_ISREG(st.st_mode) != 0;
+  std::string fingerprint = "ino:" + std::to_string(st.st_ino);
+  fingerprint +=
+      ";ctime:" + std::to_string(st.st_ctim.tv_sec) + "." + std::to_string(st.st_ctim.tv_nsec);
+  fingerprint +=
+      ";mtime:" + std::to_string(st.st_mtim.tv_sec) + "." + std::to_string(st.st_mtim.tv_nsec);
+  fingerprint += ";size:" + std::to_string(st.st_size);
+  fingerprint += ";regular:" + std::string(regular ? "1" : "0");
+  return fingerprint;
+}
+
+enum class SnapshotStatus : std::uint8_t { kStable, kChanged, kError, kOversized };
+
+// Reads at most the remaining hotword budget, so a fixed chunk can never push
+// the total past the cap even if the file grows concurrently. Never maps the
+// file (no SIGBUS on truncate).
+bool ReadBoundedContent(int fd, std::string* content) {
+  while (content->size() < kFingerprintHashableMaxBytes) {
+    const std::size_t remaining =
+        static_cast<std::size_t>(kFingerprintHashableMaxBytes) - content->size();
+    const std::size_t want = std::min(remaining, kFingerprintReadChunk);
+    char chunk[kFingerprintReadChunk];
+    const ssize_t n = ::read(fd, chunk, want);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n < 0) {
+      return false;
+    }
+    if (n == 0) {
+      return true;
+    }
+    content->append(chunk, static_cast<std::size_t>(n));
+  }
+  return true;
+}
+
+// Reads a bounded snapshot of a regular file and confirms the metadata stayed
+// stable across the read. Every attempt re-validates the regular-file state and
+// the 1 MiB cap after its own fstat, before any reserve, so concurrent growth
+// cannot trigger a huge allocation.
+SnapshotStatus ReadSnapshot(int fd, std::string* content, struct ::stat* observed) {
+  struct ::stat before{};
+  if (::fstat(fd, &before) != 0) {
+    return SnapshotStatus::kError;
+  }
+  *observed = before;
+  if (!StatWithinHotwordBudget(before)) {
+    return SnapshotStatus::kOversized;
+  }
+  if (::lseek(fd, 0, SEEK_SET) < 0) {
+    return SnapshotStatus::kError;
+  }
+  content->clear();
+  content->reserve(static_cast<std::size_t>(before.st_size));
+  if (!ReadBoundedContent(fd, content)) {
+    return SnapshotStatus::kError;
+  }
+  struct ::stat after{};
+  if (::fstat(fd, &after) != 0) {
+    return SnapshotStatus::kError;
+  }
+  if (!SameFileStat(before, after)) {
+    return SnapshotStatus::kChanged;
+  }
+  *observed = after;
+  return SnapshotStatus::kStable;
+}
+
+// Computes a stable content hash for a regular file already opened and checked
+// against the 1 MiB cap. Retries a bounded number of times when the file is
+// edited mid-read, then falls back to the metadata-only fingerprint.
+std::string FingerprintRegularContent(int fd, const struct ::stat& initial) {
+  std::string content;
+  struct ::stat observed = initial;
+  for (int attempt = 0; attempt < kFingerprintReadRetries; ++attempt) {
+    const auto status = ReadSnapshot(fd, &content, &observed);
+    if (status == SnapshotStatus::kStable) {
+      return FormatStatFingerprint(observed) + ";sha256:" + vinput::file::ComputeSha256(content);
+    }
+    if (status == SnapshotStatus::kOversized) {
+      return FormatStatFingerprint(observed);
+    }
+    if (status == SnapshotStatus::kError) {
+      break;
+    }
+  }
+  return FormatStatFingerprint(observed);
+}
+
+// Generation fingerprint for the configured hotwords file, embedded in the
+// runtime signature so that editing the same file in place — including a
+// same-length rewrite that restores mtime — invalidates cached recognizers.
+// It carries stat metadata (inode, ctime/mtime in nanoseconds, size, regular
+// file status) and, for regular files within the 1 MiB hotword limit, a content
+// hash. The hash comes from a bounded read of the same file descriptor and
+// never uses mmap: the hotword file is user-editable, so a concurrent truncate
+// must not raise SIGBUS and a concurrent growth must not escape the 1 MiB
+// budget. Metadata is compared before and after each read; an unstable read
+// degrades to the metadata-only fingerprint. The fingerprint never carries
+// hotword payload bytes, so signatures and logs cannot leak the words
+// themselves. ctime is included because it cannot be restored by utimensat,
+// giving a reliable generation counter even for oversized or in-place
+// same-length rewrites. Callers build the signature outside the state lock and
+// outside realtime audio callbacks, so this IO never runs there.
+std::string BuildHotwordFileFingerprint(const std::string& hotwords_file) {
+  if (hotwords_file.empty()) {
+    return "unset";
+  }
+  const std::filesystem::path configured(hotwords_file);
+  std::error_code ec;
+  const std::filesystem::path canonical = std::filesystem::canonical(configured, ec);
+  if (ec) {
+    return "unresolved";
+  }
+  // O_NONBLOCK guards the open against blocking on a FIFO or device path and
+  // O_CLOEXEC keeps the descriptor out of child processes; the fstat on the
+  // same descriptor then rejects anything that is not a regular file before
+  // any bytes are read.
+  const int fd = ::open(canonical.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) {
+    return "unopenable";
+  }
+  const auto close_fd = vinput::MakeScopeExit([fd]() { ::close(fd); });
+  struct ::stat st{};
+  if (::fstat(fd, &st) != 0) {
+    return "unstatable";
+  }
+  if (!StatWithinHotwordBudget(st)) {
+    return FormatStatFingerprint(st);
+  }
+  return FingerprintRegularContent(fd, st);
+}
+
 std::string BuildRuntimeSignature(const CoreConfig& config, bool detailed = false) {
   glz::json_t j = glz::json_t(glz::json_t::object_t{});
   j["active_provider"] = config.asr.activeProvider;
@@ -75,6 +239,7 @@ std::string BuildRuntimeSignature(const CoreConfig& config, bool detailed = fals
   if (const auto* local = std::get_if<LocalAsrProvider>(provider)) {
     provider_json["model"] = local->model;
     provider_json["hotwords_file"] = local->hotwordsFile;
+    provider_json["hotwords_fingerprint"] = BuildHotwordFileFingerprint(local->hotwordsFile);
     provider_json["vad_enabled"] = config.asr.vad.enabled;
     if (detailed) {
       provider_json["vad_threshold"] = config.asr.vad.threshold;
@@ -429,6 +594,10 @@ bool RecognitionSessionManager::CreatePreparedBackend(
   }
 
   const auto prepare_started_at = std::chrono::steady_clock::now();
+  // Capture the configuration fingerprint before the backend reads hotword
+  // files, so an edit during load cannot be mistaken for the loaded content.
+  const std::string signature = BuildRuntimeSignature(settings);
+  const std::string binding_signature = BuildRuntimeSignature(settings, /*detailed=*/true);
   std::string create_error;
   auto backend =
       std::shared_ptr<AsrBackend>(CreateBackend(settings, &create_error, notification_bridge,
@@ -463,8 +632,8 @@ bool RecognitionSessionManager::CreatePreparedBackend(
   prepared->backend = std::move(backend);
   prepared->provider_id = descriptor.provider_id;
   prepared->model_id = CoreConfigView(settings).PreferredLocalModel();
-  prepared->signature = BuildRuntimeSignature(settings);
-  prepared->binding_signature = BuildRuntimeSignature(settings, /*detailed=*/true);
+  prepared->signature = signature;
+  prepared->binding_signature = binding_signature;
   if (error != nullptr) {
     error->clear();
   }
@@ -502,18 +671,6 @@ bool RecognitionSessionManager::ActivatePreparedBackend(PreparedBackend prepared
   return true;
 }
 
-bool RecognitionSessionManager::CreatePreparedBackendForReload(
-    const CoreConfig& settings, const std::string& signature, PreparedBackend* prepared,
-    std::string* error, vinput::notify::NotificationBridge* notification_bridge,
-    vinput::notify::NotificationSink daemon_notification_sink) {
-  if (!CreatePreparedBackend(settings, prepared, error, notification_bridge,
-                             std::move(daemon_notification_sink))) {
-    return false;
-  }
-  prepared->signature = signature;
-  return true;
-}
-
 void RecognitionSessionManager::EnsureReloadWorkerStarted() {
   const std::scoped_lock lock(state_mutex_);
   if (reload_worker_running_) {
@@ -526,7 +683,6 @@ void RecognitionSessionManager::EnsureReloadWorkerStarted() {
 void RecognitionSessionManager::ReloadWorkerMain() {
   while (true) {
     CoreConfig settings;
-    std::string signature;
     vinput::notify::NotificationBridge* bridge = nullptr;
     vinput::notify::NotificationSink daemon_sink;
     {
@@ -537,7 +693,6 @@ void RecognitionSessionManager::ReloadWorkerMain() {
       }
 
       settings = pending_settings_;
-      signature = target_backend_signature_;
       bridge = notification_bridge_;
       daemon_sink = daemon_notification_sink_;
       reload_requested_ = false;
@@ -548,8 +703,8 @@ void RecognitionSessionManager::ReloadWorkerMain() {
     std::string error;
     const auto reload_started_at = std::chrono::steady_clock::now();
     VLOG_DEBUG("ASR backend reload worker started");
-    const bool ok = CreatePreparedBackendForReload(settings, signature, &prepared, &error, bridge,
-                                                   std::move(daemon_sink));
+    const bool ok =
+        CreatePreparedBackend(settings, &prepared, &error, bridge, std::move(daemon_sink));
     const auto reload_elapsed_ms = vinput::time::MillisecondsSince(reload_started_at);
 
     if (ok) {
